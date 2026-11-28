@@ -150,9 +150,9 @@ struct BusinessLocalEntryView: View {
         return lines.count > 1 ||
             lines.contains { $0.wechat != "0" || $0.alipay != "0" ||
                              $0.cash != "0" } ||
-            !expense.isEmpty || !openingStock.isEmpty ||
-            !closingStock.isEmpty || !note.isEmpty ||
-            !startTime.isEmpty || !endTime.isEmpty
+            expense != "0" || openingStock != "0" ||
+            closingStock != "0" || !note.isEmpty ||
+            startTime != defaultHours.start || endTime != defaultHours.end
     }
 
     private var guardedDate: Binding<Date> {
@@ -238,6 +238,10 @@ struct BusinessLocalEntryView: View {
                 !model.isUsingCachedAuthorization)
     }
 
+    private var defaultHours: (start: String, end: String) {
+        TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: storeID)
+    }
+
     private func loadDraft() {
         guard scopeMatches, !storeID.isEmpty else { return }
         let existing: BusinessLocalDraft?
@@ -265,12 +269,12 @@ struct BusinessLocalEntryView: View {
                 partnerSyncID: model.snapshot.testPartners.count == 1
                     ? model.snapshot.testPartners[0].id : ""
             )]
-            startTime = ""
-            endTime = ""
+            startTime = defaultHours.start
+            endTime = defaultHours.end
             note = ""
-            expense = ""
-            openingStock = ""
-            closingStock = ""
+            expense = "0"
+            openingStock = "0"
+            closingStock = "0"
         }
         saved = persistedDraft != nil
         // Keep the required hours visible; collapsing hid why sync was blocked.
@@ -582,24 +586,20 @@ struct BusinessLocalEntryView: View {
 
     private var submissionFields: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button {
-                if cloudWriteAvailable && cloudReady {
+            HStack {
+                Button("关闭", action: requestClose).buttonStyle(.bordered)
+                    .disabled(submitting)
+                Spacer()
+                Button {
                     Task { await saveThenSync() }
-                } else {
-                    save()
+                } label: {
+                    Label("保存营业", systemImage: "icloud.and.arrow.up")
                 }
-            } label: {
-                Label(cloudWriteAvailable && cloudReady ?
-                          "保存并同步营业" : "保存营业草稿",
-                      systemImage: cloudWriteAvailable && cloudReady ?
-                          "icloud.and.arrow.up" : "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
+                .buttonStyle(.borderedProminent)
+                .disabled(!editingAllowed || storeID.isEmpty || existingRemote ||
+                          storageError != nil || attempt != nil || submitting ||
+                          !cloudWriteAvailable || !cloudReady)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(!editingAllowed || storeID.isEmpty || existingRemote ||
-                      storageError != nil || attempt != nil || submitting ||
-                      (saved && formMatchesSavedDraft &&
-                       !(cloudWriteAvailable && cloudReady)))
             if saved && formMatchesSavedDraft {
                 Label("本机草稿已保存（云端状态见下方）",
                       systemImage: "checkmark.circle")
@@ -696,7 +696,6 @@ struct BusinessLocalEntryView: View {
             HStack {
                 Text("营业录入").font(.headline)
                 Spacer()
-                Button("关闭", action: requestClose).disabled(submitting)
             }
             Group {
                 inlineCard("营业位置与时间") { locationFields }
@@ -722,11 +721,7 @@ struct BusinessLocalEntryView: View {
                 }
                 .navigationTitle("营业录入")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("关闭", action: requestClose).disabled(submitting)
-                    }
-                }
+
             }
         }
     }

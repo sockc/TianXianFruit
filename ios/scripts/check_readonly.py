@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "87"' in project
+assert 'CURRENT_PROJECT_VERSION: "88"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -861,3 +861,12 @@ assert "field.text = text" in swift["FastEntryFields.swift"]
 assert "TXWorkDayPolicy.shifted" in swift["AndroidStyleShell.swift"]
 assert "businessHistoryRow(row)" in swift["Views.swift"]
 print("Build 87 core UI layout, keyboard fallback and explicit empty-value presentation PASS")
+
+# Build 88: defaults and first-source binding do not bypass existing conflicts.
+assert "TXBusinessEntryDefaults.hours" in v2editor
+assert "boundPreviousRevision == nil, boundFollowingRevision == nil" in v2editor
+assert "TXBusinessV2InputConflict.staleMorning" in v2editor
+assert "TXBusinessV2InputConflict.existingNatural" in v2editor
+assert 'Button("保存本机草稿", action: save)' not in v2editor
+assert "model.submitBusinessV2(request, draft: draft)" in v2editor
+print("Build 88 business defaults and first source binding guards PASS")

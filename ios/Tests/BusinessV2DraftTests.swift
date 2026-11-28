@@ -25,6 +25,34 @@ final class BusinessV2DraftTests: XCTestCase {
         XCTAssertNoThrow(try input.request(previousRevision: 4, followingRevision: 1))
         XCTAssertThrowsError(try input.request(previousRevision: 4, followingRevision: 2))
     }
+    func testFirstBindingDoesNotRebindChangedOrEditedSources() throws {
+        var input = TXBusinessV2CollectorInput()
+        input.partner = partner
+        XCTAssertTrue(input.bindInitialSources(previous: 0, following: 0))
+        XCTAssertNoThrow(try input.request(previousRevision: 0, followingRevision: 0))
+        XCTAssertFalse(input.bindInitialSources(previous: 1, following: 0))
+        XCTAssertThrowsError(try input.request(previousRevision: 1, followingRevision: 0))
+        var edited = TXBusinessV2CollectorInput()
+        edited.partner = partner; edited.replaceFollowing = true; edited.wechat.morning = "12"
+        XCTAssertFalse(edited.bindInitialSources(previous: 0, following: 0))
+        XCTAssertEqual(edited.wechat.morning, "12")
+    }
+
+    func testNewEntryDefaultsRespectStoreHours() {
+        let row = SyncEvent(tableName: "store", syncId: scope.storeID, rowVersion: 1, operation: "UPSERT",
+            payload: ["default_start_time": .string("17:30"), "default_end_time": .string("24:00")])
+        let configured = TXBusinessEntryDefaults.hours(records: [row], storeID: scope.storeID)
+        XCTAssertEqual(configured.start, "17:30")
+        XCTAssertEqual(configured.end, "00:00")
+        let fallback = TXBusinessEntryDefaults.hours(records: [], storeID: scope.storeID)
+        XCTAssertEqual(fallback.start, "16:00")
+        XCTAssertEqual(fallback.end, "23:59")
+        let draft = TXBusinessV2LocalDraft()
+        XCTAssertEqual(draft.expense, "0")
+        XCTAssertEqual(draft.opening, "0")
+        XCTAssertEqual(draft.closing, "0")
+    }
+
     func testSeparateStorageAndMalformedDraftProtection() throws {
         let name = "v2draft-tests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

@@ -41,6 +41,15 @@ struct TXBusinessV2CollectorInput: Codable, Equatable, Identifiable {
         boundFollowingRevision = following
     }
 
+    /// First online binding only. Never silently rebind a stale or edited source.
+    @discardableResult mutating func bindInitialSources(previous: Int64, following: Int64) -> Bool {
+        guard !partner.isEmpty, previous >= 0, following >= 0,
+              boundPreviousRevision == nil, boundFollowingRevision == nil,
+              !replaceFollowing, channels.allSatisfy({ $0.morning.isEmpty }) else { return false }
+        acknowledge(previous: previous, following: following)
+        return true
+    }
+
     func matchesSources(previous: Int64, following: Int64) -> Bool {
         boundPreviousRevision == previous && boundFollowingRevision == following
     }
@@ -69,15 +78,30 @@ struct TXBusinessV2CollectorInput: Codable, Equatable, Identifiable {
     }
 }
 
+/// Defaults apply only to a new input, never to a previously reserved request.
+enum TXBusinessEntryDefaults {
+    static func hours(records: [SyncEvent], storeID: String) -> (start: String, end: String) {
+        let stores = records.filter { $0.tableName == "store" && !$0.isDeletion && $0.syncId == storeID }
+        let payload = stores.count == 1 ? stores.first?.payload : nil
+        let configuredStart = payload?["default_start_time"]?.text ?? ""
+        let configuredEnd = payload?["default_end_time"]?.text ?? ""
+        var start = BusinessCollectorDraftPolicy.validClock(configuredStart) ? configuredStart : "16:00"
+        let end = configuredEnd == "24:00" ? "00:00" :
+            (BusinessCollectorDraftPolicy.validClock(configuredEnd) ? configuredEnd : "23:59")
+        if start == end { start = end == "16:00" ? "00:00" : "16:00" }
+        return (start, end)
+    }
+}
+
 struct TXBusinessV2LocalDraft: Codable, Equatable {
     var operationID = UUID().uuidString.lowercased()
     var collectors = [TXBusinessV2CollectorInput()]
     var start = "16:00"
-    var end = ""
-    var expense = ""
+    var end = "23:59"
+    var expense = "0"
     var payer = ""
-    var opening = ""
-    var closing = ""
+    var opening = "0"
+    var closing = "0"
 }
 
 /// Local-only and separate from BusinessLocalDraftStore. Never overwrite
@@ -107,6 +131,17 @@ enum TXBusinessV2DraftStore {
         defaults.set(try JSONEncoder().encode(draft), forKey: storageKey)
         guard try load(scope, defaults: defaults) == draft else {
             throw BusinessLocalDraftStoreError.verificationFailed
+        }
+    }
+}
+
+enum TXBusinessV2InputConflict: LocalizedError {
+    case existingNatural, invalidMorning, staleMorning
+    var errorDescription: String? {
+        switch self {
+        case .existingNatural: return "该收款人当天已有自然日营业来源，请查看原营业记录，不能重复认领。"
+        case .invalidMorning: return "凌晨来源记录异常或已删除，请在安卓核对该收款人对应自然日。"
+        case .staleMorning: return "凌晨来源版本已变化，请确认当前来源版本后再保存。"
         }
     }
 }
@@ -163,9 +198,14 @@ enum TXBusinessV2DraftPolicy {
             guard !events.contains(where: { $0.kind == "NATURAL" &&
                 ($0.key == key || ($0.payload["date"] == .string(date) &&
                  $0.payload["partner_sync_id"] == .string(input.partner))) }) else {
-                throw BusinessAtomicError.cloudConflict
+                throw TXBusinessV2InputConflict.existingNatural
             }
-            let pair = try sources(events, date: date, partner: input.partner)
+            let pair: (Source, Source)
+            do { pair = try sources(events, date: date, partner: input.partner) }
+            catch { throw TXBusinessV2InputConflict.invalidMorning }
+            guard input.matchesSources(previous: pair.0.revision, following: pair.1.revision) else {
+                throw TXBusinessV2InputConflict.staleMorning
+            }
             let request = try input.request(previousRevision: pair.0.revision, followingRevision: pair.1.revision)
             let adjusted = try TXBusinessV2Preparation.adjusted(request,
                 previous: pair.0.morning, following: pair.1.morning)
@@ -251,15 +291,46 @@ struct TXBusinessV2DraftEditor: View {
         do {
             if let stored = try TXBusinessV2DraftStore.load(scope) {
                 draft = stored
-            } else if model.snapshot.testPartners.count == 1, let p = model.snapshot.testPartners.first {
-                draft.collectors[0].partner = p.id
+            } else {
+                let hours = TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: scope.storeID)
+                draft.start = hours.start; draft.end = hours.end
+                if model.snapshot.testPartners.count == 1, let p = model.snapshot.testPartners.first {
+                    draft.collectors[0].partner = p.id
+                }
             }
-            saved = draft
             reserved = try TXBusinessV2Outbox().load(scope)
             billPlan = try TXBillPlanStore.load(scope)
             billReserved = try TXBillV3Outbox().load(scope)
+            // Existing protected requests and bill plans are immutable.
+            if reserved == nil && billPlan == nil && billReserved == nil {
+                let hours = TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: scope.storeID)
+                if draft.start.isEmpty { draft.start = hours.start }
+                if draft.end.isEmpty { draft.end = hours.end }
+                if draft.expense.isEmpty { draft.expense = "0" }
+                if draft.opening.isEmpty { draft.opening = "0" }
+                if draft.closing.isEmpty { draft.closing = "0" }
+            }
+            saved = draft
+            bindInitialSources()
         } catch { storageError = error.localizedDescription }
     }
+    private func bindInitialSources() {
+        guard loaded, permitted, sourcesReady, storageError == nil,
+              reserved == nil, billPlan == nil, billReserved == nil, !working else { return }
+        var next = draft
+        for index in next.collectors.indices {
+            let partner = next.collectors[index].partner
+            guard !partner.isEmpty,
+                  let pair = try? TXBusinessV2DraftPolicy.sources(events, date: scope.date, partner: partner) else { continue }
+            next.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+        }
+        if next != draft {
+            // Automatic source binding is not a user edit when there were no unsaved inputs.
+            if saved == draft { saved = next }
+            draft = next
+        }
+    }
+
     private func save() {
         guard permitted, loaded, storageError == nil, reserved == nil, billReserved == nil, !working else { return }
         do {
@@ -298,6 +369,7 @@ struct TXBusinessV2DraftEditor: View {
             serverAllowed = try await model.checkBusinessV2(scope)
             if !serverAllowed { message = "当前账本未获得 V2 写入授权；草稿仍可保存" }
         } catch { message = "V2 接口未开放：" + error.localizedDescription }
+        bindInitialSources()
         guard permitted, isTest else { return }
         billAllowed = (try? await model.checkBillV3(scope)) == true
     }
@@ -477,7 +549,6 @@ struct TXBusinessV2DraftEditor: View {
             HStack {
                 Text("营业 · " + scope.date).font(.subheadline.bold())
                 Spacer()
-                Button("关闭", action: requestClose).disabled(working)
             }
             HStack(spacing: 5) {
                 Text(scope.storeName).font(.subheadline.bold()).lineLimit(1)
@@ -528,8 +599,8 @@ struct TXBusinessV2DraftEditor: View {
             }
             if reserved == nil {
                 HStack {
-                    Button("保存本机草稿", action: save).buttonStyle(.bordered)
-                        .disabled(editorLocked || !loaded)
+                    Button("关闭", action: requestClose).buttonStyle(.bordered)
+                        .disabled(working)
                     Spacer()
                     Button("保存营业") {
                         prepare()
@@ -539,7 +610,11 @@ struct TXBusinessV2DraftEditor: View {
                 }
             } else {
                 Text("原操作已锁定，只能查询及回读；不会自动重发。").font(.caption).foregroundColor(.orange)
-                Button("查询原操作并核对") { Task { await recover() } }.disabled(working || !permitted)
+                HStack {
+                    Button("关闭", action: requestClose).buttonStyle(.bordered).disabled(working)
+                    Spacer()
+                    Button("查询原操作并核对") { Task { await recover() } }.disabled(working || !permitted)
+                }
             }
             if let storageError { Text(storageError).foregroundColor(.red).font(.caption) }
             if !message.isEmpty { Text(message).font(.caption) }
@@ -573,7 +648,8 @@ struct TXBusinessV2DraftEditor: View {
             .onAppear(perform: load)
             .task { await refreshSources() }
             .onChange(of: draft) { _ in prepared = nil; billPrepared = nil; message = "" }
-            .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil }
+            .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
+            .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil; bindInitialSources() }
             .onChange(of: model.currentCursor) { _ in prepared = nil; billPrepared = nil }
     }
 
@@ -581,7 +657,9 @@ struct TXBusinessV2DraftEditor: View {
         observedContent
             .onChange(of: model.customerSyncedAt) { _ in prepared = nil }
             .onChange(of: model.lastSyncAt) { _ in prepared = nil }
-            .onChange(of: sourcesReady) { ready in if !ready { prepared = nil } }
+            .onChange(of: sourcesReady) { ready in
+                if ready { bindInitialSources() } else { prepared = nil }
+            }
             .onChange(of: permitted) { allowed in if !allowed { prepared = nil; onClose() } }
     }
 
@@ -744,6 +822,9 @@ private struct TXBusinessV2CollectorEditor: View {
             line.boundPreviousRevision = nil; line.boundFollowingRevision = nil
             line.wechat.morning = ""; line.alipay.morning = ""; line.cash.morning = ""
             line.wechat.deduct = true; line.alipay.deduct = true; line.cash.deduct = true
+            if let pair = sourcePair {
+                line.bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+            }
         }
     }
 
