@@ -733,6 +733,7 @@ private struct BusinessPage: View {
             businessDraftSection
             businessRecordList
             TXBusinessRestorePanel(date: selectedKey)
+            TXBusinessLinkedReentryPanel(date: selectedKey)
             businessInventoryAndHistory
             SyncFooter()
         }

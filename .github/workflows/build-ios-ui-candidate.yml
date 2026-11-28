@@ -20,6 +20,7 @@ on:
       - feature/ios-v1.0.4-build95-plan-purchase-delete
       - feature/ios-v1.0.4-build96-linked-business-delete
       - feature/ios-v1.0.4-build97-linked-delete-guard
+      - feature/ios-v1.0.4-build98-linked-reentry
   workflow_dispatch:
 permissions:
   contents: read
