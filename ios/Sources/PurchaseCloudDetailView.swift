@@ -106,6 +106,7 @@ struct PurchaseCloudDetailView: View {
                             }
                         }
                     }
+                    TXPurchaseItemsPanel(order: order, bookID: bookID)
                     TXPurchasePlanEditPanel(order: order, bookID: bookID)
                     TXPurchasePlanDeletePanel(order: order, bookID: bookID)
                     if model.v33HasPending {
