@@ -264,7 +264,7 @@ struct TXHistoryBillPreview: View {
         guard let record else { return [] }
         return Set((try? TXHistoryBillPlan.partners(record:record,records:records)) ?? [])
     }
-    private func money(_ amount: Int64) -> String { ""+BusinessCommitPolicy.money(amount) }
+    private func money(_ amount: Int64) -> String { BusinessCommitPolicy.money(amount) }
     private func selectFiles(_ result: Result<[URL],Error>) {
         guard ready,!partner.isEmpty,!reading else { return }
         plan = nil;prepared = nil;batch = nil;confirmed = [];error = nil

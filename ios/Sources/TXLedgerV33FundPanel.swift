@@ -77,7 +77,7 @@ struct TXLedgerV33FundPanel: View {
                         HStack {
                             Text(row.partner_name + (row.is_center ? " · 资金中心" : "")).font(.caption)
                             Spacer()
-                            Text(row.current_balance + " 元").font(.subheadline.bold())
+                            Text(row.current_balance).font(.subheadline.bold())
                             if enabled && agrees && !row.is_center && abs(Double(row.current_balance) ?? 0) > 0.005 {
                                 Button("结清") { confirm = row }.font(.caption)
                                     .disabled(model.v33HasPending || model.isLedgerV33Busy || model.isBusy)
@@ -103,7 +103,7 @@ struct TXLedgerV33FundPanel: View {
             .sheet(item: $confirm) { row in
                 VStack(alignment: .leading, spacing: 12) {
                     Text("确认实际转账登记").font(.headline)
-                    Text(row.partner_name + " · 截至 " + date + " · " + row.current_balance + " 元")
+                    Text(row.partner_name + " · 截至 " + date + " · " + row.current_balance)
                     Text("确认表示实际款项已转账，不是计划转账。正式账本需设备身份验证。").font(.caption)
                     Button("确认已实际转账") {
                         guard let r = report, reportKey == key else { confirm = nil; return }

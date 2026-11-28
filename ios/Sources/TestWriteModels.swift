@@ -36,7 +36,7 @@ struct TestDraft: Codable, Identifiable, Equatable {
         case .purchase:
             if let purchaseItems {
                 let total = (try? PurchaseDraftPolicy.total(purchaseItems)) ?? 0
-                return "\(purchaseItems.count) 种商品 · 合计 ¥" +
+                return "\(purchaseItems.count) 种商品 · 合计 " +
                     PurchaseDraftPolicy.display(total)
             }
             let name = fields["fruit_name"] ?? "商品"

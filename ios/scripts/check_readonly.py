@@ -870,3 +870,11 @@ assert "TXBusinessV2InputConflict.existingNatural" in v2editor
 assert 'Button("保存本机草稿", action: save)' not in v2editor
 assert "model.submitBusinessV2(request, draft: draft)" in v2editor
 print("Build 88 business defaults and first source binding guards PASS")
+
+# Build 88 global display guard; keep imported bank/merchant CSV currency parsing intact.
+for filename, source in swift.items():
+    if filename == "BusinessBillCSV.swift":
+        continue
+    assert '.currency(code: "CNY")' not in source, filename
+    assert "¥" not in source and "￥" not in source, filename
+print("Build 88 numeric-only monetary display guard PASS")

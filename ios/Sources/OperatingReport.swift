@@ -34,7 +34,7 @@ enum OperatingReport {
         let purchases = snapshot.purchases(since: start, until: end)
         guard !business.isEmpty || !purchases.isEmpty else { return [] }
 
-        let amount: (Double) -> String = { $0.formatted(.currency(code: "CNY")) }
+        let amount: (Double) -> String = { $0.formatted(.number.precision(.fractionLength(2))) }
         let label = storeName.isEmpty ? "全部营业位置" : "营业位置：" + storeName
         var lines = [
             OperatingReportLine("天鲜果业 · 经营汇总", style: .title),
