@@ -126,7 +126,7 @@ struct TXPurchaseHistoryLine: Codable, Equatable, Identifiable {
     var unit: String
     var id: String { sync_id }
     static func decimal(_ text: String, places: Int) -> Decimal? {
-        guard text.range(of: "^[0-9]{1,7}(\\\\.[0-9]{1," + String(places) + "})?$", options: .regularExpression) != nil,
+        guard text.range(of: "^[0-9]{1,7}([.][0-9]{1," + String(places) + "})?$", options: .regularExpression) != nil,
               let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
               value >= 0, value <= 1000000 else { return nil }
         return value
