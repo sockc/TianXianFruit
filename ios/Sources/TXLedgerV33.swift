@@ -18,12 +18,19 @@ struct TXLedgerV33Capabilities: Decodable {
     var purchase_history: Bool? = nil
     var business_history: Bool? = nil
     var business_restore: Bool? = nil
+    var purchase_plan_delete: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "purchase_plan_delete" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                purchase_plan_delete == true
+        }
         if feature == "business_restore" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -242,6 +249,38 @@ struct TXBusinessRestoreCandidate: Decodable, Identifiable {
     }
 }
 
+struct TXPurchasePlanDeleteTarget: Codable, Equatable {
+    struct Version: Codable, Equatable, Identifiable {
+        let table_name: String
+        let sync_id: String
+        let row_version: Int64
+        var id: String { table_name + "|" + sync_id }
+        var deleting: Bool { ["purchase_order","purchase_item","purchase_activity"].contains(table_name) }
+        var valid: Bool {
+            ["purchase_order","purchase_item","purchase_activity","purchase_plan","purchase_plan_item","purchase_collaboration"].contains(table_name) &&
+                !sync_id.isEmpty && sync_id.count <= 80 && row_version > 0 && row_version < Int64.max
+        }
+    }
+    let order_sync_id: String
+    let versions: [Version]
+    var valid: Bool {
+        let orders = versions.filter { $0.table_name == "purchase_order" }
+        let items = versions.filter { $0.table_name == "purchase_item" }.count
+        return !order_sync_id.isEmpty && order_sync_id.count <= 80 &&
+            versions.count >= 6 && versions.count <= 200 && versions.allSatisfy(\.valid) &&
+            Set(versions.map(\.id)).count == versions.count &&
+            orders.count == 1 && orders.first?.sync_id == order_sync_id &&
+            versions.filter { $0.table_name == "purchase_activity" }.count == 1 &&
+            items > 0 && items <= 30 &&
+            versions.filter { $0.table_name == "purchase_plan_item" }.count == items &&
+            versions.filter { $0.table_name == "purchase_collaboration" }.count == items &&
+            versions.contains { $0.table_name == "purchase_plan" }
+    }
+    func matches(_ snapshot: ReadOnlySnapshot) -> Bool {
+        valid && versions.allSatisfy { snapshot.records[$0.id]?.rowVersion == $0.row_version }
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -263,6 +302,7 @@ struct TXLedgerV33Body: Codable {
     var purchase_history: TXPurchaseHistoryTarget? = nil
     var business_history: TXBusinessHistoryTarget? = nil
     var business_restore: TXBusinessRestoreTarget? = nil
+    var purchase_plan_delete: TXPurchasePlanDeleteTarget? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -272,6 +312,14 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "purchase_plan_delete" {
+            return body.purchase_plan_delete?.valid == true && body.business_restore == nil &&
+                body.business_history == nil && body.purchase_history == nil && body.basic_edit == nil &&
+                body.basic_delete == nil && body.profit_rules == nil && body.partner_create == nil &&
+                body.rule_set == nil && body.lines == nil && body.allocations == nil &&
+                body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.purchase_plan_delete == nil else { return false }
         if feature == "business_restore" {
             return body.business_restore?.valid == true && body.business_history == nil && body.purchase_history == nil &&
                 body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
@@ -333,6 +381,18 @@ struct TXLedgerV33Receipt: Codable {
     let changes: [Change]
     let request_hash: String
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "purchase_plan_delete" {
+            guard p.matchesFeature, p.feature == feature, let target = p.body.purchase_plan_delete,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == target.versions.count, Set(changes.map(\.key)).count == changes.count else { return false }
+            return target.versions.allSatisfy { version in
+                changes.contains { $0.key == version.id && $0.row_version == version.row_version + 1 &&
+                    $0.operation == (version.deleting ? "DELETE" : "UPSERT") }
+            }
+        }
         if feature == "business_restore" {
             guard p.matchesFeature, p.feature == feature, let x = p.body.business_restore,
                   ["committed","already_committed"].contains(status),
@@ -430,6 +490,21 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "purchase_plan_delete" {
+            guard let target = p.body.purchase_plan_delete else { return false }
+            return target.versions.allSatisfy { version in
+                if version.deleting { return snapshot.records[version.id] == nil }
+                guard let row = snapshot.records[version.id] else { return false }
+                if version.table_name != "purchase_collaboration" {
+                    return TXFundDataAdapter.number(row.payload["status"]) == 0
+                }
+                return ["actual_quantity","actual_amount","completed_at"].allSatisfy {
+                    TXFundDataAdapter.number(row.payload[$0]) == 0
+                } && ["completed_by_username","completed_by_display_name","purchase_order_sync_id"].allSatisfy {
+                    row.payload[$0]?.text == ""
+                }
+            }
+        }
         if feature == "business_restore" {
             guard let x = p.body.business_restore,
                   let row = snapshot.records["store_daily_record|" + x.record_sync_id],

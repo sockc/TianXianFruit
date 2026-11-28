@@ -90,6 +90,7 @@ struct PurchaseCloudDetailView: View {
                             }
                         }
                     }
+                    TXPurchasePlanDeletePanel(order: order, bookID: bookID)
                     if model.v33HasPending {
                         Button("核对上次操作") { Task { historyMessage = await model.v33Recover(); await checkHistory() } }
                             .disabled(model.isBusy || model.isLedgerV33Busy)

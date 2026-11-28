@@ -1073,6 +1073,34 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v47PurchasePlanDeletePreview(date: String, orderID: String, expectedScope: String) async throws -> TXPurchasePlanDeleteTarget {
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
+              let token = accessToken, let book = selectedBookID,
+              await v33Capability("purchase_plan_delete"),
+              expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
+              else { throw TXSettlementAtomicError.scope }
+        let target = try await api.v47PurchasePlanDeletePreview(token: token, bookID: book, date: date, orderID: orderID)
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
+              target.order_sync_id == orderID, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+        return target
+    }
+
+    func v47SubmitPurchasePlanDelete(_ target: TXPurchasePlanDeleteTarget, date: String, expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.purchase_plan_delete = target
+            return try await v33Run(.init(feature: "purchase_plan_delete", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
         do {
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
@@ -1105,7 +1133,7 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
