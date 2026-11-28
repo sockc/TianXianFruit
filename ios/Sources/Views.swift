@@ -516,9 +516,7 @@ private struct BusinessPage: View {
         }
     }
 
-    private var historyContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-        businessSummary
+    private var businessPositionBar: some View {
         HStack(spacing: 6) {
             Picker("位置", selection: $position) {
                 Text("全部位置").tag("")
@@ -543,6 +541,9 @@ private struct BusinessPage: View {
                 .disabled(!canEnterBusiness || v2Checking)
             }
         }
+    }
+
+    @ViewBuilder private var businessPermissionNotice: some View {
         if canEnterBusiness && !v2Ready {
             HStack {
                 if v2Checking { Text("正在核对营业权限…").font(.caption2) }
@@ -551,6 +552,9 @@ private struct BusinessPage: View {
                 Button("刷新营业权限") { Task { await checkV2() } }.font(.caption2).disabled(v2Checking)
             }
         }
+    }
+
+    @ViewBuilder private var businessRecoverySection: some View {
         let recoverable = Set(v2LocalStores)
         if canEnterBusiness && !recoverable.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
@@ -562,6 +566,9 @@ private struct BusinessPage: View {
                 }
             }.padding(8).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+
+    private var businessFilters: some View {
         DisclosureGroup(isExpanded: $showFilters) {
             VStack(spacing: 8) {
                 Picker("日期范围", selection: $period) {
@@ -584,6 +591,9 @@ private struct BusinessPage: View {
             }
             .font(.caption)
         }
+    }
+
+    @ViewBuilder private var businessDraftSection: some View {
         if draftStatusRows.contains(where: { $0.status.needsAttention }) {
             VStack(alignment: .leading, spacing: 7) {
                 Label("待处理营业",
@@ -613,6 +623,53 @@ private struct BusinessPage: View {
                         in: RoundedRectangle(cornerRadius: 8))
             .id(entryRevision)
         }
+    }
+
+    private func businessChannelText(_ row: StoreDailyRow) -> String? {
+        guard let payload = model.snapshot.records["store_daily_record|" + row.id]?.payload,
+              let wx = payload["wechat_income"]?.decimal,
+              let ali = payload["alipay_income"]?.decimal,
+              let cash = payload["cash_income"]?.decimal else { return nil }
+        let wxText = wx.formatted(.number)
+        let aliText = ali.formatted(.number)
+        let cashText = cash.formatted(.number)
+        return "微 " + wxText + " · 支 " + aliText + " · 现 " + cashText
+    }
+
+    private func businessHistoryRow(_ row: StoreDailyRow) -> some View {
+        HStack(spacing: 5) {
+            NavigationLink(destination: BusinessCloudDetailView(
+                recordSyncID: row.id,
+                bookID: model.selectedBookID ?? "")) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.storeName).font(.subheadline.bold())
+                        .foregroundColor(.primary)
+                    Text("利润 " + row.profit.formatted(.currency(code: "CNY")))
+                        .font(.caption2).foregroundColor(.secondary)
+                    if let channels = businessChannelText(row) {
+                        Text(channels).font(.caption2).foregroundColor(.secondary).lineLimit(2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            TXBusinessCustomerShortcut(recordSyncID: row.id)
+            NavigationLink(destination: BusinessCloudDetailView(
+                recordSyncID: row.id,
+                bookID: model.selectedBookID ?? "")) {
+                HStack(spacing: 4) {
+                    Text(row.revenue.formatted(.currency(code: "CNY")))
+                        .font(.subheadline.bold())
+                        .foregroundColor(.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder private var businessRecordList: some View {
         if rows.isEmpty {
             EmptyStateView(title: "此范围没有已同步营业记录", icon: "chart.bar")
         }
@@ -632,41 +689,7 @@ private struct BusinessPage: View {
                 }
                 }
                 ForEach(day.rows) { row in
-                    HStack(spacing: 5) {
-                        NavigationLink(destination: BusinessCloudDetailView(
-                            recordSyncID: row.id,
-                            bookID: model.selectedBookID ?? "")) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.storeName).font(.subheadline.bold())
-                                    .foregroundColor(.primary)
-                                Text("利润 " + row.profit.formatted(.currency(code: "CNY")))
-                                    .font(.caption2).foregroundColor(.secondary)
-                                if let payload = model.snapshot.records["store_daily_record|" + row.id]?.payload,
-                                   let wx = payload["wechat_income"]?.decimal,
-                                   let ali = payload["alipay_income"]?.decimal,
-                                   let cash = payload["cash_income"]?.decimal {
-                                    Text("微 " + wx.formatted(.number) + " · 支 " + ali.formatted(.number) + " · 现 " + cash.formatted(.number))
-                                        .font(.caption2).foregroundColor(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        TXBusinessCustomerShortcut(recordSyncID: row.id)
-                        NavigationLink(destination: BusinessCloudDetailView(
-                            recordSyncID: row.id,
-                            bookID: model.selectedBookID ?? "")) {
-                            HStack(spacing: 4) {
-                                Text(row.revenue.formatted(.currency(code: "CNY")))
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(.primary)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2).foregroundColor(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    businessHistoryRow(row)
                     if row.id != day.rows.last?.id { Divider() }
                 }
             }
@@ -679,22 +702,38 @@ private struct BusinessPage: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
         }
-        // Android: selected day above, then the previous seven
-        // actual BUSINESS days. Other date-range modes already show
-        // those days in the main filtered list, so don't duplicate.
-        DisclosureGroup("当日库存经营分析（全账本）", isExpanded: $showBusinessInventory) {
-            TXInventory096Overview(date: selectedKey)
-        }.font(.caption)
-        if period == "单日" {
-            Divider()
-            TXRecentBusinessDaysView(selectedDate: selectedKey) {
-                period = "全部"
-                showFilters = true
-                visibleDays = 14
+    }
+
+    private var businessInventoryAndHistory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Android: selected day above, then the previous seven
+            // actual BUSINESS days. Other date-range modes already show
+            // those days in the main filtered list, so don't duplicate.
+            DisclosureGroup("当日库存经营分析（全账本）", isExpanded: $showBusinessInventory) {
+                TXInventory096Overview(date: selectedKey)
+            }.font(.caption)
+            if period == "单日" {
+                Divider()
+                TXRecentBusinessDaysView(selectedDate: selectedKey) {
+                    period = "全部"
+                    showFilters = true
+                    visibleDays = 14
+                }
             }
         }
-        // Detail actions remain scoped by account and server permissions.
-        SyncFooter()
+    }
+
+    private var historyContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            businessSummary
+            businessPositionBar
+            businessPermissionNotice
+            businessRecoverySection
+            businessFilters
+            businessDraftSection
+            businessRecordList
+            businessInventoryAndHistory
+            SyncFooter()
         }
     }
 
