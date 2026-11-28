@@ -283,7 +283,7 @@ private struct TXFundAuditDayCard: View {
                 Text("日结 \(day.dailyCount) 份")
                 Text("核对 \(day.verifiedCount)/\(day.transferCount) 笔")
                 Spacer()
-                Text("未登记 ¥" + TXSettlementPreparationPolicy.yuan(day.remainingCents))
+                Text("未登记 " + TXSettlementPreparationPolicy.yuan(day.remainingCents))
             }.font(.caption2).foregroundColor(.secondary)
             if expanded {
                 Divider()
@@ -316,7 +316,7 @@ private struct TXFundAuditAmountLine: View {
         HStack {
             Text(label).foregroundColor(.secondary)
             Spacer()
-            Text("¥" + TXSettlementPreparationPolicy.yuan(cents)).bold()
+            Text(TXSettlementPreparationPolicy.yuan(cents)).bold()
         }.font(.caption)
     }
 }

@@ -566,7 +566,7 @@ private struct EmptyInsights: View {
 }
 
 private func money(_ value: Double) -> String {
-    value.formatted(.currency(code: "CNY"))
+    value.formatted(.number.precision(.fractionLength(2)))
 }
 
 private extension Sequence where Element: Hashable {

@@ -60,7 +60,7 @@ struct BusinessCloudDetailView: View {
 
     private func amount(_ key: String) -> String {
         let value = record?.payload[key]?.decimal ?? 0
-        return value.formatted(.currency(code: "CNY"))
+        return value.formatted(.number.precision(.fractionLength(2)))
     }
 
     /// Compatible with iOS 15 and the iPhone X deployment target.
@@ -104,7 +104,7 @@ struct BusinessCloudDetailView: View {
                         ForEach(splits) { row in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(row.partnerName).font(.subheadline.bold())
-                                Text("微信 ¥\(row.wechat) · 支付宝 ¥\(row.alipay) · 现金 ¥\(row.cash)")
+                                Text("微信 \(row.wechat) · 支付宝 \(row.alipay) · 现金 \(row.cash)")
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }

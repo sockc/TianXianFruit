@@ -94,7 +94,7 @@ struct MultiPurchaseEditorView: View {
                         HStack {
                             Text("商品金额合计").font(.headline)
                             Spacer()
-                            Text(total.map { "¥" + PurchaseDraftPolicy.display($0) } ??
+                            Text(total.map { PurchaseDraftPolicy.display($0) } ??
                                  "待补齐商品信息")
                                 .font(.headline)
                                 .foregroundColor(total == nil ? .orange : .primary)
@@ -206,7 +206,7 @@ private struct PurchaseDraftLineEditor: View {
             HStack {
                 Text("小计").font(.caption).foregroundColor(.secondary)
                 Spacer()
-                Text(subtotal.map { "¥" + PurchaseDraftPolicy.display($0) } ??
+                Text(subtotal.map { PurchaseDraftPolicy.display($0) } ??
                      "数据未完整")
                     .font(.subheadline.bold())
             }

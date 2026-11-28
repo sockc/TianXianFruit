@@ -110,7 +110,7 @@ struct OperatingReportView: View {
         HStack {
             Text(title).font(.subheadline)
             Spacer()
-            Text(amount.formatted(.currency(code: "CNY")))
+            Text(amount.formatted(.number.precision(.fractionLength(2))))
                 .font(.subheadline.bold()).minimumScaleFactor(0.7)
         }
     }

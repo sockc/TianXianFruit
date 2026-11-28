@@ -340,7 +340,7 @@ struct TXSettlementTestWorkbenchView: View {
                             Text("请选择一笔转账").tag("")
                             ForEach(transfers) { item in
                                 Text(item.from + " → " + item.to +
-                                     " · " + item.amount.formatted(.currency(code: "CNY")))
+                                     " · " + item.amount.formatted(.number.precision(.fractionLength(2))))
                                     .tag(item.id)
                             }
                         }
@@ -471,7 +471,7 @@ struct TXSettlementTestWorkbenchView: View {
         HStack {
             Text(title).font(.caption).foregroundColor(.secondary)
             Spacer()
-            Text(value.formatted(.currency(code: "CNY")))
+            Text(value.formatted(.number.precision(.fractionLength(2))))
                 .font(.subheadline.bold())
         }
     }

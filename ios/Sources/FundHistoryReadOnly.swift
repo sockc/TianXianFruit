@@ -301,7 +301,7 @@ private struct TXFundDayCard: View {
                         Text(item.partner).font(.subheadline.bold())
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(item.balance.formatted(.currency(code: "CNY")))
+                            Text(item.balance.formatted(.number.precision(.fractionLength(2))))
                                 .font(.subheadline.bold())
                                 .foregroundColor(item.balance < 0 ? .red : .primary)
                             Text("当日原始资金差额")
@@ -412,7 +412,7 @@ private struct TXFundAmountTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption2).foregroundColor(.secondary)
-            Text(amount.formatted(.currency(code: "CNY")))
+            Text(amount.formatted(.number.precision(.fractionLength(2))))
                 .font(.subheadline.bold()).foregroundColor(.primary)
                 .lineLimit(1).minimumScaleFactor(0.65)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -426,7 +426,7 @@ private struct TXFundOriginalLine: View {
         HStack {
             Text(label).font(.caption).foregroundColor(.secondary)
             Spacer()
-            Text(amount.formatted(.currency(code: "CNY")))
+            Text(amount.formatted(.number.precision(.fractionLength(2))))
                 .font(.caption.bold())
                 .foregroundColor(amount < 0 ? .red : .primary)
         }

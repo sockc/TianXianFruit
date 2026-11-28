@@ -52,7 +52,7 @@ struct PurchaseRemarkEditView: View {
                         Text(order.date + " · " + order.buyer)
                             .font(.subheadline.bold())
                         Text("采购合计 " +
-                             order.totalCost.formatted(.currency(code: "CNY")))
+                             order.totalCost.formatted(.number.precision(.fractionLength(2))))
                             .font(.subheadline)
                         Text("原云端版本：" + String(current?.rowVersion ?? 0))
                             .font(.caption).foregroundColor(.secondary)

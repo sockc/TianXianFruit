@@ -21,7 +21,7 @@ struct PurchaseCloudDetailView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(order.date + " · " + order.buyer).font(.headline)
-                        Text("采购订单：" + order.totalCost.formatted(.currency(code: "CNY")))
+                        Text("采购订单：" + order.totalCost.formatted(.number.precision(.fractionLength(2))))
                             .font(.title3.bold())
                         if let remark = model.snapshot.records[
                             "purchase_order|" + order.id]?.payload["remark"]?.text,
@@ -45,12 +45,12 @@ struct PurchaseCloudDetailView: View {
                             HStack {
                                 Text("商品明细合计")
                                 Spacer()
-                                Text(itemTotal.formatted(.currency(code: "CNY")))
+                                Text(itemTotal.formatted(.number.precision(.fractionLength(2))))
                             }.font(.subheadline)
                         }
                         if result.status == .amountDiffers,
                            let difference = result.difference {
-                            Text("订单 - 明细：" + difference.formatted(.currency(code: "CNY")))
+                            Text("订单 - 明细：" + difference.formatted(.number.precision(.fractionLength(2))))
                                 .font(.caption.bold()).foregroundColor(.orange)
                         }
                     }
@@ -77,7 +77,7 @@ struct PurchaseCloudDetailView: View {
                                 Text(item.name).font(.subheadline.bold())
                                 Spacer()
                                 Text(item.subtotal.map {
-                                    $0.formatted(.currency(code: "CNY"))
+                                    $0.formatted(.number.precision(.fractionLength(2)))
                                 } ?? "金额未提供").font(.subheadline)
                             }
                             HStack {
@@ -87,7 +87,7 @@ struct PurchaseCloudDetailView: View {
                                 (item.unit.isEmpty ? "" : " " + item.unit))
                                 Spacer()
                                 Text("单价：" + (item.unitPrice.map {
-                                    $0.formatted(.currency(code: "CNY"))
+                                    $0.formatted(.number.precision(.fractionLength(2)))
                                 } ?? "未知"))
                             }.font(.caption).foregroundColor(.secondary)
                         }

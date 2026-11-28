@@ -151,13 +151,13 @@ struct TXSettlementAtomicSubmitView: View {
                 HStack {
                     Text("当前已登记").foregroundColor(.secondary)
                     Spacer()
-                    Text("¥" + TXSettlementPreparationPolicy.yuan(
+                    Text(TXSettlementPreparationPolicy.yuan(
                         proposal.expectedSettledCents)).bold()
                 }.font(.subheadline)
                 HStack {
                     Text("修改后登记").foregroundColor(.secondary)
                     Spacer()
-                    Text("¥" + TXSettlementPreparationPolicy.yuan(
+                    Text(TXSettlementPreparationPolicy.yuan(
                         proposal.targetSettledCents)).bold()
                         .foregroundColor(TXTheme.primary)
                 }.font(.subheadline)

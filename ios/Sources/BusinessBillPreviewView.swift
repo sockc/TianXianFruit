@@ -42,7 +42,7 @@ private struct TXBillPreviewView: View {
         (batch?.rows ?? []).filter { $0.date == selectedDate && (selectedDayOffset == 0 || $0.hour == 0) }
     }
     private func total(_ values: [TXBillPreviewRow]) -> String {
-        "¥" + BusinessCommitPolicy.money(values.reduce(Int64(0)) { $0 + $1.net })
+        BusinessCommitPolicy.money(values.reduce(Int64(0)) { $0 + $1.net })
     }
     private var auditCounts: [TXBillCloudMatch: Int] {
         guard let batch else { return [:] }
