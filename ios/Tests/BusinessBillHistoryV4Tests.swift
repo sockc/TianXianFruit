@@ -4,7 +4,7 @@ import XCTest
 final class BusinessBillHistoryV4Tests: XCTestCase {
     private func uuid(_ n:Int) -> String { String(format:"00000000-0000-0000-0000-%012d",n) }
     private let day = "2026-11-26"
-    private func fixture(amount:String = "13.25") throws -> (TXHistoryBillV4Prepared,[SyncEvent],[CustomerChangeEvent]) {
+    private func fixture(amount:String = "13.25",formal:Bool = false) throws -> (TXHistoryBillV4Prepared,[SyncEvent],[CustomerChangeEvent]) {
         let splits = """
         [{"partner_id":42,"amount":14.75,"wechat_income":10,"alipay_income":2.5,"cash_income":2.25},{"partner_id":9007199254740993,"amount":13,"wechat_income":4,"alipay_income":3,"cash_income":6}]
         """
@@ -26,11 +26,41 @@ final class BusinessBillHistoryV4Tests: XCTestCase {
         let plan = try TXHistoryBillPlan.prepare(record:sale,records:records,events:[natural],partner:uuid(4),
             batch:batch,channels:[.wechat],cursor:9)
         let account = Account(username:"seller",displayName:"seller",systemRole:nil)
-        let book = CloudBook(id:uuid(1),name:"iOS_TEST_V40",role:"OWNER",deleted:nil,purged:nil)
-        let result = try TXHistoryBillV4Prepared.prepare(plan:plan,account:account,book:book,operationID:try XCTUnwrap(UUID(uuidString:uuid(2))))
+        let book = CloudBook(id:uuid(1),name:formal ? "正式账本" : "iOS_TEST_V40",role:"OWNER",deleted:nil,purged:nil)
+        let result = try TXHistoryBillV4Prepared.prepare(plan:plan,account:account,book:book,
+            operationID:try XCTUnwrap(UUID(uuidString:uuid(2))),capabilities:formal ? caps("formal") : nil)
         XCTAssertThrowsError(try TXHistoryBillV4Prepared.prepare(plan:plan,account:account,
             book:CloudBook(id:book.id,name:"正式账本",role:"OWNER",deleted:nil,purged:nil)))
         return (result,records,[natural])
+    }
+    private func caps(_ scope:String,enabled:Bool = true) -> TXHistoryBillV4Capabilities {
+        TXHistoryBillV4Capabilities(version:4,feature:"business_bill_edit_v4",scope:scope,
+            enabled:enabled,atomic:true,idempotency:true,existing_sale_only:true,max_receipts:1000)
+    }
+
+    func testFormalCapabilityAndFrozenAdmissionScope() throws {
+        let (formal,_,_) = try fixture(formal:true)
+        let (test,_,_) = try fixture()
+        let owner = Account(username:"seller",displayName:"seller",systemRole:nil)
+        let book = CloudBook(id:formal.request.book_id,name:"正式账本",role:"OWNER",deleted:nil,purged:nil)
+        let renamed = CloudBook(id:book.id,name:"iOS_TEST_renamed",role:"OWNER",deleted:nil,purged:nil)
+        let viewer = CloudBook(id:book.id,name:book.name,role:"VIEWER",deleted:nil,purged:nil)
+        XCTAssertTrue(caps("formal").allows(book:book))
+        XCTAssertFalse(caps("test").allows(book:book))
+        XCTAssertFalse(caps("formal",enabled:false).allows(book:book))
+        XCTAssertFalse(caps("formal").allows(book:viewer))
+        XCTAssertFalse(caps("formal").allows(book:renamed))
+        XCTAssertTrue(formal.permits(owner,book))
+        XCTAssertFalse(formal.permits(owner,renamed))
+        XCTAssertFalse(formal.permits(owner,viewer))
+        XCTAssertFalse(test.permits(owner,book))
+        XCTAssertNil(test.admissionScope)
+        XCTAssertEqual(formal.admissionScope,"formal")
+        XCTAssertEqual(formal.hash,test.hash)
+        XCTAssertEqual(try JSONDecoder().decode(TXHistoryBillV4Prepared.self,from:JSONEncoder().encode(formal)),formal)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(test)) as? [String:Any])
+        legacy.removeValue(forKey:"admissionScope")
+        XCTAssertEqual(try JSONDecoder().decode(TXHistoryBillV4Prepared.self,from:JSONSerialization.data(withJSONObject:legacy)),test)
     }
     func testPythonCanonicalAndUnrelatedFields() throws {
         let (p,_,_) = try fixture()

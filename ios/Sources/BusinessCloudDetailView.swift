@@ -6,9 +6,15 @@ import SwiftUI
 enum BusinessCorrectionEntryPolicy {
     static func allowed(book: CloudBook?, record: SyncEvent?,
                         events: [SyncEvent], cachedAuthorization: Bool) -> Bool {
+        guard book?.name.hasPrefix("iOS_TEST_") == true else { return false }
+        return historyBillEligible(book:book,record:record,events:events,cachedAuthorization:cachedAuthorization)
+    }
+
+    // Structural eligibility only. V4 submission still requires fresh server capability.
+    static func historyBillEligible(book: CloudBook?, record: SyncEvent?,
+                                    events: [SyncEvent], cachedAuthorization: Bool) -> Bool {
         guard let book, let record,
               book.isAvailable,
-              book.name.hasPrefix("iOS_TEST_"),
               ["OWNER", "EDITOR"].contains(book.role.uppercased()),
               !cachedAuthorization,
               record.tableName == "store_daily_record", !record.isDeletion,
@@ -44,6 +50,12 @@ struct BusinessCloudDetailView: View {
             book: model.selectedBook, record: record,
             events: Array(model.snapshot.records.values),
             cachedAuthorization: model.isUsingCachedAuthorization)
+    }
+
+    private var canReviewHistoryBill: Bool {
+        BusinessCorrectionEntryPolicy.historyBillEligible(
+            book:model.selectedBook,record:record,events:Array(model.snapshot.records.values),
+            cachedAuthorization:model.isUsingCachedAuthorization)
     }
 
     private func amount(_ key: String) -> String {
@@ -99,12 +111,12 @@ struct BusinessCloudDetailView: View {
                     }
                 }
 
-                if canEdit || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
+                if canReviewHistoryBill || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
                     Section(header: Text("账单补录")) {
                         NavigationLink(destination: TXHistoryBillPreview(recordSyncID: recordSyncID, bookID: bookID)) {
                             Label("已有营业账单补录 / 原操作核对", systemImage: "doc.text.magnifyingglass")
                         }
-                        Text("需有可靠自然日及凌晨来源；仅授权测试账本可联合覆盖，原操作可只读核对。")
+                        Text("需有可靠自然日及凌晨来源；正式账本须服务器独立授权，原操作可只读核对。")
                             .font(.caption2).foregroundColor(.secondary)
                     }
                 }
@@ -122,7 +134,7 @@ struct BusinessCloudDetailView: View {
                             .foregroundColor(.secondary)
                         Text(model.selectedBook?.name.hasPrefix("iOS_TEST_") == true
                              ? "无完整收款明细、已有结算记录、离线授权或记录身份不符合要求时，不开放更正。"
-                             : "正式账本编辑尚未开放；本页只读，不改变安卓的当日结算。")
+                             : "正式账本普通手工更正尚未开放；账单补录须单独授权，不改变当日结算。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }

@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.3"' in project
-assert 'CURRENT_PROJECT_VERSION: "82"' in project
+assert 'CURRENT_PROJECT_VERSION: "83"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -797,3 +797,13 @@ assert v4vm.index("try outbox.reserve(immutable)") < v4vm.index("api.historyBill
 assert "receipt.verified" in v4vm and "api.historyBillV4Operation" in v4vm
 assert "checkLegacyHistoryJobs" in v4vm and "TXHistoryBillV4Outbox" in swift["TestBusinessEditCoordinator.swift"]
 print("Build 82 V4 test-only immutable historical reservation and query-only recovery PASS")
+
+# Build 83: formal V4 is capability-gated; legacy manual correction stays test-only.
+assert 'scope == (test ? "test" : "formal")' in historywire
+assert 'test || capabilities?.allows(book:book) == true' in historywire
+assert 'admissionScope:test ? nil : "formal"' in historywire
+assert 'book?.name.hasPrefix("iOS_TEST_") == true' in swift["BusinessCloudDetailView.swift"]
+assert 'BusinessCorrectionEntryPolicy.historyBillEligible' in v4vm
+assert 'caps.allows(book:book)' in v4vm and 'capabilities:caps' in v4vm
+assert 'historyBillV4Authorization' in historybill
+print("Build 83 formal history scope, preserved legacy gate and fresh capability PASS")

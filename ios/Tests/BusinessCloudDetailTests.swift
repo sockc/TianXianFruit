@@ -49,6 +49,14 @@ final class BusinessCloudDetailTests: XCTestCase {
             events: [row], cachedAuthorization: true))
     }
 
+    func testFormalV4EligibilityDoesNotOpenLegacyCorrection() {
+        let row = record()
+        let formal = book("正式账本")
+        XCTAssertTrue(BusinessCorrectionEntryPolicy.historyBillEligible(book:formal,record:row,events:[row],cachedAuthorization:false))
+        XCTAssertFalse(BusinessCorrectionEntryPolicy.allowed(book:formal,record:row,events:[row],cachedAuthorization:false))
+        XCTAssertFalse(BusinessCorrectionEntryPolicy.historyBillEligible(book:book("正式账本",role:"VIEWER"),record:row,events:[row],cachedAuthorization:false))
+        XCTAssertFalse(BusinessCorrectionEntryPolicy.historyBillEligible(book:formal,record:row,events:[row],cachedAuthorization:true))
+    }
     func testSettledDayAndUnstableIdentityNeverOpenCorrection() {
         let row = record()
         let settlement = SyncEvent(tableName: "profit_distribution",

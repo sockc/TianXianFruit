@@ -166,13 +166,13 @@ final class LedgerViewModel: ObservableObject {
     private func historyBillV4Scope(_ immutable:TXHistoryBillV4Prepared,token:String) -> Bool {
         immutable.permits(account,selectedBook) && accessToken == token && !isUsingCachedAuthorization
     }
-    func checkHistoryBillV4(bookID:String) async throws -> Bool {
+    func historyBillV4Authorization(bookID:String) async throws -> TXHistoryBillV4Capabilities? {
         guard let token = accessToken,let book = selectedBook,let user = account,
-              book.id == bookID,book.name.hasPrefix("iOS_TEST_"),!isUsingCachedAuthorization else { return false }
+              book.id == bookID,book.isAvailable,!isUsingCachedAuthorization else { return nil }
         let caps = try await api.historyBillV4Capabilities(token:token,bookID:bookID)
         guard accessToken == token,selectedBookID == bookID,account?.username == user.username,
-              !isUsingCachedAuthorization,let current = selectedBook else { return false }
-        return caps.allows(book:current)
+              !isUsingCachedAuthorization,let current = selectedBook,caps.allows(book:current) else { return nil }
+        return caps
     }
     private func checkLegacyHistoryJobs(book:CloudBook,account:Account,recordID:String) throws {
         let store = try TestDraftStore()
@@ -196,14 +196,14 @@ final class LedgerViewModel: ObservableObject {
               caps.allows(book:book),!isBusy,!isCustomerBusy,!v33HasPending,
               customerCursor == r.bill.expected_customer_cursor,
               let sale = snapshot.records["store_daily_record|"+r.record_sync_id],
-              BusinessCorrectionEntryPolicy.allowed(book:book,record:sale,events:Array(snapshot.records.values),cachedAuthorization:false),
+              BusinessCorrectionEntryPolicy.historyBillEligible(book:book,record:sale,events:Array(snapshot.records.values),cachedAuthorization:false),
               let op = UUID(uuidString:r.operation_id)
         else { throw BusinessAtomicError.cloudConflict }
         try checkLegacyHistoryJobs(book:book,account:user,recordID:r.record_sync_id)
         let plan = try TXHistoryBillPlan.prepare(record:sale,records:Array(snapshot.records.values),
             events:Array(customerSnapshot.events.values),partner:r.bill.partner_sync_id,batch:batch,
             channels:Set(r.bill.channels),cursor:customerCursor)
-        let rebuilt = try TXHistoryBillV4Prepared.prepare(plan:plan,account:user,book:book,operationID:op)
+        let rebuilt = try TXHistoryBillV4Prepared.prepare(plan:plan,account:user,book:book,operationID:op,capabilities:caps)
         guard rebuilt == immutable,try outbox.load(bookID:r.book_id,recordID:r.record_sync_id) == nil else {
             throw BusinessAtomicError.cloudConflict
         }

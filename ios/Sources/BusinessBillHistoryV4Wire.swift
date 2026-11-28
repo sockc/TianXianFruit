@@ -10,10 +10,12 @@ struct TXHistoryBillV4Capabilities: Decodable {
     let existing_sale_only: Bool
     let max_receipts: Int
     func allows(book: CloudBook) -> Bool {
-        book.isAvailable && book.name.hasPrefix("iOS_TEST_") &&
-        ["OWNER","EDITOR","SUPERADMIN"].contains(book.role.uppercased()) &&
-        version == 4 && feature == "business_bill_edit_v4" && scope == "test" &&
-        enabled && atomic && idempotency && existing_sale_only && max_receipts == 1000
+        let test = book.name.hasPrefix("iOS_TEST_")
+        let roles = test ? ["OWNER","EDITOR","SUPERADMIN"] : ["OWNER","EDITOR"]
+        return book.isAvailable && roles.contains(book.role.uppercased()) &&
+            version == 4 && feature == "business_bill_edit_v4" &&
+            scope == (test ? "test" : "formal") &&
+            enabled && atomic && idempotency && existing_sale_only && max_receipts == 1000
     }
 }
 
@@ -61,6 +63,9 @@ struct TXHistoryBillV4Prepared: Codable, Equatable {
     let expectedNatural: [String:JSONValue]
     let expectedSplits: [[String:JSONValue]]
     let originalMorning: [MorningEvidence]
+    // Missing in Build 82 persisted reservations: nil means test scope.
+    // The local admission marker never changes the canonical V4 wire payload.
+    let admissionScope: String?
     struct MorningEvidence: Codable, Equatable {
         let key: String
         let revision: Int64
@@ -68,9 +73,12 @@ struct TXHistoryBillV4Prepared: Codable, Equatable {
     }
 
     static func prepare(plan:TXHistoryBillPlan,account:Account,book:CloudBook,
-                        operationID:UUID = UUID()) throws -> Self {
-        guard book.isAvailable,book.name.hasPrefix("iOS_TEST_"),
-              ["OWNER","EDITOR","SUPERADMIN"].contains(book.role.uppercased()),
+                        operationID:UUID = UUID(),
+                        capabilities:TXHistoryBillV4Capabilities? = nil) throws -> Self {
+        let test = book.name.hasPrefix("iOS_TEST_")
+        let roles = test ? ["OWNER","EDITOR","SUPERADMIN"] : ["OWNER","EDITOR"]
+        guard book.isAvailable,roles.contains(book.role.uppercased()),
+              test || capabilities?.allows(book:book) == true,
               let bookID = UUID(uuidString:book.id)
         else { throw TXBillPlanError.scope }
         let r = TXHistoryBillV4Request(protocol_version:4,book_id:bookID.uuidString.lowercased(),
@@ -82,14 +90,18 @@ struct TXHistoryBillV4Prepared: Codable, Equatable {
         let result = Self(request:r,canonical:data,hash:TXBusinessV2Preparation.hash(data),
             originalSale:plan.originalSale,originalNatural:plan.originalNatural,
             expectedSale:plan.expectedSale,expectedNatural:plan.expectedNatural,expectedSplits:plan.expectedSplits,
-            originalMorning:plan.originalMorning.map { MorningEvidence(key:$0.key,revision:$0.revision,payload:$0.payload) }.sorted { $0.key < $1.key })
+            originalMorning:plan.originalMorning.map { MorningEvidence(key:$0.key,revision:$0.revision,payload:$0.payload) }.sorted { $0.key < $1.key },
+            admissionScope:test ? nil : "formal")
         try result.validate()
         return result
     }
 
     func permits(_ account:Account?,_ book:CloudBook?) -> Bool {
-        guard let account,let book,book.isAvailable,book.name.hasPrefix("iOS_TEST_"),
-              ["OWNER","EDITOR","SUPERADMIN"].contains(book.role.uppercased()) else { return false }
+        guard let account,let book,book.isAvailable else { return false }
+        let test = book.name.hasPrefix("iOS_TEST_")
+        let roles = test ? ["OWNER","EDITOR","SUPERADMIN"] : ["OWNER","EDITOR"]
+        guard roles.contains(book.role.uppercased()),
+              test ? admissionScope == nil : admissionScope == "formal" else { return false }
         return account.username.lowercased() == request.account && book.id.lowercased() == request.book_id
     }
     var scopeKey: String { request.book_id+"|"+request.record_sync_id }
@@ -98,7 +110,8 @@ struct TXHistoryBillV4Prepared: Codable, Equatable {
             storeID:request.store_sync_id,storeName:originalSale["store_name"]?.text ?? "")
     }
     func validate() throws {
-        guard canonical == (try request.canonical()), hash == TXBusinessV2Preparation.hash(canonical),
+        guard admissionScope == nil || admissionScope == "formal",
+              canonical == (try request.canonical()), hash == TXBusinessV2Preparation.hash(canonical),
               originalSale["date"] == .string(request.date),
               originalSale["store_sync_id"] == .string(request.store_sync_id),
               originalNatural["date"] == .string(request.date),

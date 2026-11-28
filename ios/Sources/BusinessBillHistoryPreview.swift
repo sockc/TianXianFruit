@@ -194,7 +194,7 @@ struct TXHistoryBillPreview: View {
     @State private var plan: TXHistoryBillPlan?
     @State private var prepared: TXHistoryBillV4Prepared?
     @State private var reserved: TXHistoryBillV4Prepared?
-    @State private var allowed = false
+    @State private var authorization: TXHistoryBillV4Capabilities?
     @State private var working = false
     @State private var verified = false
     @State private var storageFailed = false
@@ -205,9 +205,13 @@ struct TXHistoryBillPreview: View {
     }
     private var records: [SyncEvent] { Array(model.snapshot.records.values) }
     private var permitted: Bool {
-        BusinessCorrectionEntryPolicy.allowed(book:model.selectedBook,record:record,events:records,cachedAuthorization:model.isUsingCachedAuthorization)
+        BusinessCorrectionEntryPolicy.historyBillEligible(book:model.selectedBook,record:record,events:records,cachedAuthorization:model.isUsingCachedAuthorization)
     }
-    private var ready: Bool { permitted && !storageFailed && reserved == nil && !working &&
+    private var allowed: Bool {
+        guard let book = model.selectedBook,book.id == bookID,!model.isUsingCachedAuthorization else { return false }
+        return authorization?.allows(book:book) == true
+    }
+    private var ready: Bool { permitted && (allowed || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true) && !storageFailed && reserved == nil && !working &&
         model.customerOvernightCovered && model.customerAPIAvailable &&
         model.customerError == nil && !model.isCustomerBusy && !model.isBusy &&
         model.customerSyncedAt != nil && model.errorMessage == nil && model.lastSyncAt != nil }
@@ -218,13 +222,13 @@ struct TXHistoryBillPreview: View {
     }
     private func refreshOnline() async {
         guard !working,model.selectedBookID == bookID else { return }
-        allowed = false
+        authorization = nil
         let user = model.account?.username
         await model.refresh()
         guard model.selectedBookID == bookID, model.account?.username == user else { return }
         await model.refreshCustomer(forceFull:true)
         guard model.selectedBookID == bookID, model.account?.username == user else { return }
-        allowed = (try? await model.checkHistoryBillV4(bookID:bookID)) == true
+        authorization = try? await model.historyBillV4Authorization(bookID:bookID)
     }
     private func send() async {
         guard ready,allowed,let prepared,let batch,prepared.permits(model.account,model.selectedBook) else { return }
@@ -293,7 +297,7 @@ struct TXHistoryBillPreview: View {
             let result = try TXHistoryBillPlan.prepare(record:record,records:records,events:Array(model.customerSnapshot.events.values),
                 partner:partner,batch:batch,channels:confirmed,cursor:model.customerCursor)
             guard let account = model.account, let book = model.selectedBook else { throw TXBillPlanError.scope }
-            prepared = try TXHistoryBillV4Prepared.prepare(plan:result,account:account,book:book)
+            prepared = try TXHistoryBillV4Prepared.prepare(plan:result,account:account,book:book,capabilities:authorization)
             plan = result
         } catch { self.error = error.localizedDescription }
     }
@@ -311,7 +315,9 @@ struct TXHistoryBillPreview: View {
                 Button("选择完整单日账单") { choose = true }.disabled(!ready || partner.isEmpty || reading)
                 if batch != nil { Button("重新选择收款人或账单") { batch=nil;plan=nil;prepared=nil;confirmed=[];partner="" }.disabled(reading) }
                 Button("刷新客户及凌晨来源") { Task { await refreshOnline() } }.disabled(reading || working || model.isBusy || model.isCustomerBusy)
-                if !ready { Text("需要在线同步及可靠凌晨来源。").font(.caption).foregroundColor(.orange) }
+                if !allowed && model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
+                    Text("正式账本 V4 未获得服务器授权，不能补录。").font(.caption).foregroundColor(.orange)
+                } else if !ready { Text("需要在线同步及可靠凌晨来源。").font(.caption).foregroundColor(.orange) }
                 if let error { Text(error).font(.caption).foregroundColor(.red) }
             }
             if let batch {
@@ -343,19 +349,19 @@ struct TXHistoryBillPreview: View {
                 }
             }
             operationSection
-            Section { Text("仅授权测试账本。原营业身份、库存、费用、现金、其他收款人和结算保留；多日文件暂不支持联合覆盖。原操作不明时禁止重发。").font(.caption).foregroundColor(.secondary) }
+            Section { Text("仅授权账本可补录。原营业身份、库存、费用、现金、其他收款人和结算保留；多日文件暂不支持联合覆盖。原操作不明时禁止重发。").font(.caption).foregroundColor(.secondary) }
         }
         .navigationTitle("历史账单补录")
         .task { loadReservation();await refreshOnline() }
-        .alert("确认覆盖测试账本原营业？",isPresented:$showSend) {
+        .alert("确认覆盖当前账本原营业？",isPresented:$showSend) {
             Button("确认联合保存") { Task { await send() } }
             Button("取消",role:.cancel) {}
-        } message: { Text("仅更新所选电子渠道、营业额、利润及账单客户交易；原现金与结算保持不变。") }
+        } message: { Text((model.selectedBook?.name ?? "")+"："+(record?.payload["date"]?.text ?? "")+"。仅更新所选电子渠道、营业额、利润及账单客户交易；原现金与结算保持不变。") }
         .fileImporter(isPresented:$choose,allowedContentTypes:[.commaSeparatedText,.plainText,.zip,UTType(filenameExtension:"xlsx") ?? .data],allowsMultipleSelection:true,onCompletion:selectFiles)
         .onChange(of:model.customerCursor) { _ in plan=nil;prepared=nil }
         .onChange(of:model.currentCursor) { _ in plan=nil;prepared=nil }
         .onChange(of:permitted) { value in if !value { plan=nil;prepared=nil;batch=nil;confirmed=[] } }
-        .onChange(of:model.selectedBookID) { _ in allowed=false;plan=nil;prepared=nil;batch=nil;reserved=nil;confirmed=[];verified=false }
-        .onChange(of:model.account?.username) { _ in allowed=false;plan=nil;prepared=nil;batch=nil;confirmed=[];verified=false;loadReservation() }
+        .onChange(of:model.selectedBookID) { _ in authorization=nil;plan=nil;prepared=nil;batch=nil;reserved=nil;confirmed=[];verified=false }
+        .onChange(of:model.account?.username) { _ in authorization=nil;plan=nil;prepared=nil;batch=nil;confirmed=[];verified=false;loadReservation() }
     }
 }
