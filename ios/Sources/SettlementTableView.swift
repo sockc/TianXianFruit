@@ -767,5 +767,5 @@ private struct SettlementEmpty: View {
 }
 
 private func settleYuan(_ amount: Double) -> String {
-    amount.formatted(.currency(code: "CNY"))
+    amount.formatted(.number.precision(.fractionLength(2)))
 }

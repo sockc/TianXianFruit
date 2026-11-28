@@ -195,7 +195,7 @@ struct PurchaseWorkspaceEditorView: View {
                     Text("本单合计").font(.subheadline.bold())
                     Spacer()
                     Text(total.map {
-                        "¥" + PurchaseDraftPolicy.display($0)
+                        PurchaseDraftPolicy.display($0)
                     } ?? "待核对")
                         .font(.headline.bold())
                         .foregroundColor(total == nil ? .orange : .green)
@@ -404,7 +404,7 @@ private struct PurchaseWorkspaceLineCard: View {
             }
             if let lastPrice {
                 HStack(spacing: 7) {
-                    Text("上次有效进价 ¥" +
+                    Text("上次有效进价 " +
                          String(format: "%.2f", lastPrice.price) +
                          "/" + lastPrice.unit + " · " + lastPrice.date)
                         .font(.caption2).foregroundColor(.secondary)
@@ -510,7 +510,7 @@ private struct TXPurchaseLineTotalEditor: View {
                     }
                     switch result {
                     case .success(let price):
-                        Text("反算单价 ¥" + price + "/" + line.unit).foregroundColor(TXTheme.primary)
+                        Text("反算单价 " + price + "/" + line.unit).foregroundColor(TXTheme.primary)
                     case .failure:
                         Text("请填写有效总价；两位小数单价必须能精确对应总价，不自动改变实付金额。")
                             .font(.caption).foregroundColor(.orange)

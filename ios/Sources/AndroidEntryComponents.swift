@@ -47,7 +47,7 @@ struct TXBusinessReceiptSummaryView: View {
         TXBusinessReceiptPolicy.summary(lines)
     }
     private func yuan(_ cents: Int64) -> String {
-        (Double(cents) / 100.0).formatted(.currency(code: "CNY"))
+        (Double(cents) / 100.0).formatted(.number.precision(.fractionLength(2)))
     }
 
     var body: some View {
@@ -135,7 +135,7 @@ struct TXPurchaseRemarkPickerView: View {
                                             .foregroundColor(.secondary)
                                     }
                                     Spacer()
-                                    Text(order.totalCost.formatted(.currency(code: "CNY")))
+                                    Text(order.totalCost.formatted(.number.precision(.fractionLength(2))))
                                         .font(.subheadline).foregroundColor(.primary)
                                     Image(systemName: "chevron.right")
                                         .font(.caption).foregroundColor(.secondary)

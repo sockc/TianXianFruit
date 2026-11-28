@@ -214,9 +214,9 @@ private struct HomePage: View {
         if !r.issues.isEmpty { return "待核对" }
         if !r.hasAvailable { return "—" }
         if r.missingAvailable > 0 { return "缺\(r.missingAvailable)项" }
-        return r.knownAvailable.formatted(.currency(code: "CNY").precision(.fractionLength(0)))
+        return r.knownAvailable.formatted(.number.precision(.fractionLength(0)))
     }
-    private func money(_ n: Double) -> String { n.formatted(.currency(code: "CNY")) }
+    private func money(_ n: Double) -> String { n.formatted(.number.precision(.fractionLength(2))) }
     private var daily: [StoreDailyRow] { model.snapshot.sales(since: today, until: today) }
 
     var body: some View {
@@ -266,7 +266,7 @@ private struct HomePage: View {
                                 Text("\(rows.count) 个位置")
                                     .font(.caption2).foregroundColor(.secondary)
                                 Spacer()
-                                Text(sum(rows, \.revenue).formatted(.currency(code: "CNY")))
+                                Text(sum(rows, \.revenue).formatted(.number.precision(.fractionLength(2))))
                                     .font(.subheadline.bold()).minimumScaleFactor(0.75)
                             }
                             Divider()
@@ -510,9 +510,9 @@ private struct BusinessPage: View {
     private var businessSummary: some View {
         HStack(spacing: 6) {
             TXCompactMetric(title: period == "单日" ? "当天营业额" : "营业额",
-                value: sum(rows, \.revenue).formatted(.currency(code: "CNY")), tint: .green)
+                value: sum(rows, \.revenue).formatted(.number.precision(.fractionLength(2))), tint: .green)
             TXCompactMetric(title: "已存利润",
-                value: sum(rows, \.profit).formatted(.currency(code: "CNY")), tint: .orange)
+                value: sum(rows, \.profit).formatted(.number.precision(.fractionLength(2))), tint: .orange)
         }
     }
 
@@ -644,7 +644,7 @@ private struct BusinessPage: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(row.storeName).font(.subheadline.bold())
                         .foregroundColor(.primary)
-                    Text("利润 " + row.profit.formatted(.currency(code: "CNY")))
+                    Text("利润 " + row.profit.formatted(.number.precision(.fractionLength(2))))
                         .font(.caption2).foregroundColor(.secondary)
                     if let channels = businessChannelText(row) {
                         Text(channels).font(.caption2).foregroundColor(.secondary).lineLimit(2)
@@ -658,7 +658,7 @@ private struct BusinessPage: View {
                 recordSyncID: row.id,
                 bookID: model.selectedBookID ?? "")) {
                 HStack(spacing: 4) {
-                    Text(row.revenue.formatted(.currency(code: "CNY")))
+                    Text(row.revenue.formatted(.number.precision(.fractionLength(2))))
                         .font(.subheadline.bold())
                         .foregroundColor(.primary)
                     Image(systemName: "chevron.right")
@@ -680,11 +680,11 @@ private struct BusinessPage: View {
                 HStack {
                     Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date)).font(.subheadline.bold())
                     Spacer()
-                    Text("合计 \(sum(day.rows, \.revenue).formatted(.currency(code: "CNY")))")
+                    Text("合计 \(sum(day.rows, \.revenue).formatted(.number.precision(.fractionLength(2))))")
                         .font(.caption.bold())
                 }
                 if day.rows.count > 1 {
-                    Text("\(day.rows.count) 个位置 · 已存利润 \(sum(day.rows, \.profit).formatted(.currency(code: "CNY")))")
+                    Text("\(day.rows.count) 个位置 · 已存利润 \(sum(day.rows, \.profit).formatted(.number.precision(.fractionLength(2))))")
                         .font(.caption2).foregroundColor(.secondary)
                 }
                 }
@@ -812,7 +812,7 @@ struct PurchasesHistoryView: View {
                 HStack {
                     Text("采购订单 · \(rows.count) 条").font(.headline)
                     Spacer()
-                    Text(sum(rows, \.totalCost).formatted(.currency(code: "CNY")))
+                    Text(sum(rows, \.totalCost).formatted(.number.precision(.fractionLength(2))))
                         .font(.subheadline.bold())
                 }
                 if rows.isEmpty {
@@ -823,7 +823,7 @@ struct PurchasesHistoryView: View {
                         HStack {
                             Text(day.date).font(.subheadline.bold())
                             Spacer()
-                            Text("合计 \(sum(day.rows, \.totalCost).formatted(.currency(code: "CNY")))")
+                            Text("合计 \(sum(day.rows, \.totalCost).formatted(.number.precision(.fractionLength(2))))")
                                 .font(.caption.bold())
                         }
                         ForEach(day.rows) { row in
@@ -832,7 +832,7 @@ struct PurchasesHistoryView: View {
                                 HStack {
                                     Text(row.buyer).font(.subheadline)
                                     Spacer()
-                                    Text(row.totalCost.formatted(.currency(code: "CNY")))
+                                    Text(row.totalCost.formatted(.number.precision(.fractionLength(2))))
                                         .font(.subheadline.bold())
                                     Image(systemName: "chevron.right")
                                         .font(.caption).foregroundColor(.secondary)
@@ -1057,7 +1057,7 @@ private struct AmountCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.caption).foregroundColor(.secondary)
-            Text(value.formatted(.currency(code: "CNY")))
+            Text(value.formatted(.number.precision(.fractionLength(2))))
                 .font(.headline.bold()).foregroundColor(color)
                 .minimumScaleFactor(0.65).lineLimit(1)
         }

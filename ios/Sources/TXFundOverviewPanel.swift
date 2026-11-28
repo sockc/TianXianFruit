@@ -118,7 +118,7 @@ struct TXFundOverviewPanel: View {
                                     }
                                     Spacer()
                                     VStack(alignment: .trailing, spacing: 3) {
-                                        Text(row.balance.formatted(.currency(code: "CNY")))
+                                        Text(row.balance.formatted(.number.precision(.fractionLength(2))))
                                             .font(.subheadline.bold())
                                             .foregroundColor(row.balance < -0.005 ? .red : TXTheme.primary)
                                         Text(row.balance > 0.005 ? "应收" :
@@ -212,7 +212,7 @@ struct TXFundOverviewPanel: View {
                                 .font(.caption2).foregroundColor(.secondary)
                         }
                         Spacer()
-                        Text(item.balance.formatted(.currency(code: "CNY")))
+                        Text(item.balance.formatted(.number.precision(.fractionLength(2))))
                             .font(.subheadline.bold())
                             .foregroundColor(item.balance < 0 ? .red : .primary)
                     }
@@ -242,7 +242,7 @@ struct TXFundOverviewPanel: View {
                                     HStack {
                                         Text(row.partner).font(.subheadline.bold())
                                         Spacer()
-                                        Text(row.balance.formatted(.currency(code: "CNY")))
+                                        Text(row.balance.formatted(.number.precision(.fractionLength(2))))
                                             .font(.subheadline.bold())
                                     }
                                     metric("收款", row.revenueReceived)
@@ -282,7 +282,7 @@ struct TXFundOverviewPanel: View {
         HStack {
             Text(title).foregroundColor(.secondary)
             Spacer()
-            Text(value.formatted(.currency(code: "CNY")))
+            Text(value.formatted(.number.precision(.fractionLength(2))))
         }
         .font(.caption)
     }

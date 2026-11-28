@@ -72,7 +72,7 @@ struct TXBusinessOvernightReferenceView: View {
     let date: String
     let partner: String
     private func money(_ value: Int64?) -> String {
-        value.map { (Double($0)/100).formatted(.currency(code: "CNY")) } ?? "未确认"
+        value.map { (Double($0)/100).formatted(.number.precision(.fractionLength(2))) } ?? "未确认"
     }
     @ViewBuilder private func row(_ title: String, morning: TXBusinessOvernightReferencePolicy.Morning) -> some View {
         switch morning {

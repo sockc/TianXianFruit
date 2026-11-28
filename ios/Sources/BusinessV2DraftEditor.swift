@@ -456,7 +456,7 @@ struct TXBusinessV2DraftEditor: View {
                     .font(.caption)
                 HStack { Text("现金（原样保留）"); Spacer(); Text(original.cash.natural) }.font(.caption)
                 let amount = billPlan.adjustedWechat + billPlan.adjustedAlipay + billPlan.adjustedCash
-                HStack { Text("该收款人调整后预览"); Spacer(); Text("¥" + BusinessCommitPolicy.money(amount)).bold() }
+                HStack { Text("该收款人调整后预览"); Spacer(); Text(BusinessCommitPolicy.money(amount)).bold() }
                     .font(.caption)
                 if billReserved == nil && (billPlan.customerCursor != model.customerCursor || billPlan.original != draft) {
                     Text("原输入或客户游标已变化，补录方案需要重新核对。").font(.caption).foregroundColor(.orange)
@@ -581,14 +581,14 @@ struct TXBusinessV2DraftEditor: View {
         card {
             if let reserved {
                 HStack {
-                    TXCompactMetric(title: "原提交营业额", value: "¥" + reserved.prepared.proposal.totalRevenue, tint: .green)
-                    TXCompactMetric(title: "原提交利润", value: "¥" + reserved.prepared.proposal.profit, tint: .orange)
+                    TXCompactMetric(title: "原提交营业额", value: reserved.prepared.proposal.totalRevenue, tint: .green)
+                    TXCompactMetric(title: "原提交利润", value: reserved.prepared.proposal.profit, tint: .orange)
                 }
             } else {
                 let current = sourcesReady ? TXBusinessV2DraftPolicy.preview(draft, date: scope.date, events: events) : nil
                 HStack {
-                    TXCompactMetric(title: "本摊营业额", value: current.map { "¥" + $0.revenue } ?? "待核对", tint: .green)
-                    TXCompactMetric(title: "利润预览", value: current?.profit.map { "¥" + $0 } ?? "待补齐", tint: .orange)
+                    TXCompactMetric(title: "本摊营业额", value: current.map { $0.revenue } ?? "待核对", tint: .green)
+                    TXCompactMetric(title: "利润预览", value: current?.profit.map { $0 } ?? "待补齐", tint: .orange)
                 }
             }
             if let prepared {
@@ -668,7 +668,7 @@ struct TXBusinessV2DraftEditor: View {
     }
     private var confirmationMessage: String {
         let amount = prepared?.proposal.totalRevenue ?? "待核对"
-        return scope.storeName + " · " + scope.date + "\n营业额 ¥" + amount
+        return scope.storeName + " · " + scope.date + "\n营业额 " + amount
     }
     private func confirmSend() {
         guard let prepared else { return }
@@ -690,7 +690,7 @@ struct TXBusinessV2DraftEditor: View {
             Button("确认提交") { Task { await sendBill() } }
             Button("取消", role: .cancel) { billPrepared = nil }
         } message: {
-            Text("营业额 ¥" + (billPrepared?.base.prepared.proposal.totalRevenue ?? "待核对") + "，账单 " + String(billPrepared?.bill.receipts.count ?? 0) + " 笔。一次联合保存，失败后查询原操作。")
+            Text("营业额 " + (billPrepared?.base.prepared.proposal.totalRevenue ?? "待核对") + "，账单 " + String(billPrepared?.bill.receipts.count ?? 0) + " 笔。一次联合保存，失败后查询原操作。")
         }
     }
     var body: some View {
@@ -746,7 +746,7 @@ private struct TXBusinessV2CollectorEditor: View {
               let request = try? line.request(previousRevision: pair.0.revision, followingRevision: pair.1.revision),
               let result = try? TXBusinessV2Preparation.adjusted(request, previous: reference.previous,
                 following: reference.following) else { return "待核对" }
-        return "¥" + BusinessCommitPolicy.money(result.reduce(0,+))
+        return BusinessCommitPolicy.money(result.reduce(0,+))
     }
 
     var body: some View {

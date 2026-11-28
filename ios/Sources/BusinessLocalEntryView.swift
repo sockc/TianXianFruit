@@ -412,7 +412,7 @@ struct BusinessLocalEntryView: View {
 
     private var receiptPreview: String {
         guard let total = TXBusinessReceiptPolicy.summary(lines) else { return "待核对" }
-        return (Double(total.combined) / 100.0).formatted(.currency(code: "CNY"))
+        return (Double(total.combined) / 100.0).formatted(.number.precision(.fractionLength(2)))
     }
 
     private func closeEditor() {
@@ -509,7 +509,7 @@ struct BusinessLocalEntryView: View {
                         Spacer(minLength: 4)
                         if lines.count > 1,
                            let subtotal = TXBusinessReceiptPolicy.individual(line) {
-                            Text("小计 " + (Double(subtotal) / 100.0).formatted(.currency(code: "CNY")))
+                            Text("小计 " + (Double(subtotal) / 100.0).formatted(.number.precision(.fractionLength(2))))
                                 .font(.caption2).foregroundColor(.secondary)
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
@@ -567,7 +567,7 @@ struct BusinessLocalEntryView: View {
             }
             HStack(spacing: 6) {
                 TXCompactMetric(title: "本摊营业额", value: receiptPreview, tint: .green)
-                TXCompactMetric(title: "利润预览", value: preview.map { "¥" + $0.profit } ?? "待补齐", tint: .orange)
+                TXCompactMetric(title: "利润预览", value: preview.map { $0.profit } ?? "待补齐", tint: .orange)
             }
             if preview == nil {
                 Text("同步前需补齐真实成本，缺失值不能当作零。")

@@ -70,7 +70,7 @@ struct TXRecentBusinessDaysView: View {
                             Spacer(minLength: 4)
                             Text("\(day.rows.count)个位置 · " +
                                  day.rows.reduce(0.0) { $0 + $1.revenue }
-                                    .formatted(.currency(code: "CNY")))
+                                    .formatted(.number.precision(.fractionLength(2))))
                                 .font(.caption.bold()).foregroundColor(TXTheme.primary)
                                 .lineLimit(1).minimumScaleFactor(0.75)
                         }
@@ -97,7 +97,7 @@ struct TXRecentBusinessDaysView: View {
                                     recordSyncID: record.id,
                                     bookID: model.selectedBookID ?? "")) {
                                     HStack(spacing: 4) {
-                                        Text(record.revenue.formatted(.currency(code: "CNY")))
+                                        Text(record.revenue.formatted(.number.precision(.fractionLength(2))))
                                             .font(.subheadline.bold()).foregroundColor(.primary)
                                         Image(systemName: "chevron.right")
                                             .font(.caption2).foregroundColor(.secondary)
@@ -124,9 +124,9 @@ struct TXRecentBusinessDaysView: View {
               let wechat = payload["wechat_income"]?.decimal,
               let alipay = payload["alipay_income"]?.decimal,
               let cash = payload["cash_income"]?.decimal else { return nil }
-        let channelText = "微信 " + wechat.formatted(.currency(code: "CNY")) +
-            " · 支付宝 " + alipay.formatted(.currency(code: "CNY")) +
-            " · 现金 " + cash.formatted(.currency(code: "CNY"))
+        let channelText = "微信 " + wechat.formatted(.number.precision(.fractionLength(2))) +
+            " · 支付宝 " + alipay.formatted(.number.precision(.fractionLength(2))) +
+            " · 现金 " + cash.formatted(.number.precision(.fractionLength(2)))
         guard let event = model.snapshot.records["store_daily_record|" + row.id] else {
             return channelText
         }
@@ -138,7 +138,7 @@ struct TXRecentBusinessDaysView: View {
                   let cash = Double(split.cash) else { return nil }
             let total = wx + ali + cash
             return split.partnerName + " " +
-                total.formatted(.currency(code: "CNY"))
+                total.formatted(.number.precision(.fractionLength(2)))
         }
         if people.isEmpty { return channelText }
         return channelText + " · " + people.joined(separator: " / ") +
@@ -186,7 +186,7 @@ struct TXRecentPurchaseDaysView: View {
                             Spacer(minLength: 4)
                             Text("\(day.rows.count)单 · " +
                                  day.rows.reduce(0.0) { $0 + $1.totalCost }
-                                    .formatted(.currency(code: "CNY")))
+                                    .formatted(.number.precision(.fractionLength(2))))
                                 .font(.caption.bold()).foregroundColor(TXTheme.primary)
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
@@ -199,7 +199,7 @@ struct TXRecentPurchaseDaysView: View {
                                             .font(.subheadline.bold())
                                             .foregroundColor(.primary)
                                         Spacer(minLength: 4)
-                                        Text(order.totalCost.formatted(.currency(code: "CNY")))
+                                        Text(order.totalCost.formatted(.number.precision(.fractionLength(2))))
                                             .font(.subheadline.bold())
                                             .foregroundColor(.primary)
                                         Image(systemName: "chevron.right")
@@ -235,7 +235,7 @@ struct TXRecentPurchaseDaysView: View {
         let parts = result.items.prefix(2).map { item -> String in
             let quantity = item.quantity.map { String(format: "%g", $0) } ?? "?"
             let amount = item.subtotal.map {
-                $0.formatted(.currency(code: "CNY"))
+                $0.formatted(.number.precision(.fractionLength(2)))
             } ?? "金额待核对"
             return item.name + " " + quantity + item.unit + " · " + amount
         }

@@ -293,7 +293,7 @@ enum TXDailySettlement092Policy {
         }
         let total = round(rows.reduce(0) { $0 + $1.balance })
         guard abs(total) <= 0.01 else {
-            return report("资金差额未轧平：" + total.formatted(.currency(code: "CNY")), rows)
+            return report("资金差额未轧平：" + total.formatted(.number.precision(.fractionLength(2))), rows)
         }
         let transfers = rows.filter { !$0.center && abs($0.balance) > 0.005 }.map { row in
             Transfer(id: row.id, from: row.balance > 0 ? centerName : row.name,
@@ -330,7 +330,7 @@ struct TXDailySettlement092Panel: View {
         HStack {
             Text(name).foregroundColor(.secondary)
             Spacer()
-            Text(value.formatted(.currency(code: "CNY")))
+            Text(value.formatted(.number.precision(.fractionLength(2))))
                 .fontWeight(.semibold)
                 .foregroundColor(value < 0 ? .red : .primary)
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -350,7 +350,7 @@ struct TXDailySettlement092Panel: View {
             Text(transfer.to).font(.caption.bold())
                 .lineLimit(2)
             Spacer(minLength: 3)
-            Text(transfer.amount.formatted(.currency(code: "CNY")))
+            Text(transfer.amount.formatted(.number.precision(.fractionLength(2))))
                 .font(.subheadline.bold()).monospacedDigit().foregroundColor(TXTheme.primary)
                 .lineLimit(1).minimumScaleFactor(0.65)
         }
@@ -375,9 +375,9 @@ struct TXDailySettlement092Panel: View {
             if let result = currentResult {
                 if result.blocker == nil || result.revenue > 0 {
                     HStack(spacing: 5) {
-                        TXCompactMetric(title: "营业额", value: result.revenue.formatted(.currency(code: "CNY")), tint: .green)
-                        TXCompactMetric(title: "采购金额", value: result.purchase.formatted(.currency(code: "CNY")), tint: .purple)
-                        TXCompactMetric(title: "当日利润", value: result.profit.formatted(.currency(code: "CNY")), tint: .orange)
+                        TXCompactMetric(title: "营业额", value: result.revenue.formatted(.number.precision(.fractionLength(2))), tint: .green)
+                        TXCompactMetric(title: "采购金额", value: result.purchase.formatted(.number.precision(.fractionLength(2))), tint: .purple)
+                        TXCompactMetric(title: "当日利润", value: result.profit.formatted(.number.precision(.fractionLength(2))), tint: .orange)
                     }
                     DisclosureGroup("费用与库存估值差", isExpanded: $showCostDetails) {
                         amount("费用", result.expense)
@@ -395,7 +395,7 @@ struct TXDailySettlement092Panel: View {
                         HStack(spacing: 6) {
                             Text(row.name).font(.subheadline)
                             Spacer(minLength: 3)
-                            Text(row.profit.formatted(.currency(code: "CNY")))
+                            Text(row.profit.formatted(.number.precision(.fractionLength(2))))
                                 .font(.subheadline.bold())
                                 .foregroundColor(row.profit < 0 ? .red : TXTheme.primary)
                                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -414,7 +414,7 @@ struct TXDailySettlement092Panel: View {
                                         Text("资金中心").font(.caption2).foregroundColor(.secondary)
                                     }
                                     Spacer(minLength: 3)
-                                    Text(row.balance.formatted(.currency(code: "CNY")))
+                                    Text(row.balance.formatted(.number.precision(.fractionLength(2))))
                                         .font(.subheadline.bold())
                                         .foregroundColor(row.balance < 0 ? .red : TXTheme.primary)
                                         .lineLimit(1).minimumScaleFactor(0.65)
@@ -480,7 +480,7 @@ struct TXDailySettlement092Panel: View {
     private func tile(_ label: String, _ value: Double) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundColor(.secondary)
-            Text(value.formatted(.currency(code: "CNY")))
+            Text(value.formatted(.number.precision(.fractionLength(2))))
                 .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.6)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

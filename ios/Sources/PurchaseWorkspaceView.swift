@@ -586,7 +586,7 @@ struct PurchaseWorkspaceView: View {
                         }
                         Text(String(draft.lines.count) + " 种商品 · " +
                              (draft.total.map {
-                                "¥" + PurchaseDraftPolicy.display($0)
+                                PurchaseDraftPolicy.display($0)
                              } ?? "待核对金额"))
                             .font(.caption)
                         HStack {
@@ -703,7 +703,7 @@ struct PurchaseWorkspaceView: View {
                     HStack {
                         Text(order.buyer).font(.subheadline)
                         Spacer()
-                        Text(order.totalCost.formatted(.currency(code: "CNY")))
+                        Text(order.totalCost.formatted(.number.precision(.fractionLength(2))))
                             .font(.subheadline.bold())
                         Image(systemName: "chevron.right")
                             .font(.caption).foregroundColor(.secondary)
@@ -732,7 +732,7 @@ struct PurchaseWorkspaceView: View {
 
     private func money(_ value: Double?) -> String {
         guard let value else { return "未核对" }
-        return value.formatted(.currency(code: "CNY"))
+        return value.formatted(.number.precision(.fractionLength(2)))
     }
 
     private func beginPlanEntry(_ item: PurchasePlanningRow) {
@@ -1006,7 +1006,7 @@ private struct PurchaseWorkspacePlanRow: View {
                     Text(item.displayQuantity.formatted() + item.unit)
                     Text("·")
                     if let amount = item.displayAmount {
-                        Text(amount.formatted(.currency(code: "CNY")))
+                        Text(amount.formatted(.number.precision(.fractionLength(2))))
                     } else {
                         Text("金额未核对")
                     }

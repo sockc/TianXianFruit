@@ -280,7 +280,7 @@ struct TXSettlementHistory091Panel: View {
                         Text(recent.date + " · " + recent.state.rawValue)
                             .font(.caption)
                         if let value = recent.registered {
-                            Text("已登记 " + value.formatted(.currency(code: "CNY")))
+                            Text("已登记 " + value.formatted(.number.precision(.fractionLength(2))))
                                 .font(.caption.bold())
                         }
                     } else {
@@ -350,7 +350,7 @@ private struct TXSettlementHistory091Card: View {
     private func money(_ label: String, _ value: Double?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundColor(.secondary)
-            Text(value.map { $0.formatted(.currency(code: "CNY")) } ?? "待核对")
+            Text(value.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "待核对")
                 .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.65)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -392,9 +392,9 @@ private struct TXSettlementHistory091Card: View {
                         Text(row.from + " → " + row.to).font(.caption.bold())
                         if entry.planned != nil {
                             HStack {
-                                Text("方案 " + row.amount.formatted(.currency(code: "CNY")))
+                                Text("方案 " + row.amount.formatted(.number.precision(.fractionLength(2))))
                                 Spacer()
-                                Text("已登记 " + row.recordedSettled.formatted(.currency(code: "CNY")))
+                                Text("已登记 " + row.recordedSettled.formatted(.number.precision(.fractionLength(2))))
                             }.font(.caption2)
                         } else {
                             Text("原始金额待核对").font(.caption2).foregroundColor(.orange)
