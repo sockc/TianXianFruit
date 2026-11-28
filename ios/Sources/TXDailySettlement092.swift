@@ -351,7 +351,7 @@ struct TXDailySettlement092Panel: View {
                 .lineLimit(2)
             Spacer(minLength: 3)
             Text(transfer.amount.formatted(.currency(code: "CNY")))
-                .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                .font(.subheadline.bold()).monospacedDigit().foregroundColor(TXTheme.primary)
                 .lineLimit(1).minimumScaleFactor(0.65)
         }
         .padding(.vertical, 4)

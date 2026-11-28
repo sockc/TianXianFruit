@@ -235,7 +235,8 @@ struct PurchaseWorkspaceEditorView: View {
                 .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
         } else {
             NavigationView {
-                ScrollView { editorContent.padding(12) }
+                ScrollView { editorContent.txCorePagePadding() }
+                    .txCoreKeyboardDismiss()
                     .navigationBarTitle("采购录入", displayMode: .inline)
                     .navigationBarItems(leading: Button("取消", action: requestClose))
             }.navigationViewStyle(StackNavigationViewStyle())
@@ -421,7 +422,7 @@ private struct PurchaseWorkspaceLineCard: View {
                 Spacer(minLength: 4)
                 TXFastNumericField(text: $line.unitWeightJin, label: "每件重量（斤）", enabled: true)
                     .frame(maxWidth: 106)
-                    .frame(height: 32)
+                    .frame(height: TXCoreLayout.compactFieldHeight)
             }
          }
         .padding(6)
@@ -443,13 +444,13 @@ private struct PurchaseWorkspaceLineCard: View {
                 HStack(spacing: 3) {
                     Spacer(minLength: 0)
                     Text(subtotal.map { PurchaseDraftPolicy.display($0) } ?? "待核对")
-                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                     Image(systemName: "pencil").font(.caption2)
                 }
                 .font(.subheadline.bold())
                 .foregroundColor(subtotal == nil ? .orange : TXTheme.primary)
                 .padding(.horizontal, 5)
-                .frame(height: 32)
+                .frame(height: TXCoreLayout.compactFieldHeight)
                 .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 5))
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
             }.buttonStyle(.plain)
@@ -465,13 +466,13 @@ private struct PurchaseWorkspaceLineCard: View {
             Text(name).font(.caption2).foregroundColor(.secondary)
             if numeric {
                 TXFastNumericField(text: value, label: name, enabled: editable)
-                    .frame(height: 32)
+                    .frame(height: TXCoreLayout.compactFieldHeight)
             } else {
                 TextField(name, text: value)
                     .disabled(!editable)
                     .textFieldStyle(.roundedBorder)
                     .font(.subheadline)
-                    .frame(height: 32)
+                    .frame(height: TXCoreLayout.compactFieldHeight)
                     .accessibilityLabel(name)
             }
         }

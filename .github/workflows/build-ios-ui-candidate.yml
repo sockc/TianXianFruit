@@ -9,6 +9,7 @@ on:
       - feature/ios-v1.0.4-build84-purchase-ui
       - feature/ios-v1.0.4-build85-business-ui
       - feature/ios-v1.0.4-build86-settlement-ui
+      - feature/ios-v1.0.4-build87-core-ui
   workflow_dispatch:
 permissions:
   contents: read

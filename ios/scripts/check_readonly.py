@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "86"' in project
+assert 'CURRENT_PROJECT_VERSION: "87"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -848,3 +848,16 @@ assert 'TXSettlementPreparationPolicy.canEditSavedTransfer' in settlement_ui
 assert 'TXSettlementTestWorkbenchView(initialDate: selectedDate)' in settlement_ui
 assert 'private var period = "近7天"' in swift["TXFundOverviewPanel.swift"]
 print("Build 86 compact settlement presentation and existing preview/operation boundaries PASS")
+
+# Build 87: common core UI presentation, unchanged validation and APIs.
+for page in ("PurchaseWorkspaceView.swift", "Views.swift", "SettlementTableView.swift"):
+    assert ".txCorePagePadding()" in swift[page]
+    assert ".txCoreKeyboardDismiss()" in swift[page]
+assert "if #available(iOS 16.0, *)" in swift["AndroidStyleShell.swift"]
+assert "sizeCategory.isAccessibilityCategory" in swift["AndroidStyleShell.swift"]
+assert "TXFastEntryPolicy.placeholder(distinguishEmpty: distinguishEmpty)" in swift["FastEntryFields.swift"]
+assert "distinguishEmpty: compact" in swift["AndroidEntryComponents.swift"]
+assert "field.text = text" in swift["FastEntryFields.swift"]
+assert "TXWorkDayPolicy.shifted" in swift["AndroidStyleShell.swift"]
+assert "businessHistoryRow(row)" in swift["Views.swift"]
+print("Build 87 core UI layout, keyboard fallback and explicit empty-value presentation PASS")

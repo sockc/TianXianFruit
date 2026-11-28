@@ -756,9 +756,9 @@ private struct BusinessPage: View {
                     historyContent
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .txCorePagePadding()
         }
+        .txCoreKeyboardDismiss()
         .task(id: v2CapabilityKey) { await checkV2() }
         .onChange(of: selectedDate) { _ in visibleDays = 14 }
         .onChange(of: model.selectedBookID) { _ in

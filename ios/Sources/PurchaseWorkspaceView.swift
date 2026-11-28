@@ -234,9 +234,9 @@ struct PurchaseWorkspaceView: View {
                     SyncFooter()
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .txCorePagePadding()
         }
+        .txCoreKeyboardDismiss()
         .navigationBarBackButtonHidden(inlineEntry)
         .sheet(item: $request, onDismiss: {
             // Offer the cloud confirmation only AFTER the editor has closed.
@@ -980,8 +980,8 @@ private struct PurchaseWorkspaceMetric: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.caption2).foregroundColor(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            Text(value).font(.subheadline.bold()).minimumScaleFactor(0.65)
-                .lineLimit(1)
+            Text(value).font(.headline.bold()).monospacedDigit()
+                .minimumScaleFactor(0.65).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(7)

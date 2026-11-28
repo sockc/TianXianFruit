@@ -9,6 +9,13 @@ final class FastEntryFieldTests: XCTestCase {
         XCTAssertFalse(TXFastEntryPolicy.shouldSelectOnFocus(""))
     }
 
+    func testEmptyPresentationDoesNotImplyConfirmedZero() {
+        XCTAssertEqual(TXFastEntryPolicy.placeholder(distinguishEmpty: true), "—")
+        XCTAssertEqual(TXFastEntryPolicy.placeholder(distinguishEmpty: false), "0")
+        XCTAssertFalse(TXFastEntryPolicy.shouldSelectOnFocus(""))
+        XCTAssertTrue(TXFastEntryPolicy.shouldSelectOnFocus("0"))
+    }
+
     func testDraftDefaultsRemainUnchangedAndCostsUseExistingPolicies() throws {
         let first = PurchaseDraftLine.blank()
         XCTAssertEqual(first.quantity, "1")

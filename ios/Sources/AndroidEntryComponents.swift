@@ -34,8 +34,9 @@ struct TXReceiptChannelInput: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 2 : 5) {
             Text(label).font(.caption2).foregroundColor(.secondary)
-            TXFastNumericField(text: $value, label: label + "收款金额")
-                .frame(height: compact ? 32 : 36)
+            TXFastNumericField(text: $value, label: label + "收款金额",
+                               distinguishEmpty: compact)
+                .frame(height: compact ? TXCoreLayout.compactFieldHeight : 36)
         }.frame(maxWidth: .infinity)
     }
 }

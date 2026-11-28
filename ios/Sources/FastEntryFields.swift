@@ -8,6 +8,11 @@ enum TXFastEntryPolicy {
     static func shouldSelectOnFocus(_ text: String) -> Bool {
         !text.isEmpty
     }
+
+    // Placeholder is presentation only: an unknown empty string never becomes 0.
+    static func placeholder(distinguishEmpty: Bool) -> String {
+        distinguishEmpty ? "—" : "0"
+    }
 }
 
 /// UITextField is used solely for Android-like select-all-on-focus and a
@@ -17,6 +22,7 @@ struct TXFastNumericField: UIViewRepresentable {
     @Binding var text: String
     let label: String
     var enabled = true
+    var distinguishEmpty = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -33,7 +39,7 @@ struct TXFastNumericField: UIViewRepresentable {
         field.autocorrectionType = .no
         field.spellCheckingType = .no
         field.accessibilityLabel = label
-        field.placeholder = "0"
+        field.placeholder = TXFastEntryPolicy.placeholder(distinguishEmpty: distinguishEmpty)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 0, height: 44))
@@ -53,6 +59,7 @@ struct TXFastNumericField: UIViewRepresentable {
         context.coordinator.parent = self
         field.isEnabled = enabled
         field.accessibilityLabel = label
+        field.placeholder = TXFastEntryPolicy.placeholder(distinguishEmpty: distinguishEmpty)
         // A view refresh must not reset the cursor while a person is typing.
         // A programmatic fill (e.g. the latest valid purchase price) must,
         // however, still be visible immediately.

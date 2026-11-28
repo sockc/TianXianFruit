@@ -7,6 +7,30 @@ enum TXTheme {
     static let header = Color(UIColor.secondarySystemGroupedBackground)
 }
 
+/// Shared presentation constants for the three core tables. No data access.
+enum TXCoreLayout {
+    static let horizontalPadding: CGFloat = 9
+    static let verticalPadding: CGFloat = 6
+    static let cardRadius: CGFloat = 8
+    static let compactFieldHeight: CGFloat = 32
+    static let dateTargetHeight: CGFloat = 40
+}
+
+extension View {
+    func txCorePagePadding() -> some View {
+        padding(.horizontal, TXCoreLayout.horizontalPadding)
+            .padding(.vertical, TXCoreLayout.verticalPadding)
+    }
+
+    @ViewBuilder func txCoreKeyboardDismiss() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDismissesKeyboard(.interactively)
+        } else {
+            self
+        }
+    }
+}
+
 /// Shared operating-day presentation. Explicit confirmation preserves guarded
 /// bindings used by editors; selecting a calendar day never submits a record.
 enum TXWorkDayPolicy {
@@ -26,6 +50,7 @@ enum TXWorkDayPolicy {
 }
 
 struct TXDayBar: View {
+    @Environment(\.sizeCategory) private var sizeCategory
     @Binding var date: Date
     let label: String
     var allowFuture = true
@@ -44,7 +69,9 @@ struct TXDayBar: View {
     var body: some View {
         HStack(spacing: 5) {
             Button { step(-1) } label: {
-                Image(systemName: "chevron.left").frame(width: 32, height: 40)
+                Image(systemName: "chevron.left")
+                    .frame(width: 36, height: TXCoreLayout.dateTargetHeight)
+                    .contentShape(Rectangle())
             }.accessibilityLabel("上一日")
             Button {
                 calendarDraft = TXWorkDayPolicy.clamped(date, allowFuture: allowFuture)
@@ -52,11 +79,14 @@ struct TXDayBar: View {
             } label: {
                 HStack(spacing: 5) {
                     Spacer(minLength: 0)
-                    Text(displayDate).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(displayDate).font(.subheadline.bold())
+                        .monospacedDigit()
+                        .lineLimit(sizeCategory.isAccessibilityCategory ? 2 : 1)
+                        .minimumScaleFactor(0.8)
                     Spacer(minLength: 0)
                     Image(systemName: "calendar").font(.caption)
                 }
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: TXCoreLayout.dateTargetHeight)
                 .padding(.horizontal, 5)
                 .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
             }
@@ -67,7 +97,9 @@ struct TXDayBar: View {
                 if days != 0 { step(days) }
             })
             Button { step(1) } label: {
-                Image(systemName: "chevron.right").frame(width: 32, height: 40)
+                Image(systemName: "chevron.right")
+                    .frame(width: 36, height: TXCoreLayout.dateTargetHeight)
+                    .contentShape(Rectangle())
             }
             .disabled(!allowFuture && BusinessDates.key(date) >= BusinessDates.key(Date()))
             .accessibilityLabel("下一日")
@@ -115,14 +147,22 @@ struct TXDayBar: View {
 }
 
 struct TXPageDateHeader: View {
+    @Environment(\.sizeCategory) private var sizeCategory
     let title: String
     @Binding var date: Date
     var allowFuture = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(title).font(.headline.bold()).fixedSize()
-            TXDayBar(date: $date, label: title + "日期", allowFuture: allowFuture)
+        if sizeCategory.isAccessibilityCategory {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline.bold())
+                TXDayBar(date: $date, label: title + "日期", allowFuture: allowFuture)
+            }
+        } else {
+            HStack(spacing: 4) {
+                Text(title).font(.headline.bold()).fixedSize()
+                TXDayBar(date: $date, label: title + "日期", allowFuture: allowFuture)
+            }
         }
     }
 }
@@ -163,7 +203,7 @@ struct TXCompactMetric: View {
         }
         .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
         .padding(7)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: TXCoreLayout.cardRadius))
         .accessibilityElement(children: .combine)
     }
 }

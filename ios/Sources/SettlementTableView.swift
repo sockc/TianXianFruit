@@ -334,9 +334,9 @@ struct SettlementTableView: View {
                 // Recorded transfers are not effective fund balances.
                 SyncFooter()
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .txCorePagePadding()
         }
+        .txCoreKeyboardDismiss()
         .navigationBarTitle("结算", displayMode: .inline)
     }
 }
@@ -478,7 +478,7 @@ private struct SettlementSummaryTile: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundColor(.secondary)
             Text(settleYuan(amount))
-                .font(.subheadline.bold())
+                .font(.subheadline.bold()).monospacedDigit()
                 .foregroundColor(emphasize
                                  ? (amount < 0 ? .red : TXTheme.primary) : .primary)
                 .lineLimit(1)
@@ -741,7 +741,7 @@ private struct SettlementValueLine: View {
             Text(label).font(.caption).foregroundColor(.secondary)
             Spacer(minLength: 3)
             Text(settleYuan(amount))
-                .font(.subheadline.bold())
+                .font(.subheadline.bold()).monospacedDigit()
                 .foregroundColor(amount < 0 ? .red : .primary)
                 .lineLimit(1).minimumScaleFactor(0.7)
         }
