@@ -170,7 +170,7 @@ struct TXInventory096Overview: View {
          String(model.isUsingCachedAuthorization)].joined(separator: "|")
     }
     private func money(_ value: Double?) -> String {
-        value.map { $0.formatted(.currency(code: "CNY").precision(.fractionLength(0))) } ?? "—"
+        value.map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—"
     }
     private func potential(_ value: Double, missing: Int, hasGoods: Bool, issues: [String]) -> String {
         if !issues.isEmpty { return "待核对" }
@@ -244,7 +244,7 @@ struct TXInventory096Detail: View {
          String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
          String(model.isUsingCachedAuthorization)].joined(separator: "|")
     }
-    private func money(_ n: Double?) -> String { n.map { $0.formatted(.currency(code: "CNY")) } ?? "缺资料" }
+    private func money(_ n: Double?) -> String { n.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "缺资料" }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 9) {

@@ -321,7 +321,7 @@ struct TestWriteLabView: View {
                 .disabled(businessCollectors.count >= 12)
                 if let totals = try? BusinessCollectorDraftPolicy.totals(
                     businessCollectors) {
-                    Text(String(format: "汇总 · 微信 ¥%.2f / 支付宝 ¥%.2f / 现金 ¥%.2f",
+                    Text(String(format: "汇总 · 微信 %.2f / 支付宝 %.2f / 现金 %.2f",
                                 Double(totals.wechat) / 100,
                                 Double(totals.alipay) / 100,
                                 Double(totals.cash) / 100))

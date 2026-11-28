@@ -180,7 +180,7 @@ struct TXInventory094Page: View {
         let missing = values.count - known.count
         let purchased = rows.filter { $0.purchased > 0.000001 }.count
         let carried = rows.filter { $0.purchased <= 0.000001 && $0.opening > 0.000001 }.count
-        let closing = known.isEmpty ? "—" : known.compactMap(\.closingCost).reduce(0,+).formatted(.currency(code: "CNY").precision(.fractionLength(0)))
+        let closing = known.isEmpty ? "—" : known.compactMap(\.closingCost).reduce(0,+).formatted(.number.precision(.fractionLength(0)))
         return VStack(alignment: .leading, spacing: 4) {
             TXAdaptiveHorizontal {
                 HStack(spacing: 4) {
@@ -202,7 +202,7 @@ struct TXInventory094Page: View {
                 }
             }
             DisclosureGroup("估值明细 · 已盘点已知成本") {
-                Text("损耗成本 " + (known.isEmpty ? "—" : known.compactMap(\.lossCost).reduce(0,+).formatted(.currency(code: "CNY"))))
+                Text("损耗成本 " + (known.isEmpty ? "—" : known.compactMap(\.lossCost).reduce(0,+).formatted(.number.precision(.fractionLength(2)))))
                     .font(.caption)
             }.font(.caption2)
             if missing > 0 {
@@ -416,7 +416,7 @@ private struct TXInventory094Card: View {
     private var valuationText: String {
         let value = TXInventory095Valuation.item(row, draft: draft)
         guard value.counted && !value.anomaly else { return "待盘点" }
-        return value.closingCost.map { $0.formatted(.currency(code: "CNY")) } ?? "未知"
+        return value.closingCost.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "未知"
     }
 
     private var valuationDetails: some View {

@@ -110,7 +110,7 @@ struct TestBusinessEditView: View {
                                          (record.payload["store_name"]?.text ?? "未知位置"))
                                         .font(.subheadline.bold())
                                     Text("营业 " + (record.payload["revenue"]?.decimal ?? 0)
-                                        .formatted(.currency(code: "CNY")) +
+                                        .formatted(.number.precision(.fractionLength(2))) +
                                          " · 云端版本 " + String(record.rowVersion))
                                         .font(.caption).foregroundColor(.secondary)
                                 }
@@ -281,7 +281,7 @@ private struct TestBusinessEditForm: View {
                 Text((original.payload["date"]?.text ?? "") + " · " +
                      (original.payload["store_name"]?.text ?? ""))
                 Text("营业额：" + (original.payload["revenue"]?.decimal ?? 0)
-                    .formatted(.currency(code: "CNY")))
+                    .formatted(.number.precision(.fractionLength(2))))
                 Text("版本：" + String(original.rowVersion) +
                      "（提交前再次核对，版本变化不会覆盖）")
                     .font(.caption).foregroundColor(.secondary)
@@ -307,9 +307,9 @@ private struct TestBusinessEditForm: View {
                                 amount("现金", text: $split.cash)
                             }
                         }
-                        Text("合计：微信 ¥" + amounts.wechat +
-                             " · 支付宝 ¥" + amounts.alipay +
-                             " · 现金 ¥" + amounts.cash)
+                        Text("合计：微信 " + amounts.wechat +
+                             " · 支付宝 " + amounts.alipay +
+                             " · 现金 " + amounts.cash)
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
