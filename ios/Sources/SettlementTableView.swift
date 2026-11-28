@@ -177,7 +177,11 @@ struct SettlementTableView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 6) {
+                if settlementSection == "当日计算" {
+                    TXPageDateHeader(title: "当日结算", date: $model.workDate)
+                        .onChange(of: selectedDate) { _ in visibleDays = 14 }
+                }
                 Picker("结算模块", selection: $settlementSection) {
                     Text("当日结算").tag("当日计算")
                     Text("资金余额").tag("资金余额")
@@ -208,8 +212,6 @@ struct SettlementTableView: View {
                 }
                 }
                 if settlementSection == "当日计算" {
-                TXPageDateHeader(title: "当日结算", date: $model.workDate)
-                    .onChange(of: selectedDate) { _ in visibleDays = 14 }
                 TXDailySettlement092Panel(date: BusinessDates.key(selectedDate))
                 if (TXTestBookAccess.isCandidate(model.selectedBook,
                                                  account: model.account,
@@ -221,13 +223,19 @@ struct SettlementTableView: View {
                             Spacer()
                             Text("已保存方案")
                                 .font(.caption2).foregroundColor(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2).foregroundColor(.secondary)
                         }
-                        .padding(10)
+                        .padding(7)
                         .background(TXTheme.header,
-                                    in: RoundedRectangle(cornerRadius: 10))
+                                    in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
-                Text("云端已保存结算记录").font(.subheadline.bold())
+                HStack {
+                    Text("云端已保存结算记录").font(.subheadline.bold())
+                    Spacer(minLength: 3)
+                    Text("非计算预览").font(.caption2).foregroundColor(.secondary)
+                }
                 DisclosureGroup(isExpanded: $showFilters) {
                 Picker("日期范围", selection: $range) {
                     Text("单日").tag("单日")
@@ -294,9 +302,9 @@ struct SettlementTableView: View {
                         Text("\(rows.filter { $0.uniqueSnapshot != nil }.count) 日有唯一日结记录")
                             .font(.caption2).foregroundColor(.secondary)
                     }
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 6) {
                         ForEach(Array(rows.prefix(visibleDays))) { day in
-                            SettlementDateCard(day: day, initiallyExpanded: range == "单日")
+                            SettlementDateCard(day: day, initiallyExpanded: false)
                                 .id(day.date + "|" + range)
                         }
                     }
@@ -325,7 +333,9 @@ struct SettlementTableView: View {
                 }
                 // Recorded transfers are not effective fund balances.
                 SyncFooter()
-            }.padding(8)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
         }
         .navigationBarTitle("结算", displayMode: .inline)
     }
@@ -341,13 +351,13 @@ private struct SettlementDateCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
             } label: {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(day.date).font(.headline).foregroundColor(.primary)
+                        Text(day.date).font(.subheadline.bold()).foregroundColor(.primary)
                         Spacer(minLength: 4)
                         Text(day.snapshotState.label)
                             .font(.caption2)
@@ -380,9 +390,9 @@ private struct SettlementDateCard: View {
                                 .font(.caption).foregroundColor(.secondary)
                         }
                     }
-                    if !day.shares.isEmpty || !day.funds.isEmpty {
+                    if !expanded && (!day.shares.isEmpty || !day.funds.isEmpty) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("合伙人已保存明细（不是跨日余额）")
+                            Text("已保存利润与本日差额（非累计余额）")
                                 .font(.caption2.bold()).foregroundColor(.secondary)
                             ForEach(Array(day.shares.prefix(2))) { row in
                                 HStack {
@@ -410,9 +420,9 @@ private struct SettlementDateCard: View {
                                     .font(.caption2).foregroundColor(.secondary)
                             }
                         }
-                        .padding(8)
+                        .padding(6)
                         .background(Color(UIColor.tertiarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 9))
+                                    in: RoundedRectangle(cornerRadius: 7))
                     }
                     HStack(spacing: 9) {
                         Text("\(day.sales.count) 条位置营业")
@@ -452,9 +462,9 @@ private struct SettlementDateCard: View {
                 SettlementDateDetail(day: day)
             }
         }
-        .padding(12)
+        .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 12))
+                    in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -465,7 +475,7 @@ private struct SettlementSummaryTile: View {
     var tint: Color = .gray
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundColor(.secondary)
             Text(settleYuan(amount))
                 .font(.subheadline.bold())
@@ -475,8 +485,8 @@ private struct SettlementSummaryTile: View {
                 .minimumScaleFactor(0.62)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(7)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+        .padding(6)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -484,7 +494,7 @@ private struct SettlementDateDetail: View {
     let day: SettlementTableDay
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("位置营业记录").font(.subheadline.bold())
             if day.sales.isEmpty {
                 Text("没有已同步的位置营业明细")
@@ -716,9 +726,9 @@ private struct SettlementTransferDetailRow: View {
                     .font(.caption2).foregroundColor(.orange)
             }
         }
-        .padding(9)
+        .padding(7)
         .background(Color(UIColor.tertiarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 9))
+                    in: RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -750,7 +760,7 @@ private struct SettlementEmpty: View {
             Text(detail).font(.caption).foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity).padding(24)
+        .frame(maxWidth: .infinity).padding(12)
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12))
     }

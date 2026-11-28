@@ -8,6 +8,7 @@ on:
       - feature/ios-v1.0.3-build83-formal-history-bill
       - feature/ios-v1.0.4-build84-purchase-ui
       - feature/ios-v1.0.4-build85-business-ui
+      - feature/ios-v1.0.4-build86-settlement-ui
   workflow_dispatch:
 permissions:
   contents: read

@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "85"' in project
+assert 'CURRENT_PROJECT_VERSION: "86"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -835,3 +835,16 @@ assert "model.submitBusinessV2(request, draft: draft)" in v2editor
 assert "model.submitBillV3(request, plan: plan)" in v2editor
 assert "var compact: Bool = false" in swift["AndroidEntryComponents.swift"]
 print("Build 85 compact business layout, retained multi-store entry and existing deduction/submit paths PASS")
+
+# Build 86: presentation only. Preview is not persisted and is revision-bound.
+settlement86 = swift["TXDailySettlement092.swift"]
+assert 'result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)' in settlement86
+assert 'resultKey == previewKey' in settlement86
+assert 'if result.blocker == nil' in settlement86 and 'TXLedgerV33DailyActions(date: date)' in settlement86
+assert '利润分配（已保存份额）' in settlement86 and '最少转账方案' in settlement86
+assert 'transferLine(t)' in settlement86
+assert 'day.uniqueSnapshot' in settlement_ui and 'initiallyExpanded: false' in settlement_ui
+assert 'TXSettlementPreparationPolicy.canEditSavedTransfer' in settlement_ui
+assert 'TXSettlementTestWorkbenchView(initialDate: selectedDate)' in settlement_ui
+assert 'private var period = "近7天"' in swift["TXFundOverviewPanel.swift"]
+print("Build 86 compact settlement presentation and existing preview/operation boundaries PASS")

@@ -83,20 +83,10 @@ struct TXFundOverviewPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("资金余额 · 合伙人明细", systemImage: "wallet.pass")
-                    .font(.headline)
-                Text("累计余额包含历史未结金额，近7天筛选仅影响明细。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(UIColor.tertiarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 12))
-
+        VStack(alignment: .leading, spacing: 7) {
             TXDayBar(date: $cutoff, label: "资金截止日期", allowFuture: false)
+            Text("累计余额含历史未结金额；日期范围仅筛选明细。")
+                .font(.caption2).foregroundColor(.secondary)
             TXLedgerV33FundPanel(date: endDate)
             if model.lastSyncAt != nil {
                 DisclosureGroup(isExpanded: $showAudit) {
@@ -144,9 +134,9 @@ struct TXFundOverviewPanel: View {
                 } label: {
                     Label("余额计算详情", systemImage: "checklist").font(.caption)
                 }
-                .padding(10)
+                .padding(7)
                 .background(Color(UIColor.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 10))
+                            in: RoundedRectangle(cornerRadius: 8))
             }
             if model.lastSyncAt != nil {
                 let audit = TXCumulativeFundAuditPolicy.inspect(model.snapshot, cutoff: endDate,
@@ -170,9 +160,9 @@ struct TXFundOverviewPanel: View {
                     Label("原始资金记录检查", systemImage: "checklist")
                         .font(.subheadline.bold())
                 }
-                .padding(10)
+                .padding(7)
                 .background(Color(UIColor.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 10))
+                            in: RoundedRectangle(cornerRadius: 8))
             }
 
             Picker("历史范围", selection: $period) {
@@ -226,9 +216,9 @@ struct TXFundOverviewPanel: View {
                             .font(.subheadline.bold())
                             .foregroundColor(item.balance < 0 ? .red : .primary)
                     }
-                    .padding(10)
+                    .padding(7)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 10))
+                                in: RoundedRectangle(cornerRadius: 8))
                 }
                 Text("逐日明细 · \(daily.count) 个有记录日期")
                     .font(.subheadline.bold())
@@ -270,9 +260,9 @@ struct TXFundOverviewPanel: View {
                             }
                         }
                     }
-                    .padding(11)
+                    .padding(8)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 11))
+                                in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             NavigationLink(destination: TXFundHistoryView()) {

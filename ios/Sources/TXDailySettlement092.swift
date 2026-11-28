@@ -312,6 +312,7 @@ struct TXDailySettlement092Panel: View {
     @State private var showRowDetails = false
     @State private var showCostDetails = false
     @State private var showTransfers = true
+    @State private var showPreviewNotes = false
 
     private var previewKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", date,
@@ -329,13 +330,36 @@ struct TXDailySettlement092Panel: View {
         HStack {
             Text(name).foregroundColor(.secondary)
             Spacer()
-            Text(value.formatted(.currency(code: "CNY"))).fontWeight(.semibold)
+            Text(value.formatted(.currency(code: "CNY")))
+                .fontWeight(.semibold)
+                .foregroundColor(value < 0 ? .red : .primary)
+                .lineLimit(1).minimumScaleFactor(0.7)
         }.font(.caption)
     }
 
+    private func sectionTitle(_ label: String) -> some View {
+        Text(label).font(.subheadline.bold())
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func transferLine(_ transfer: TXDailySettlement092Policy.Transfer) -> some View {
+        HStack(spacing: 6) {
+            Text(transfer.from).font(.caption.bold())
+                .lineLimit(2)
+            Image(systemName: "arrow.right").font(.caption2).foregroundColor(.secondary)
+            Text(transfer.to).font(.caption.bold())
+                .lineLimit(2)
+            Spacer(minLength: 3)
+            Text(transfer.amount.formatted(.currency(code: "CNY")))
+                .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                .lineLimit(1).minimumScaleFactor(0.65)
+        }
+        .padding(.vertical, 4)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
                 Text("当日结算预览").font(.subheadline.bold())
                 Spacer()
                 Button("计算预览") {
@@ -343,9 +367,10 @@ struct TXDailySettlement092Panel: View {
                     resultKey = previewKey
                 }
                 .font(.caption.bold())
+                .buttonStyle(.bordered)
                 .disabled(model.isBusy || model.lastSyncAt == nil || model.isUsingCachedAuthorization || model.errorMessage != nil)
             }
-            Text("实时预览 · 不写入结算记录")
+            Text("只读计算 · 不写入结算记录")
                 .font(.caption2).foregroundColor(.secondary)
             if let result = currentResult {
                 if result.blocker == nil || result.revenue > 0 {
@@ -364,19 +389,35 @@ struct TXDailySettlement092Panel: View {
                         .font(.caption).foregroundColor(.orange)
                 }
                 if result.blocker == nil && !result.rows.isEmpty {
-                    Text("当日已存利润份额").font(.subheadline.bold())
-                    ForEach(result.rows) { row in amount(row.name, row.profit) }
+                    Divider()
+                    sectionTitle("利润分配（已保存份额）")
+                    ForEach(result.rows) { row in
+                        HStack(spacing: 6) {
+                            Text(row.name).font(.subheadline)
+                            Spacer(minLength: 3)
+                            Text(row.profit.formatted(.currency(code: "CNY")))
+                                .font(.subheadline.bold())
+                                .foregroundColor(row.profit < 0 ? .red : TXTheme.primary)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
                 if !result.rows.isEmpty {
+                    Divider()
                     DisclosureGroup(isExpanded: $showRows) {
                         ForEach(result.rows) { row in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text(row.name + (row.center ? " · 资金中心" : "")).font(.caption.bold())
-                                    Spacer()
+                                    Text(row.name).font(.subheadline.bold())
+                                    if row.center {
+                                        Text("资金中心").font(.caption2).foregroundColor(.secondary)
+                                    }
+                                    Spacer(minLength: 3)
                                     Text(row.balance.formatted(.currency(code: "CNY")))
                                         .font(.subheadline.bold())
                                         .foregroundColor(row.balance < 0 ? .red : TXTheme.primary)
+                                        .lineLimit(1).minimumScaleFactor(0.65)
                                 }
                                 if showRowDetails {
                                     amount("收款", row.receipt)
@@ -385,7 +426,7 @@ struct TXDailySettlement092Panel: View {
                                     amount("已存利润份额", row.profit)
                                     amount("应留存", row.keep)
                                 }
-                                Divider()
+                                if row.id != result.rows.last?.id { Divider() }
                             }
                         }
                         Button(showRowDetails ? "收起轧差明细" : "查看轧差明细") { showRowDetails.toggle() }
@@ -393,19 +434,17 @@ struct TXDailySettlement092Panel: View {
                     } label: { Text("合伙人资金轧差").font(.subheadline.bold()) }
                 }
                 if result.blocker == nil {
+                    Divider()
                     DisclosureGroup(isExpanded: $showTransfers) {
                         if result.transfers.isEmpty {
                             Text("当前预览无资金中心转账需求").font(.caption)
                         }
                         ForEach(result.transfers) { t in
-                            HStack {
-                                Text(t.from + " → " + t.to)
-                                Spacer()
-                                Text(t.amount.formatted(.currency(code: "CNY"))).bold()
-                            }.font(.caption)
+                            transferLine(t)
+                            if t.id != result.transfers.last?.id { Divider() }
                         }
                     } label: { Text("最少转账方案 · \(result.transfers.count)笔").font(.subheadline.bold()) }
-                    Text("这是待跨端核对的计算预览，不代表已结清；不是已保存结算单。")
+                    Text("预览方案，不代表已结清或已保存。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
             }
@@ -427,12 +466,14 @@ struct TXDailySettlement092Panel: View {
             }
             Divider()
             TXLedgerV33DailyActions(date: date)
-            Text("采购垫付随当日转账逐笔结算；不会单独推断采购款已结清。")
-                .font(.caption2).foregroundColor(.secondary)
+            DisclosureGroup("结算说明", isExpanded: $showPreviewNotes) {
+                Text("采购垫付随当日转账逐笔结算；不会单独推断采购款已结清。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }.font(.caption2)
         }
-        .padding(10)
+        .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 10))
+                    in: RoundedRectangle(cornerRadius: 8))
         .onChange(of: previewKey) { _ in result = nil; resultKey = ""; showRowDetails = false }
     }
 

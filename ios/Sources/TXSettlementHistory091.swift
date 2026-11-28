@@ -242,7 +242,7 @@ struct TXSettlementHistory091Panel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             TXDayBar(date: $date, label: "记录截止日期", allowFuture: false)
             Picker("历史范围", selection: $period) {
                 Text("近7天").tag("近7天")
@@ -292,9 +292,9 @@ struct TXSettlementHistory091Panel: View {
                     Text("转账登记不等于累计结清；以资金余额核对为准。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
-                .padding(10)
+                .padding(7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
                 HStack {
                     Text("\(filtered.count) 条记录").font(.caption.bold())
                     Spacer()
@@ -407,8 +407,8 @@ private struct TXSettlementHistory091Card: View {
                 }
             }
         }
-        .padding(10)
+        .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 10))
+                    in: RoundedRectangle(cornerRadius: 8))
     }
 }
