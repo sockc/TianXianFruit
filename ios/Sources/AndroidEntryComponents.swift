@@ -29,12 +29,13 @@ enum TXBusinessReceiptPolicy {
 struct TXReceiptChannelInput: View {
     let label: String
     @Binding var value: String
+    var compact: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 5) {
             Text(label).font(.caption2).foregroundColor(.secondary)
             TXFastNumericField(text: $value, label: label + "收款金额")
-                .frame(height: 36)
+                .frame(height: compact ? 32 : 36)
         }.frame(maxWidth: .infinity)
     }
 }

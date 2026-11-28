@@ -45,7 +45,7 @@ struct TXRecentBusinessDaysView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button(action: onOpenFullHistory) {
                     HStack(spacing: 4) {
@@ -63,7 +63,7 @@ struct TXRecentBusinessDaysView: View {
                     .font(.caption).foregroundColor(.secondary)
             } else {
                 ForEach(groups, id: \.date) { day in
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
                             Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date))
                                 .font(.subheadline.bold())
@@ -108,9 +108,9 @@ struct TXRecentBusinessDaysView: View {
                             if record.id != day.rows.last?.id { Divider() }
                         }
                     }
-                    .padding(10)
+                    .padding(8)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 11))
+                                in: RoundedRectangle(cornerRadius: 8))
                 }
             }
             Text("按实际营业日分组；当天记录在上方。点位置查看安卓云端营业明细。")
@@ -131,7 +131,7 @@ struct TXRecentBusinessDaysView: View {
             return channelText
         }
         let splits = TestBusinessSplitInput.from(event)
-        guard !splits.isEmpty else { return channelText }
+        guard splits.count > 1 else { return channelText }
         let people = splits.prefix(2).compactMap { split -> String? in
             guard let wx = Double(split.wechat),
                   let ali = Double(split.alipay),

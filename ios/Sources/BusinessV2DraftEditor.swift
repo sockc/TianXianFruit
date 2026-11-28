@@ -440,7 +440,8 @@ struct TXBusinessV2DraftEditor: View {
     private var collectorFields: some View {
         ForEach($draft.collectors) { $line in
             TXBusinessV2CollectorEditor(line: $line, date: scope.date, events: events,
-                sourcesReady: sourcesReady, onRemove: draft.collectors.count > 1 ? {
+                sourcesReady: sourcesReady, showSubtotal: draft.collectors.count > 1,
+                onRemove: draft.collectors.count > 1 ? {
                     draft.collectors.removeAll { $0.id == line.id }
                 } : nil)
         }
@@ -466,9 +467,9 @@ struct TXBusinessV2DraftEditor: View {
     private var isTest: Bool { model.selectedBook?.name.hasPrefix("iOS_TEST_") == true }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 7, content: content)
-            .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-            .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 5, content: content)
+            .padding(7).frame(maxWidth: .infinity, alignment: .leading)
+            .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var header: some View {
@@ -480,18 +481,25 @@ struct TXBusinessV2DraftEditor: View {
             }
             HStack(spacing: 5) {
                 Text(scope.storeName).font(.subheadline.bold()).lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 3)
-                TextField("开摊", text: $draft.start).textFieldStyle(.roundedBorder).frame(width: 70)
+                TextField("开摊", text: $draft.start)
+                    .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.center)
+                    .font(.subheadline).textFieldStyle(.roundedBorder).frame(width: 60)
+                    .accessibilityLabel("实际开摊时间")
                 Text("—").foregroundColor(.secondary)
-                TextField("收摊", text: $draft.end).textFieldStyle(.roundedBorder).frame(width: 70)
+                TextField("收摊", text: $draft.end)
+                    .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.center)
+                    .font(.subheadline).textFieldStyle(.roundedBorder).frame(width: 60)
+                    .accessibilityLabel("实际收摊时间")
             }.disabled(editorLocked)
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
             HStack {
-                Text(serverAllowed ? "营业 V2 已授权" : "V2 未授权或待核对")
+                Text(serverAllowed ? "可同步" : "待核对同步权限")
                     .font(.caption2).foregroundColor(serverAllowed ? .green : .orange)
                 Spacer()
                 Button { Task { await refreshSources() } } label: {
-                    Label("核对来源", systemImage: "arrow.clockwise").font(.caption)
+                    Label("核对凌晨来源", systemImage: "arrow.clockwise").font(.caption)
                 }.disabled(model.isBusy || model.isCustomerBusy || !permitted || working)
             }
             if !sourcesReady { Text("来源未在线核验，暂不计算调整金额。").font(.caption2).foregroundColor(.orange) }
@@ -553,8 +561,8 @@ struct TXBusinessV2DraftEditor: View {
     private var editorContent: some View {
         VStack(alignment: .leading, spacing: 7) {
             header
-            billCard
             receiptCard
+            billCard
             card { costFields }.disabled(editorLocked)
             submission
         }
@@ -622,6 +630,7 @@ private struct TXBusinessV2CollectorEditor: View {
     let date: String
     let events: [CustomerChangeEvent]
     let sourcesReady: Bool
+    let showSubtotal: Bool
     let onRemove: (() -> Void)?
 
     private var reference: TXBusinessOvernightReferencePolicy.Reference? {
@@ -663,29 +672,43 @@ private struct TXBusinessV2CollectorEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("收款人", selection: $line.partner) {
-                    Text("请选择收款人").tag("")
-                    ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+        VStack(alignment: .leading, spacing: 5) {
+            if showSubtotal || model.snapshot.testPartners.count != 1 ||
+                model.snapshot.testPartners.first?.id != line.partner {
+                HStack(spacing: 4) {
+                    Picker("收款人", selection: $line.partner) {
+                        Text("请选择收款人").tag("")
+                        ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                    }.pickerStyle(.menu).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if showSubtotal {
+                        Text("小计 " + adjustedPreview).font(.caption2).foregroundColor(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    if let onRemove {
+                        Button(role: .destructive, action: onRemove) { Image(systemName: "minus.circle") }
+                            .accessibilityLabel("移除收款人")
+                    }
                 }
-                if let onRemove { Button(role: .destructive, action: onRemove) { Image(systemName: "minus.circle") } }
             }
             HStack(spacing: 5) {
-                TXReceiptChannelInput(label: "微信", value: $line.wechat.natural)
-                TXReceiptChannelInput(label: "支付宝", value: $line.alipay.natural)
-                TXReceiptChannelInput(label: "现金", value: $line.cash.natural)
+                TXReceiptChannelInput(label: "微信", value: $line.wechat.natural, compact: true)
+                TXReceiptChannelInput(label: "支付宝", value: $line.alipay.natural, compact: true)
+                TXReceiptChannelInput(label: "现金", value: $line.cash.natural, compact: true)
             }
             if let reference {
                 let previous = amounts(reference.previous)
                 if previous.contains(where: { $0 != nil && $0 != 0 }) {
                     HStack(spacing: 4) {
-                        Text("昨日凌晨").font(.caption2)
-                        deduction(previous[0], flag: $line.wechat.deduct)
-                        deduction(previous[1], flag: $line.alipay.deduct)
-                        deduction(previous[2], flag: $line.cash.deduct)
+                        Text("昨日凌晨").font(.caption2).foregroundColor(.primary)
+                        Spacer(minLength: 2)
+                        Text("绿扣减 · 红不扣").font(.caption2).foregroundColor(.secondary)
                     }
-                    Text("绿色扣减 · 红色不扣减").font(.caption2).foregroundColor(.secondary)
+                    HStack(spacing: 5) {
+                        deduction(previous[0], flag: $line.wechat.deduct, channel: "微信")
+                        deduction(previous[1], flag: $line.alipay.deduct, channel: "支付宝")
+                        deduction(previous[2], flag: $line.cash.deduct, channel: "现金")
+                    }
                 }
                 if reference.previous == .invalid || reference.following == .invalid {
                     Text("凌晨来源异常，请在安卓核对").font(.caption).foregroundColor(.orange)
@@ -696,25 +719,24 @@ private struct TXBusinessV2CollectorEditor: View {
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     if let pair = sourcePair, !sourceMatches {
-                        Text("首次录入或来源版本已变化，请核对以上云端金额；不会自动覆盖已输入数据。")
+                        Text("首次录入或来源已变化，请核对云端金额。")
                             .font(.caption2).foregroundColor(.orange)
                         Button("确认采用当前来源版本") {
                             line.acknowledge(previous: pair.0.revision, following: pair.1.revision)
                         }.font(.caption)
                     }
-                    Toggle("登记／修改本次凌晨", isOn: Binding(get: { line.replaceFollowing }, set: changeFollowing))
+                    Toggle("本次凌晨收款", isOn: Binding(get: { line.replaceFollowing }, set: changeFollowing))
                         .font(.caption).disabled(!sourceMatches)
                     if line.replaceFollowing {
                         HStack(spacing: 5) {
-                            TXReceiptChannelInput(label: "微信", value: $line.wechat.morning)
-                            TXReceiptChannelInput(label: "支付宝", value: $line.alipay.morning)
-                            TXReceiptChannelInput(label: "现金", value: $line.cash.morning)
+                            TXReceiptChannelInput(label: "微信", value: $line.wechat.morning, compact: true)
+                            TXReceiptChannelInput(label: "支付宝", value: $line.alipay.morning, compact: true)
+                            TXReceiptChannelInput(label: "现金", value: $line.cash.morning, compact: true)
                         }
                         Text("留空=未确认，输入0=确认零；仅修改营业草稿。").font(.caption2).foregroundColor(.secondary)
                     }
                 }
             }
-            HStack { Text("调整后收款").font(.caption); Spacer(); Text(adjustedPreview).font(.subheadline.bold()) }
         }
         .onChange(of: line.partner) { _ in
             // Never copy one collector's morning replacement to another.
@@ -725,13 +747,16 @@ private struct TXBusinessV2CollectorEditor: View {
         }
     }
 
-    private func deduction(_ amount: Int64?, flag: Binding<Bool>) -> some View {
+    private func deduction(_ amount: Int64?, flag: Binding<Bool>, channel: String) -> some View {
         Button {
             if let amount, amount > 0 { flag.wrappedValue.toggle() }
         } label: {
             Text(amount.map(BusinessCommitPolicy.money) ?? "—")
-                .font(.caption.bold()).foregroundColor(flag.wrappedValue ? .green : .red)
-                .frame(maxWidth: .infinity)
+                .font(.caption.bold()).foregroundColor(amount == nil || amount == 0 ? .secondary : (flag.wrappedValue ? .green : .red))
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 24)
         }.buttonStyle(.plain).disabled(amount == nil || amount == 0)
+        .accessibilityLabel(channel + "昨日凌晨")
+        .accessibilityValue((amount.map(BusinessCommitPolicy.money) ?? "未确认") + (flag.wrappedValue ? "，扣减" : "，不扣减"))
     }
 }

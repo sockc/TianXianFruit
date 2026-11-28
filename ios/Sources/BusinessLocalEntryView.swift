@@ -487,8 +487,10 @@ struct BusinessLocalEntryView: View {
     private var receiptFields: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach($lines) { $line in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    if lines.count > 1 || model.snapshot.testPartners.count != 1 ||
+                        model.snapshot.testPartners.first?.id != line.partnerSyncID {
+                    HStack(spacing: 4) {
                         if model.snapshot.testPartners.count == 1,
                            let person = model.snapshot.testPartners.first {
                             Text(person.name).font(.subheadline.bold())
@@ -501,6 +503,12 @@ struct BusinessLocalEntryView: View {
                             }
                         }
                         Spacer(minLength: 4)
+                        if lines.count > 1,
+                           let subtotal = TXBusinessReceiptPolicy.individual(line) {
+                            Text("小计 " + (Double(subtotal) / 100.0).formatted(.currency(code: "CNY")))
+                                .font(.caption2).foregroundColor(.secondary)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }
                         if lines.count > 1 {
                             Button(role: .destructive) {
                                 lines.removeAll { $0.id == line.id }
@@ -509,25 +517,15 @@ struct BusinessLocalEntryView: View {
                             }.accessibilityLabel("移除收款人")
                         }
                     }
-                    HStack(spacing: 7) {
-                        TXReceiptChannelInput(label: "微信", value: $line.wechat)
-                        TXReceiptChannelInput(label: "支付宝", value: $line.alipay)
-                        TXReceiptChannelInput(label: "现金", value: $line.cash)
+                    }
+                    HStack(spacing: 5) {
+                        TXReceiptChannelInput(label: "微信", value: $line.wechat, compact: true)
+                        TXReceiptChannelInput(label: "支付宝", value: $line.alipay, compact: true)
+                        TXReceiptChannelInput(label: "现金", value: $line.cash, compact: true)
                     }
                     TXBusinessOvernightReferenceView(date: dateKey, partner: line.partnerSyncID)
-                    if lines.count > 1,
-                       let subtotal = TXBusinessReceiptPolicy.individual(line) {
-                        HStack {
-                            Text("该收款人小计")
-                                .font(.caption2).foregroundColor(.secondary)
-                            Spacer()
-                            Text((Double(subtotal) / 100.0)
-                                 .formatted(.currency(code: "CNY")))
-                                .font(.caption.bold())
-                        }
-                    }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
             }
             if lines.count < 12 {
                 Button {
@@ -567,8 +565,10 @@ struct BusinessLocalEntryView: View {
                 TXCompactMetric(title: "本摊营业额", value: receiptPreview, tint: .green)
                 TXCompactMetric(title: "利润预览", value: preview.map { "¥" + $0.profit } ?? "待补齐", tint: .orange)
             }
-            Text("可以先保存未填完的营业草稿。利润沿用安卓规则；云端提交前必须补齐真实成本，不能把缺失值当作零。")
-                .font(.caption).foregroundColor(.secondary)
+            if preview == nil {
+                Text("同步前需补齐真实成本，缺失值不能当作零。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -687,8 +687,8 @@ struct BusinessLocalEntryView: View {
             Text(title).font(.caption.bold()).foregroundColor(.secondary)
             content()
         }
-        .padding(8)
-        .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+        .padding(7)
+        .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var inlineContent: some View {

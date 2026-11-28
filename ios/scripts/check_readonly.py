@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "84"' in project
+assert 'CURRENT_PROJECT_VERSION: "85"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -820,3 +820,18 @@ assert 'initialSource: importSource' in purchase_editor_ui
 assert 'PurchaseImportPolicy.append' in purchase_editor_ui
 assert 'workspace.reserve(' in purchase_ui and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
 print("Build 84 compact purchase presentation and preserved purchase safety paths PASS")
+
+# Build 85: business presentation only; no new write endpoints or rules.
+business_ui85 = swift["Views.swift"].split("private struct BusinessPage: View")[1].split("struct PurchasesHistoryView")[0]
+assert "allKnownStoresRecorded" in business_ui85 and "v2NewStores.isEmpty" in business_ui85
+assert "businessSummary" in business_ui85 and "showBusinessInventory" in business_ui85
+assert "historyContent.disabled(showLocalEntry" not in business_ui85
+assert "showSubtotal: draft.collectors.count > 1" in v2editor
+assert 'deduction(previous[0], flag: $line.wechat.deduct, channel: "微信")' in v2editor
+assert 'flag.wrappedValue.toggle()' in v2editor
+assert "line.acknowledge(previous: pair.0.revision, following: pair.1.revision)" in v2editor
+assert "TXBusinessV2Preparation.adjusted" in v2editor
+assert "model.submitBusinessV2(request, draft: draft)" in v2editor
+assert "model.submitBillV3(request, plan: plan)" in v2editor
+assert "var compact: Bool = false" in swift["AndroidEntryComponents.swift"]
+print("Build 85 compact business layout, retained multi-store entry and existing deduction/submit paths PASS")
