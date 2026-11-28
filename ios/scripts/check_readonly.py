@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "96"' in project
+assert 'CURRENT_PROJECT_VERSION: "97"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -925,3 +925,8 @@ assert 'business_linked_delete == true' in swift['TXLedgerV33.swift']
 assert 'receipt.linkedCustomerReadback' in swift['LedgerViewModel.swift']
 assert '禁止自动重发' in swift['LedgerViewModel.swift']
 assert 'TXBusinessLinkedDeletePanel(' in swift['BusinessCloudDetailView.swift']
+
+# Build 97: prevent repeated deletion of absent sale; recovery remains available.
+assert 'private var recordExists: Bool' in swift['TXBusinessLinkedDeletePanel.swift']
+assert 'recordExists && eligible && allowedScope == scope' in swift['TXBusinessLinkedDeletePanel.swift']
+assert 'if recordExists, let target' in swift['TXBusinessLinkedDeletePanel.swift']

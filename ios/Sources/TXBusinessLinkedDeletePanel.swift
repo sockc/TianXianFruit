@@ -16,8 +16,12 @@ struct TXBusinessLinkedDeletePanel: View {
         model.selectedBookID == bookID && TXTestBookAccess.isCandidate(model.selectedBook, account: model.account, offline: model.isUsingCachedAuthorization) &&
             model.selectedBook?.role.uppercased() == "OWNER"
     }
+    private var recordExists: Bool {
+        model.selectedBookID == bookID &&
+            model.snapshot.records["store_daily_record|" + recordID] != nil
+    }
     private var active: Bool {
-        eligible && allowedScope == scope && !working && !model.isBusy && !model.isCustomerBusy &&
+        recordExists && eligible && allowedScope == scope && !working && !model.isBusy && !model.isCustomerBusy &&
             !model.isLedgerV33Busy && !model.v33HasPending && model.errorMessage == nil
     }
     private func verify() async {
@@ -53,15 +57,20 @@ struct TXBusinessLinkedDeletePanel: View {
     var body: some View {
         if eligible && allowedScope == scope {
             Section("关联营业删除（测试）") {
-                Button("核对删除影响", action: preview).disabled(!active)
-                if let target {
+                if recordExists {
+                    Button("核对删除影响", action: preview).disabled(!active)
+                } else {
+                    Text("原营业已不在当前记录中，请核对上次操作。关联删除后的重新录入尚未开放。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                if recordExists, let target {
                     Text("清除 " + String(target.sources.count) + " 个自然日来源；保留前后两天的收款人凌晨记录。")
                         .font(.caption)
                     Button("确认关联删除", role: .destructive) { confirm = true }
                         .disabled(!active || !target.matches(ledger: model.snapshot, customer: model.customerSnapshot, cursor: model.customerCursor, date: date))
                 }
                 if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
-                Text("仅隔离测试账本；已导入实际账单或存在下游财务、库存历史时禁止操作。")
+                Text("仅隔离测试账本；已导入实际账单或存在下游财务、库存历史时禁止操作。V49 会拒绝旧设备重新认领已删除来源。")
                     .font(.caption2).foregroundColor(.secondary)
             }
             .alert("删除营业及其自然日来源？", isPresented: $confirm) {
