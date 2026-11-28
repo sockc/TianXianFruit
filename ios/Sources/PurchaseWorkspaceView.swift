@@ -125,9 +125,11 @@ struct PurchaseWorkspaceView: View {
     private var date: Date { get { model.workDate } nonmutating set { model.workDate = newValue } }
     @State private var request: PurchaseWorkspaceEditorRequest?
     @State private var inlineEntry = false
+    @State private var initialImportSource: Int?
     @State private var showDrafts = true
     @State private var showConfirmedDrafts = false
     @State private var showPlanDetails = true
+    @State private var showInventoryEstimate = false
     @State private var reconcilingID: String?
     @State private var reviewedID: String?
     @State private var review: PurchaseCloudReconcileReport?
@@ -190,57 +192,50 @@ struct PurchaseWorkspaceView: View {
             VStack(alignment: .leading, spacing: 7) {
                 if !inlineEntry { dateHeader }
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
-                if !inlineEntry {
-                    metrics
-                    DisclosureGroup("采购与库存利润预估") {
-                        TXInventory096Overview(date: day, compact: true)
-                    }.font(.caption)
-                }
                 if inlineEntry {
                     inlineEditor
                 } else {
-                    Button(action: openInlineEditor) {
-                        Label("新增采购", systemImage: "plus.circle.fill")
-                            .frame(maxWidth: .infinity)
+                    metrics
+                    purchaseActions
+                    // Pending operations remain visible ahead of normal history.
+                    if !localDrafts.isEmpty || (canEdit && !canCommitCloud) {
+                        localDraftSection
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canEdit || submittingID != nil || showConfirm)
-                }
-                Group {
-                localDraftSection
-                DisclosureGroup(isExpanded: $showPlanDetails) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        pendingSection
-                        completedSection
+                    pendingSection
+                    DisclosureGroup(isExpanded: $showPlanDetails) {
+                        completedSection.padding(.top, 4)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("已完成采购").font(.subheadline.bold())
+                            Spacer()
+                            Text(String(planning.completed.count) + " 种 · " +
+                                 money(planning.completedAmount))
+                                .font(.caption).foregroundColor(.green)
+                        }
                     }
-                    .padding(.top, 8)
-                } label: {
-                    HStack {
-                        Label("采购计划与完成情况",
-                              systemImage: "list.bullet.clipboard")
-                        Spacer()
-                        Text(String(planning.pendingFruits) + " 种待采购")
+                    .padding(7)
+                    .background(Color(UIColor.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 8))
+                    dailyOrderSection
+                    DisclosureGroup("采购与库存利润预估", isExpanded: $showInventoryEstimate) {
+                        TXInventory096Overview(date: day, compact: true)
+                    }.font(.caption)
+                    // Seven distinct preceding purchase days, from actual cloud orders.
+                    Divider()
+                    TXRecentPurchaseDaysView(selectedDate: day)
+                    if let message = workspace.message {
+                        Label(message, systemImage: "info.circle")
                             .font(.caption).foregroundColor(.secondary)
                     }
-                    .font(.subheadline)
+                    if !canCommitCloud {
+                        Text("采购云端写入未授权，本机录入不计入结算。")
+                            .font(.caption2).foregroundColor(.orange)
+                    }
+                    SyncFooter()
                 }
-                dailyOrderSection
-                // Android: selected date's orders above, then 7 distinct
-                // preceding PURCHASE days with their actual cloud totals.
-                Divider()
-                TXRecentPurchaseDaysView(selectedDate: day)
-                if let message = workspace.message {
-                    Label(message, systemImage: "info.circle")
-                        .font(.caption).foregroundColor(.secondary)
-                }
-                if !canCommitCloud {
-                    Text("采购云端写入未授权，本机录入不计入结算。")
-                        .font(.caption2).foregroundColor(.orange)
-                }
-                SyncFooter()
-                }.disabled(inlineEntry)
             }
-            .padding(12)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
         }
         .navigationBarBackButtonHidden(inlineEntry)
         .sheet(item: $request, onDismiss: {
@@ -315,6 +310,7 @@ struct PurchaseWorkspaceView: View {
             Task { await model.refreshPurchaseCommitCapabilities() }
         }
         .onChange(of: model.selectedBookID) { _ in
+            initialImportSource = nil
             inlineEntry = false
             model.inlinePurchaseEditing = false
             request = nil
@@ -324,6 +320,7 @@ struct PurchaseWorkspaceView: View {
             Task { await model.refreshPurchaseCommitCapabilities() }
         }
         .onChange(of: model.account?.username) { _ in
+            initialImportSource = nil
             inlineEntry = false
             model.inlinePurchaseEditing = false
             request = nil
@@ -337,11 +334,20 @@ struct PurchaseWorkspaceView: View {
     private func openInlineEditor() {
         guard canEdit, request == nil, !inlineEntry, !model.inlineLedgerEditing else { return }
         savedPurchaseToConfirmID = nil
+        initialImportSource = nil
         model.inlinePurchaseEditing = true
         inlineEntry = true
     }
 
+    private func openInlineImport(_ source: Int) {
+        guard canEdit, request == nil, !inlineEntry, !model.inlineLedgerEditing,
+              submittingID == nil, !showConfirm else { return }
+        openInlineEditor()
+        initialImportSource = source
+    }
+
     private func closeInlineEditor() {
+        initialImportSource = nil
         inlineEntry = false
         model.inlinePurchaseEditing = false
         // The exact persisted draft is offered for confirmation only after closing.
@@ -359,7 +365,8 @@ struct PurchaseWorkspaceView: View {
     @ViewBuilder private var inlineEditor: some View {
         if let bookID = model.selectedBookID, let account = model.account?.username {
             PurchaseWorkspaceEditorView(original: nil, date: date, account: account,
-                bookID: bookID, onClose: closeInlineEditor) { item in
+                bookID: bookID, initialImportSource: initialImportSource,
+                onClose: closeInlineEditor) { item in
                     guard inlineEntry, model.selectedBookID == bookID,
                           model.account?.username.lowercased() == account.lowercased(),
                           canEdit else {
@@ -396,16 +403,37 @@ struct PurchaseWorkspaceView: View {
     }
 
     private var metrics: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text("计划金额 " + money(planning.plannedAmount))
-                Spacer(minLength: 3)
-                Text("已采购金额 " + syncedPurchaseAmount).foregroundColor(TXTheme.primary)
-            }.font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-            Text("计划已完成 " + money(planning.completedAmount) + " · 已采购只统计云端订单")
-                .font(.caption2).foregroundColor(.secondary)
+        HStack(spacing: 6) {
+            PurchaseWorkspaceMetric(title: "计划金额", value: money(planning.plannedAmount))
+            PurchaseWorkspaceMetric(title: "已采购金额", value: syncedPurchaseAmount)
+                .foregroundColor(TXTheme.primary)
         }
-        .padding(.horizontal, 5)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var purchaseActions: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 5) {
+                Button { openInlineImport(0) } label: {
+                    Label("导入库存", systemImage: "square.and.arrow.down")
+                        .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                }
+                Button { openInlineImport(1) } label: {
+                    Label("导入计划", systemImage: "list.bullet.clipboard")
+                        .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                }
+            }
+            .buttonStyle(.bordered)
+            Button(action: openInlineEditor) {
+                Label("新增采购", systemImage: "plus.circle.fill")
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .disabled(!canEdit || submittingID != nil || showConfirm || model.inlineLedgerEditing)
     }
 
     private var pendingSection: some View {
@@ -431,20 +459,20 @@ struct PurchaseWorkspaceView: View {
                         ForEach(planning.pending.filter {
                             ($0.buyerName.isEmpty ? "未分配采购人" : $0.buyerName) == name
                         }) { row in
-                            PurchaseWorkspacePlanRow(item: row)
-                            if canEdit {
-                                HStack {
-                                    Spacer()
+                            HStack(alignment: .center, spacing: 4) {
+                                PurchaseWorkspacePlanRow(item: row)
+                                if canEdit {
                                     Button {
                                         beginPlanEntry(row)
                                     } label: {
-                                        Label(PurchasePlanCompletionPolicy.existingDraft(
+                                        Text(PurchasePlanCompletionPolicy.existingDraft(
                                             for: row.id, drafts: workspace.drafts) == nil
-                                            ? "填写实际采购" : "继续采购草稿",
-                                            systemImage: "square.and.pencil")
+                                            ? "采购" : "继续")
+                                            .font(.caption.bold())
+                                            .frame(minWidth: 36, minHeight: 28)
                                     }
                                     .buttonStyle(.bordered)
-                                    .font(.caption)
+                                    .accessibilityLabel("填写实际采购 " + row.name)
                                 }
                             }
                         }
@@ -453,7 +481,7 @@ struct PurchaseWorkspaceView: View {
                     .background(Color(UIColor.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 12))
                 }
-                Text("从待采购商品直接带入原计划，填写实际数量、单价和重量后再提交完成；不同采购人分别录入。")
+                Text("按实际数量、单价录入后确认完成。")
                     .font(.caption2).foregroundColor(.secondary)
             }
             if !planning.warnings.isEmpty {
@@ -462,29 +490,11 @@ struct PurchaseWorkspaceView: View {
                         .font(.caption).foregroundColor(.orange)
                 }
             }
-            if canEdit {
-                Button {
-                    request = PurchaseWorkspaceEditorRequest(original: nil)
-                } label: {
-                    Label("＋ 添加商品／采购录入", systemImage: "plus.circle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                Text("新增将先保存在本机采购录入；云端待采购清单由 Android 已同步计划决定。")
-                    .font(.caption2).foregroundColor(.secondary)
-            }
         }
     }
 
     private var completedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("已完成采购").font(.headline)
-                Spacer()
-                Text(String(planning.completed.count) + " 种 · " +
-                     money(planning.completedAmount))
-                    .font(.caption.bold()).foregroundColor(.green)
-            }
             if planning.completed.isEmpty {
                 notice("该日期没有已完成采购计划。")
             } else {
@@ -974,9 +984,9 @@ private struct PurchaseWorkspaceMetric: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
+        .padding(7)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 11))
+                    in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -984,12 +994,12 @@ private struct PurchaseWorkspacePlanRow: View {
     let item: PurchasePlanningRow
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 5) {
             Image(systemName: item.isCompleted ?
                   "checkmark.circle.fill" : "circle")
                 .foregroundColor(item.isCompleted ? .green : .secondary)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 4) {
+                .font(.subheadline)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.name).font(.subheadline.bold())
                 HStack(spacing: 4) {
                     Text(item.isCompleted ? "实际" : "计划")
@@ -1015,8 +1025,8 @@ private struct PurchaseWorkspacePlanRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(10)
+        .padding(5)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 11))
+                    in: RoundedRectangle(cornerRadius: 7))
     }
 }

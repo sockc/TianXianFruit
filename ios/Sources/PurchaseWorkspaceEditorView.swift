@@ -12,6 +12,7 @@ struct PurchaseWorkspaceEditorView: View {
     let bookID: String
     let onSave: (PurchaseWorkspaceDraft) -> Bool
     private let onClose: (() -> Void)?
+    private let initialImportSource: Int?
 
     @State private var date: Date
     @State private var buyerSyncID: String
@@ -20,6 +21,8 @@ struct PurchaseWorkspaceEditorView: View {
     @State private var lines: [PurchaseDraftLine]
     @State private var errorText: String?
     @State private var showImportPicker = false
+    @State private var importSource = 0
+    @State private var openedInitialImport = false
     @State private var importNotice: String?
     @State private var showDiscardConfirmation = false
     private let originalDateKey: String
@@ -32,6 +35,7 @@ struct PurchaseWorkspaceEditorView: View {
          account: String, bookID: String,
          initialBuyerSyncID: String? = nil,
          initialLines: [PurchaseDraftLine]? = nil,
+         initialImportSource: Int? = nil,
          onClose: (() -> Void)? = nil,
          onSave: @escaping (PurchaseWorkspaceDraft) -> Bool) {
         self.original = original
@@ -39,6 +43,7 @@ struct PurchaseWorkspaceEditorView: View {
         self.bookID = bookID
         self.onSave = onSave
         self.onClose = onClose
+        self.initialImportSource = initialImportSource
         let startingDate = original.flatMap { BusinessDates.parse($0.date) } ?? date
         let startingBuyerID = original?.buyerSyncID ?? initialBuyerSyncID ?? ""
         let startingType = original?.purchaseType ?? "PLANNED"
@@ -92,13 +97,13 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private var editorContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(original == nil ? "新增采购" : "修改采购")
                     .font(.headline)
                 Spacer()
-                Text("本机待提交")
-                    .font(.caption.bold()).foregroundColor(.orange)
+                Text("未保存")
+                    .font(.caption).foregroundColor(.secondary)
                 if onClose != nil { Button("取消", action: requestClose).font(.caption) }
             }
             if model.selectedBook.map({ book in
@@ -111,7 +116,8 @@ struct PurchaseWorkspaceEditorView: View {
 
             TXDayBar(date: $date, label: "采购日期")
                 .disabled(hasPlanSource)
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text("采购人").font(.caption).foregroundColor(.secondary)
                 Picker("采购人", selection: $buyerSyncID) {
                     Text("请选择采购人").tag("")
                     ForEach(model.snapshot.testPartners) { buyer in
@@ -119,48 +125,49 @@ struct PurchaseWorkspaceEditorView: View {
                     }
                 }
                 .pickerStyle(MenuPickerStyle())
+                Spacer(minLength: 0)
                 Picker("类型", selection: $purchaseType) {
                     Text("计划").tag("PLANNED")
                     Text("临时").tag("TEMPORARY")
                 }
-                .pickerStyle(MenuPickerStyle())
+                .pickerStyle(SegmentedPickerStyle())
+                .frame(maxWidth: 140)
             }
             .disabled(hasPlanSource)
             if hasPlanSource {
-                Label("已关联安卓待采购计划：采购日期与采购人已锁定",
+                Label("已关联待采购计划 · 日期、采购人锁定",
                       systemImage: "link.circle")
-                    .font(.caption).foregroundColor(.green)
-                Text("计划数量仅作为初始值，实际数量、单价、重量请按采购结果填写；提交后服务器会同步完成状态。")
-                    .font(.caption2).foregroundColor(.secondary)
+                    .font(.caption2).foregroundColor(.green)
             }
-            Button {
-                showImportPicker = true
-            } label: {
-                Label("导入库存 / 待采购计划", systemImage: "square.and.arrow.down.on.square")
+            HStack(spacing: 6) {
+                Button {
+                    importSource = 0
+                    showImportPicker = true
+                } label: {
+                    Label("导入库存", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                }
+                Button {
+                    importSource = 1
+                    showImportPicker = true
+                } label: {
+                    Label("导入计划", systemImage: "list.bullet.clipboard")
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                }
             }
-            .font(.subheadline)
+            .font(.caption)
+            .buttonStyle(.bordered)
             .disabled(!canEdit || hasPlanSource)
             if let importNotice {
                 Text(importNotice)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-             HStack {
+            HStack {
                 Text("商品明细").font(.subheadline.bold())
                 Spacer()
-                Text("共 " + String(lines.count) + " 种")
+                Text(String(lines.count) + " 种")
                     .font(.caption).foregroundColor(.secondary)
-                Text(total.map { "¥" + PurchaseDraftPolicy.display($0) } ?? "金额待核对")
-                    .font(.caption.bold())
-                    .foregroundColor(total == nil ? .orange : TXTheme.primary)
-                Button {
-                    if lines.count < PurchaseDraftPolicy.maxLines {
-                        lines.append(.blank())
-                    }
-                } label: {
-                    Label("添加商品", systemImage: "plus.circle")
-                }
-                .disabled(lines.count >= PurchaseDraftPolicy.maxLines || hasPlanSource)
             }
             ForEach($lines) { $line in
                 PurchaseWorkspaceLineCard(
@@ -172,6 +179,17 @@ struct PurchaseWorkspaceEditorView: View {
                         lines.removeAll { $0.id == line.id }
                     })
             }
+            Button {
+                if lines.count < PurchaseDraftPolicy.maxLines {
+                    lines.append(.blank())
+                }
+            } label: {
+                Label("添加商品", systemImage: "plus.circle")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, minHeight: 26)
+            }
+            .buttonStyle(.bordered)
+            .disabled(lines.count >= PurchaseDraftPolicy.maxLines || hasPlanSource)
             VStack(spacing: 6) {
                 HStack {
                     Text("本单合计").font(.subheadline.bold())
@@ -184,12 +202,10 @@ struct PurchaseWorkspaceEditorView: View {
                 }
                 TextField("采购备注（可选）", text: $remark)
                     .textFieldStyle(.roundedBorder)
-                Text("单价优先真实填写；采购总额按商品明细计算，不把“总价”当作商品单价。")
-                    .font(.caption2).foregroundColor(.secondary)
             }
-            .padding(9)
+            .padding(7)
             .background(Color(UIColor.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 12))
+                        in: RoundedRectangle(cornerRadius: 8))
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundColor(.orange)
@@ -198,7 +214,7 @@ struct PurchaseWorkspaceEditorView: View {
                 Label(model.selectedBook.map { book in
                           model.purchaseCommitCapabilities?.eligible(book: book) == true
                       } == true
-                      ? "保存并准备同步" : "保存采购录入",
+                      ? "保存采购" : "保存本机采购",
                       systemImage: "square.and.arrow.down")
                     .frame(maxWidth: .infinity)
             }
@@ -206,8 +222,8 @@ struct PurchaseWorkspaceEditorView: View {
             .disabled(!canEdit || model.isBusy)
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
-                        ? "保存后提示确认同步；服务器原子提交并回读成功才算已完成。"
-                        : "本机录入不改变安卓采购与结算，此账本尚未授权云端写入。"
+                        ? "保存后确认同步，云端核对成功才算完成。"
+                        : "未授权云端写入，本机录入不计入结算。"
                  } ?? "请先选择账本")
                 .font(.caption2).foregroundColor(.secondary)
         }
@@ -215,8 +231,8 @@ struct PurchaseWorkspaceEditorView: View {
 
     @ViewBuilder private var presentation: some View {
         if onClose != nil {
-            editorContent.padding(8)
-                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+            editorContent.padding(6)
+                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
         } else {
             NavigationView {
                 ScrollView { editorContent.padding(12) }
@@ -233,6 +249,11 @@ struct PurchaseWorkspaceEditorView: View {
                model.snapshot.testPartners.count == 1 {
                 buyerSyncID = model.snapshot.testPartners[0].id
             }
+            if !openedInitialImport, let initialImportSource, canEdit, !hasPlanSource {
+                openedInitialImport = true
+                importSource = initialImportSource
+                showImportPicker = true
+            }
         }
         .interactiveDismissDisabled(hasUnsavedInput)
         .confirmationDialog("采购内容尚未保存",
@@ -247,7 +268,8 @@ struct PurchaseWorkspaceEditorView: View {
             PurchaseImportPickerView(
                 date: BusinessDates.key(date),
                 buyerSyncID: buyerSyncID,
-                events: Array(model.snapshot.records.values)) { chosen in
+                events: Array(model.snapshot.records.values),
+                initialSource: importSource) { chosen in
                     let originalLines = lines.count == 1 &&
                         lines[0].fruitSyncID.isEmpty ? [] : lines
                     let imported = PurchaseImportPolicy.append(
@@ -299,6 +321,7 @@ struct PurchaseWorkspaceEditorView: View {
 
 private struct PurchaseWorkspaceLineCard: View {
     @EnvironmentObject private var model: LedgerViewModel
+    @Environment(\.sizeCategory) private var sizeCategory
     @Binding var line: PurchaseDraftLine
     let fruits: [TestLookup]
     let purchaseDate: String
@@ -359,31 +382,24 @@ private struct PurchaseWorkspaceLineCard: View {
                     .foregroundColor(.secondary)
             }
 
-            HStack(alignment: .bottom, spacing: 7) {
-                input("数量", value: $line.quantity)
-                input("单价（元）", value: $line.unitPrice)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("总价").font(.caption2).foregroundColor(.secondary)
-                    Button {
-                        showTotalEditor = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Spacer(minLength: 0)
-                            Text(subtotal.map { PurchaseDraftPolicy.display($0) } ?? "待核对")
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                            Image(systemName: "pencil").font(.caption2)
-                        }
-                        .font(.subheadline.bold())
-                        .foregroundColor(subtotal == nil ? .orange : TXTheme.primary)
-                        .padding(.horizontal, 5)
-                        .frame(height: 36)
-                        .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
-                    }.buttonStyle(.plain)
-                    .disabled(line.fruitSyncID.isEmpty || line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价")
-                    .accessibilityLabel("编辑商品总价")
-                }.frame(maxWidth: .infinity)
-
+            if sizeCategory.isAccessibilityCategory {
+                HStack(spacing: 6) {
+                    input("数量", value: $line.quantity)
+                    input("单位", value: $line.unit, numeric: false,
+                          editable: line.sourcePlanItemSyncID == nil)
+                }
+                HStack(spacing: 6) {
+                    input("单价", value: $line.unitPrice)
+                    totalField
+                }
+            } else {
+                HStack(alignment: .bottom, spacing: 4) {
+                    input("数量", value: $line.quantity)
+                    input("单位", value: $line.unit, numeric: false,
+                          editable: line.sourcePlanItemSyncID == nil)
+                    input("单价", value: $line.unitPrice)
+                    totalField
+                }
             }
             if let lastPrice {
                 HStack(spacing: 7) {
@@ -400,15 +416,17 @@ private struct PurchaseWorkspaceLineCard: View {
                     .font(.caption2)
                 }
             }
-            HStack(spacing: 10) {
-                input("单位", value: $line.unit, numeric: false,
-                      editable: line.sourcePlanItemSyncID == nil)
-                input("每件重量（斤）", value: $line.unitWeightJin)
+            HStack(spacing: 6) {
+                Text("每件重量（斤）").font(.caption2).foregroundColor(.secondary)
+                Spacer(minLength: 4)
+                TXFastNumericField(text: $line.unitWeightJin, label: "每件重量（斤）", enabled: true)
+                    .frame(maxWidth: 106)
+                    .frame(height: 32)
             }
          }
-        .padding(8)
+        .padding(6)
         .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 10))
+                    in: RoundedRectangle(cornerRadius: 8))
         .sheet(isPresented: $showTotalEditor) {
             TXPurchaseLineTotalEditor(line: line, initialTotal: subtotal.map(PurchaseDraftPolicy.display) ?? "") { price in
                 line.unitPrice = price
@@ -416,20 +434,44 @@ private struct PurchaseWorkspaceLineCard: View {
         }
     }
 
+    private var totalField: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("总价").font(.caption2).foregroundColor(.secondary)
+            Button {
+                showTotalEditor = true
+            } label: {
+                HStack(spacing: 3) {
+                    Spacer(minLength: 0)
+                    Text(subtotal.map { PurchaseDraftPolicy.display($0) } ?? "待核对")
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Image(systemName: "pencil").font(.caption2)
+                }
+                .font(.subheadline.bold())
+                .foregroundColor(subtotal == nil ? .orange : TXTheme.primary)
+                .padding(.horizontal, 5)
+                .frame(height: 32)
+                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
+            }.buttonStyle(.plain)
+            .disabled(line.fruitSyncID.isEmpty || line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价")
+            .accessibilityLabel("编辑商品总价")
+        }.frame(maxWidth: .infinity)
+    }
+
     private func input(_ name: String, value: Binding<String>,
                        numeric: Bool = true,
                        editable: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(name).font(.caption2).foregroundColor(.secondary)
             if numeric {
                 TXFastNumericField(text: value, label: name, enabled: editable)
-                    .frame(height: 36)
+                    .frame(height: 32)
             } else {
                 TextField(name, text: value)
                     .disabled(!editable)
                     .textFieldStyle(.roundedBorder)
                     .font(.subheadline)
-                    .frame(height: 36)
+                    .frame(height: 32)
                     .accessibilityLabel(name)
             }
         }

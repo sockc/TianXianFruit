@@ -576,8 +576,8 @@ assert '"同步异常"' in swift['Views.swift']
 assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseChanged(attempt)' in swift['PurchaseWorkspaceView.swift']
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
-assert 'MARKETING_VERSION: "1.0.3"' in project
-assert 'CURRENT_PROJECT_VERSION: "83"' in project
+assert 'MARKETING_VERSION: "1.0.4"' in project
+assert 'CURRENT_PROJECT_VERSION: "84"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -627,7 +627,7 @@ assert 'TXPageDateHeader(title: "营业", date: $model.workDate)' in swift["View
 assert 'TXPageDateHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
 assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
-assert 'MARKETING_VERSION: "1.0.3"' in project
+assert 'MARKETING_VERSION: "1.0.4"' in project
 print("V1.0.1 UI parity shared operating date guard PASS")
 
 assert "Button(action: openInlineEditor)" in swift["PurchaseWorkspaceView.swift"]
@@ -807,3 +807,16 @@ assert 'BusinessCorrectionEntryPolicy.historyBillEligible' in v4vm
 assert 'caps.allows(book:book)' in v4vm and 'capabilities:caps' in v4vm
 assert 'historyBillV4Authorization' in historybill
 print("Build 83 formal history scope, preserved legacy gate and fresh capability PASS")
+
+# Build 84: compact purchase presentation; retain existing safe save/confirm and source policy.
+purchase_ui = swift["PurchaseWorkspaceView.swift"]
+purchase_editor_ui = swift["PurchaseWorkspaceEditorView.swift"]
+assert 'openInlineImport(0)' in purchase_ui and 'openInlineImport(1)' in purchase_ui
+assert 'pendingSection\n                    DisclosureGroup' in purchase_ui
+assert 'initialImportSource: initialImportSource' in purchase_ui
+assert 'sizeCategory.isAccessibilityCategory' in purchase_editor_ui
+assert 'unitPriceForExactLineTotal' in purchase_editor_ui
+assert 'initialSource: importSource' in purchase_editor_ui
+assert 'PurchaseImportPolicy.append' in purchase_editor_ui
+assert 'workspace.reserve(' in purchase_ui and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
+print("Build 84 compact purchase presentation and preserved purchase safety paths PASS")

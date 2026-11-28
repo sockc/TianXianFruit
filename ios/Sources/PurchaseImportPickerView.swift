@@ -9,8 +9,17 @@ struct PurchaseImportPickerView: View {
     let events: [SyncEvent]
     let onImport: ([PurchaseImportCandidate]) -> Void
 
-    @State private var source = 0
+    @State private var source: Int
     @State private var selected = Set<String>()
+
+    init(date: String, buyerSyncID: String, events: [SyncEvent],
+         initialSource: Int = 0, onImport: @escaping ([PurchaseImportCandidate]) -> Void) {
+        self.date = date
+        self.buyerSyncID = buyerSyncID
+        self.events = events
+        self.onImport = onImport
+        _source = State(initialValue: initialSource == 1 ? 1 : 0)
+    }
 
     private var candidates: [PurchaseImportCandidate] {
         if source == 0 {
