@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "98"' in project
+assert 'CURRENT_PROJECT_VERSION: "99"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -936,3 +936,9 @@ assert 'business/linked-reentry-test' in swift['CloudAPI.swift']
 assert 'business_linked_reentry == true' in swift['TXLedgerV33.swift']
 assert 'v50SubmitReentry' in swift['LedgerViewModel.swift']
 assert 'TXBusinessLinkedReentryPanel(date: selectedKey)' in swift['Views.swift']
+
+# Build 99: planned order corrections preserve source identities and verify collaboration readback.
+assert 'purchase/plan-edit-test' in swift['CloudAPI.swift']
+assert 'purchase_plan_edit == true' in swift['TXLedgerV33.swift']
+assert 'v51SubmitPlanEdit' in swift['LedgerViewModel.swift']
+assert 'TXPurchasePlanEditPanel(order: order, bookID: bookID)' in swift['PurchaseCloudDetailView.swift']

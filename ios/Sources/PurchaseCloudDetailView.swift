@@ -1,11 +1,19 @@
 import SwiftUI
 
-/// No mutation endpoints: safe to inspect both live read-only books and
-/// isolated iOS_TEST_ accounts. Switching books invalidates this screen.
+/// Current cloud detail; isolated history operations use dedicated endpoints.
+ // Switching books invalidates this screen.
 struct PurchaseCloudDetailView: View {
     @EnvironmentObject private var model: LedgerViewModel
-    let order: PurchaseOrderRow
+    private let originalOrder: PurchaseOrderRow
     let bookID: String
+    init(order: PurchaseOrderRow, bookID: String) {
+        originalOrder = order; self.bookID = bookID
+    }
+    private var currentOrder: PurchaseOrderRow? {
+        guard correctBook else { return nil }
+        return model.snapshot.purchases.first { $0.id == originalOrder.id }
+    }
+    private var order: PurchaseOrderRow { currentOrder ?? originalOrder }
     @State private var historyAllowedScope = ""
     @State private var showHistoryEditor = false
     @State private var historyMessage = ""
@@ -34,6 +42,14 @@ struct PurchaseCloudDetailView: View {
                 if !correctBook {
                     Label("当前账本已切换，请返回采购列表重新进入", systemImage: "exclamationmark.shield")
                         .foregroundColor(.orange)
+                } else if currentOrder == nil {
+                    Text("原采购订单已删除或不在当前同步记录中，请返回历史列表。")
+                        .foregroundColor(.secondary)
+                    if model.v33HasPending {
+                        Button("核对上次操作") { Task { historyMessage = await model.v33Recover() } }
+                            .disabled(model.isBusy || model.isLedgerV33Busy)
+                    }
+                    if !historyMessage.isEmpty { Text(historyMessage).font(.caption) }
                 } else {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(order.date + " · " + order.buyer).font(.headline)
@@ -90,6 +106,7 @@ struct PurchaseCloudDetailView: View {
                             }
                         }
                     }
+                    TXPurchasePlanEditPanel(order: order, bookID: bookID)
                     TXPurchasePlanDeletePanel(order: order, bookID: bookID)
                     if model.v33HasPending {
                         Button("核对上次操作") { Task { historyMessage = await model.v33Recover(); await checkHistory() } }
