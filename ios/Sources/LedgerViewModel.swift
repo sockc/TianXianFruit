@@ -1101,6 +1101,46 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v48LinkedDeletePreview(date: String, recordID: String, expectedScope: String) async throws -> TXBusinessLinkedDeleteTarget {
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
+              !isBusy, !isCustomerBusy, !isLedgerV33Busy, !v33HasPending,
+              let token = accessToken, let book = selectedBookID,
+              await v33Capability("business_linked_delete"),
+              expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
+              else { throw TXSettlementAtomicError.scope }
+        await refresh(forceFull: true)
+        await refreshCustomer(forceFull: true)
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
+              customerError == nil, customerSyncedAt != nil, customerOvernightCovered,
+              customerAPIAvailable, !isCustomerBusy, !isBusy else { throw TXSettlementAtomicError.stale }
+        let target = try await api.v48LinkedDeletePreview(token: token, bookID: book, date: date, recordID: recordID)
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              token == accessToken, !isUsingCachedAuthorization, errorMessage == nil, customerError == nil,
+              target.record_sync_id == recordID,
+              target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+              else { throw TXSettlementAtomicError.stale }
+        return target
+    }
+
+    func v48SubmitLinkedDelete(_ target: TXBusinessLinkedDeleteTarget, date: String, expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, customerError == nil,
+                  customerOvernightCovered, customerAPIAvailable, customerSyncedAt != nil,
+                  !isBusy, !isCustomerBusy, !v33HasPending,
+                  target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+                  else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.business_linked_delete = target
+            return try await v33Run(.init(feature: "business_linked_delete", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
         do {
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
@@ -1133,12 +1173,15 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
+            if receipt == nil && p.feature == "business_linked_delete" {
+                return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
+            }
             if receipt == nil && currentCursor != p.body.expected_cursor {
                 return "原操作尚未查到且云端版本已变化，保留锁和草稿；不可换新ID重复提交"
             }
@@ -1153,6 +1196,11 @@ extension LedgerViewModel {
                     else { try await TXFormalLedgerAccess.confirmFinance() }
                     guard stillScoped(), currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
                 }
+            }
+            if let linked = p.body.business_linked_delete {
+                guard customerError == nil, customerOvernightCovered, !isCustomerBusy,
+                      linked.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: p.body.date)
+                      else { throw TXSettlementAtomicError.stale }
             }
             try TXLedgerV33Store.save(p)
         }
@@ -1182,6 +1230,15 @@ extension LedgerViewModel {
         }
         guard stillScoped(), receipt.readback(p, snapshot: snapshot, cursor: currentCursor) else {
             return "服务端已提交，等待原操作同步回读；本地草稿保留，不能重复提交"
+        }
+        if p.feature == "business_linked_delete" {
+            guard stillScoped() else { throw TXSettlementAtomicError.scope }
+            await refreshCustomer(forceFull: true)
+            guard stillScoped(), errorMessage == nil, customerError == nil, !isCustomerBusy,
+                  customerOvernightCovered, receipt.linkedCustomerReadback(p, snapshot: customerSnapshot, cursor: customerCursor),
+                  receipt.readback(p, snapshot: snapshot, cursor: currentCursor) else {
+                return "营业删除回执已保存；等待自然日来源与凌晨记录双路回读，禁止重复提交"
+            }
         }
         if p.feature == "inventory" {
             let stocks = try TXInventory094DraftStore.load(scope: p.scope)

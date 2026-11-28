@@ -19,12 +19,19 @@ struct TXLedgerV33Capabilities: Decodable {
     var business_history: Bool? = nil
     var business_restore: Bool? = nil
     var purchase_plan_delete: Bool? = nil
+    var business_linked_delete: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "business_linked_delete" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                business_linked_delete == true
+        }
         if feature == "purchase_plan_delete" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -281,6 +288,67 @@ struct TXPurchasePlanDeleteTarget: Codable, Equatable {
     }
 }
 
+struct TXBusinessLinkedDeleteTarget: Codable, Equatable {
+    struct Source: Codable, Equatable, Identifiable {
+        let partner_sync_id: String
+        let natural_revision: Int64
+        let previous_revision: Int64
+        let following_revision: Int64
+        var id: String { partner_sync_id }
+        var valid: Bool {
+            UUID(uuidString: id)?.uuidString.lowercased() == id &&
+                natural_revision > 0 && natural_revision < Int64(Int32.max) &&
+                previous_revision >= 0 && previous_revision < Int64(Int32.max) &&
+                following_revision >= 0 && following_revision < Int64(Int32.max)
+        }
+    }
+    let record_sync_id: String
+    let expected_row_version: Int64
+    let store_sync_id: String
+    let expected_customer_cursor: Int64
+    let sources: [Source]
+    var valid: Bool {
+        !record_sync_id.isEmpty && record_sync_id.count <= 80 &&
+        expected_row_version > 0 && expected_row_version < Int64.max &&
+        UUID(uuidString: store_sync_id)?.uuidString.lowercased() == store_sync_id &&
+        expected_customer_cursor >= 0 && (1...12).contains(sources.count) &&
+        sources.allSatisfy(\.valid) && Set(sources.map(\.id)).count == sources.count
+    }
+    func matches(ledger: ReadOnlySnapshot, customer: CustomerReadSnapshot, cursor: Int64, date: String) -> Bool {
+        guard valid, cursor == expected_customer_cursor,
+              let row = ledger.records["store_daily_record|" + record_sync_id],
+              row.rowVersion == expected_row_version, row.payload["date"]?.text == date,
+              row.payload["store_sync_id"]?.text == store_sync_id else { return false }
+        return sourceMatches(customer, date: date, cleared: false)
+    }
+    func sourceMatches(_ customer: CustomerReadSnapshot, date: String, cleared: Bool) -> Bool {
+        guard valid, let day = BusinessDates.parse(date),
+              BusinessDates.key(day) == date,
+              let following = BusinessDates.calendar.date(byAdding: .day, value: 1, to: day) else { return false }
+        let next = BusinessDates.key(following)
+        func morningMatches(_ date: String, _ partner: String, _ revision: Int64) -> Bool {
+            let row = customer.events["OVERNIGHT|" + date + "|" + partner]
+            if revision == 0 { return row == nil }
+            return row?.revision == revision && row?.isDeleted == false &&
+                row?.payload["date"]?.text == date && row?.payload["partner_sync_id"]?.text == partner
+        }
+        return sources.allSatisfy { source in
+            guard let row = customer.events["NATURAL|" + date + "|" + source.id],
+                  row.revision == source.natural_revision + (cleared ? 1 : 0), !row.isDeleted,
+                  row.payload["date"]?.text == date, row.payload["partner_sync_id"]?.text == source.id,
+                  row.payload["store_sync_id"]?.text == store_sync_id,
+                  morningMatches(date,source.id,source.previous_revision),
+                  morningMatches(next,source.id,source.following_revision) else { return false }
+            if !cleared { return true }
+            return ["wechat","alipay","cash"].allSatisfy { channel in
+                TXFundDataAdapter.number(row.payload[channel]) == 0 &&
+                row.payload["saved_" + channel] == .null &&
+                row.payload["deduct_" + channel] == .bool(true)
+            }
+        }
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -303,6 +371,7 @@ struct TXLedgerV33Body: Codable {
     var business_history: TXBusinessHistoryTarget? = nil
     var business_restore: TXBusinessRestoreTarget? = nil
     var purchase_plan_delete: TXPurchasePlanDeleteTarget? = nil
+    var business_linked_delete: TXBusinessLinkedDeleteTarget? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -312,6 +381,14 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "business_linked_delete" {
+            return body.business_linked_delete?.valid == true && body.purchase_plan_delete == nil &&
+                body.business_restore == nil && body.business_history == nil && body.purchase_history == nil &&
+                body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
+                body.partner_create == nil && body.rule_set == nil && body.lines == nil &&
+                body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.business_linked_delete == nil else { return false }
         if feature == "purchase_plan_delete" {
             return body.purchase_plan_delete?.valid == true && body.business_restore == nil &&
                 body.business_history == nil && body.purchase_history == nil && body.basic_edit == nil &&
@@ -380,7 +457,31 @@ struct TXLedgerV33Receipt: Codable {
     let sync_cursor: Int64
     let changes: [Change]
     let request_hash: String
+    struct CustomerChange: Codable, Equatable {
+        let kind: String
+        let key: String
+        let revision: Int64
+    }
+    var customer_cursor: Int64? = nil
+    var customer_changes: [CustomerChange]? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "business_linked_delete" {
+            guard p.matchesFeature, p.feature == feature, let target = p.body.business_linked_delete,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == 1, let c = changes.first,
+                  c.table_name == "store_daily_record", c.sync_id == target.record_sync_id,
+                  c.row_version == target.expected_row_version + 1, c.operation == "DELETE",
+                  let cursor = customer_cursor, cursor > target.expected_customer_cursor,
+                  let events = customer_changes, events.count == target.sources.count,
+                  Set(events.map(\.key)).count == events.count else { return false }
+            return target.sources.allSatisfy { source in
+                events.contains { $0.kind == "NATURAL" && $0.key == date + "|" + source.id &&
+                    $0.revision == source.natural_revision + 1 }
+            }
+        }
         if feature == "purchase_plan_delete" {
             guard p.matchesFeature, p.feature == feature, let target = p.body.purchase_plan_delete,
                   ["committed","already_committed"].contains(status),
@@ -483,6 +584,11 @@ struct TXLedgerV33Receipt: Codable {
             (feature != "inventory" || (changes.count == p.body.lines?.count &&
                 changes.allSatisfy { $0.operation == "UPSERT" }))
     }
+    func linkedCustomerReadback(_ p: TXLedgerV33Proposal, snapshot: CustomerReadSnapshot, cursor: Int64) -> Bool {
+        guard feature == "business_linked_delete", matches(p),
+              let target = p.body.business_linked_delete, let wanted = customer_cursor, cursor >= wanted else { return false }
+        return target.sourceMatches(snapshot, date: date, cleared: true)
+    }
     func readback(_ p: TXLedgerV33Proposal, snapshot: ReadOnlySnapshot, cursor: Int64) -> Bool {
         guard matches(p), cursor >= sync_cursor,
               changes.allSatisfy({ change in
@@ -490,6 +596,7 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "business_linked_delete" { return true } // exact ledger tombstone; customer readback is separately mandatory
         if feature == "purchase_plan_delete" {
             guard let target = p.body.purchase_plan_delete else { return false }
             return target.versions.allSatisfy { version in

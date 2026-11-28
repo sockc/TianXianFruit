@@ -42,6 +42,7 @@ struct BusinessCloudDetailView: View {
     @State private var historyScope = ""
     @State private var historyMessage = ""
     @State private var historySelection: TXBusinessHistoryTarget?
+    @State private var linkedDate: String?
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var historyKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
     private var historyAllowed: Bool {
@@ -165,6 +166,9 @@ struct BusinessCloudDetailView: View {
                 }
             }
             if model.selectedBookID == bookID {
+                if let date = linkedDate ?? record?.payload["date"]?.text {
+                    TXBusinessLinkedDeletePanel(recordID: recordSyncID, date: date, bookID: bookID)
+                }
                 if model.v33HasPending {
                     Button("核对上次操作") { Task { historyMessage = await model.v33Recover(); await verifyHistory() } }
                         .disabled(model.isBusy || model.isLedgerV33Busy)
@@ -174,7 +178,10 @@ struct BusinessCloudDetailView: View {
         }
         .navigationTitle("营业明细")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: historyKey) { await verifyHistory() }
+        .task(id: historyKey) {
+            if let date = record?.payload["date"]?.text { linkedDate = date }
+            await verifyHistory()
+        }
         .onChange(of: scope) { _ in historySelection = nil; historyScope = ""; historyMessage = "" }
         .sheet(isPresented: Binding(get: { historySelection != nil }, set: { if !$0 { historySelection = nil } })) {
             if let target = historySelection, let date = record?.payload["date"]?.text {
