@@ -120,6 +120,8 @@ struct TXBasicDirectoryView: View {
     @State private var selected: TXBasicEditorSelection?
     @State private var authorizedScope = ""
     @State private var createScope = ""
+    @State private var deleteScope = ""
+    @State private var deleteSelection: TXBasicEditorSelection?
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var editable: Bool {
@@ -130,7 +132,10 @@ struct TXBasicDirectoryView: View {
     }
     private func verifyAccess() async {
         let original = scope
-        authorizedScope = ""; createScope = ""
+        authorizedScope = ""; createScope = ""; deleteScope = ""
+        let deletion = await model.v33Capability("basic_delete")
+        guard scope == original && !Task.isCancelled else { return }
+        deleteScope = deletion ? original : ""
         if kind == .partner {
             let allowed = await model.v33Capability("basic_partner")
             if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : "" }
@@ -139,6 +144,12 @@ struct TXBasicDirectoryView: View {
         let allowed = await model.v33Capability("basic")
         let create = await model.v33Capability("basic_create")
         if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; createScope = create ? original : "" }
+    }
+    private var canDelete: Bool {
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: deleteScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
     }
     private var rows: [TXBasicDirectoryEntry] {
         TXBasicDirectoryPolicy.entries(model.snapshot, kind: kind, query: query)
@@ -167,6 +178,10 @@ struct TXBasicDirectoryView: View {
                 Text("当前显示缓存资料").font(.caption).foregroundColor(.orange)
             }
             Text(statusText).font(.caption).foregroundColor(.secondary)
+            if canDelete {
+                Text("测试账本可删除未使用的基础资料，关联利润规则或历史记录的资料受保护。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             if kind == .partner {
                 NavigationLink(destination: TXProfitRuleDirectoryView()) {
                     Label("利润分配规则", systemImage: "chart.pie")
@@ -195,6 +210,18 @@ struct TXBasicDirectoryView: View {
                 editable: editable && event.rowVersion > 0 && row.name != "总价") {
                 selected = TXBasicEditorSelection(event: event, scope: scope)
             }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if canDelete && event.rowVersion > 0 && row.name != "总价" {
+                    Button(role: .destructive) {
+                        deleteSelection = TXBasicEditorSelection(event: event, scope: scope)
+                    } label: { Label("删除", systemImage: "trash") }
+                }
+                if editable && event.rowVersion > 0 && row.name != "总价" {
+                    Button {
+                        selected = TXBasicEditorSelection(event: event, scope: scope)
+                    } label: { Label("编辑", systemImage: "pencil") }.tint(TXTheme.primary)
+                }
+            }
         } else {
             Text(row.name)
         }
@@ -221,13 +248,34 @@ struct TXBasicDirectoryView: View {
         }
     }
 
+    private func delete(_ selection: TXBasicEditorSelection) {
+        guard canDelete, selection.scope == scope else { return }
+        let target = TXManagementDelete(table: selection.event.tableName,
+            sync_id: selection.event.syncId, expected_row_version: selection.event.rowVersion)
+        Task {
+            let result = await model.v42SubmitManagement(delete: target, expectedScope: selection.scope)
+            guard selection.scope == scope else { return }
+            message = result
+            await verifyAccess()
+        }
+    }
+
     var body: some View {
         directoryList
             .searchable(text: $query, prompt: "搜索名称")
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .task(id: accessKey) { await verifyAccess() }
-            .onChange(of: scope) { _ in selected = nil; message = ""; authorizedScope = ""; createScope = "" }
+            .onChange(of: scope) { _ in
+                selected = nil; deleteSelection = nil; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""
+            }
+            .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
+                set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in
+                Button("确认删除", role: .destructive) { deleteSelection = nil; delete(item) }
+                Button("取消", role: .cancel) { deleteSelection = nil }
+            } message: { item in
+                Text((item.event.payload["name"]?.text ?? "") + " · 仅测试账本未使用资料；删除不可直接撤回。")
+            }
             .sheet(item: $selected) { item in
                 TXBasicRecordEditor(selection: item) { edit in save(edit, selection: item) }
             }

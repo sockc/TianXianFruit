@@ -952,6 +952,31 @@ extension LedgerViewModel {
             return try await v33Run(.init(feature: edit.table == "partner" ? "basic_partner" : (edit.isCreation ? "basic_create" : "basic"), body: body, stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
+    func v42SubmitManagement(delete: TXManagementDelete? = nil, rules: [TXManagementRule]? = nil,
+                             expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  (delete != nil) != (rules != nil) else { throw TXSettlementAtomicError.scope }
+            var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
+            if let delete {
+                guard delete.valid, snapshot.records[delete.table + "|" + delete.sync_id]?.rowVersion == delete.expected_row_version else {
+                    throw TXSettlementAtomicError.stale
+                }
+                body.basic_delete = delete
+            }
+            if let rules {
+                guard TXManagementRule.valid(rules), rules.allSatisfy({
+                    snapshot.records["profit_rule|" + $0.sync_id]?.rowVersion == $0.expected_row_version
+                }) else { throw TXSettlementAtomicError.stale }
+                body.profit_rules = rules
+            }
+            return try await v33Run(.init(feature: delete == nil ? "profit_rules" : "basic_delete",
+                body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
         do {
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
@@ -984,7 +1009,7 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && p.feature == "basic_partner" && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {

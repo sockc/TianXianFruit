@@ -33,7 +33,7 @@ final class MultiPurchaseDraftTests: XCTestCase {
         let result = try draft(three())
         XCTAssertEqual(result.purchaseItems?.count, 3)
         XCTAssertEqual(result.fields["total_cost"], "240.00")
-        XCTAssertEqual(result.summary, "3 种商品 · 合计 ¥240.00")
+        XCTAssertEqual(result.summary, "3 种商品 · 合计 240.00")
         XCTAssertNoThrow(try TestWritePolicy.validate(result, book: book))
     }
 

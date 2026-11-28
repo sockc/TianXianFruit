@@ -45,13 +45,51 @@ struct TXProfitRuleReadout {
 
 struct TXProfitRuleDirectoryView: View {
     @EnvironmentObject private var model: LedgerViewModel
+    @State private var authorizedScope = ""
+    @State private var editing = false
+    @State private var rules: [TXManagementRule] = []
+    @State private var editorScope = ""
+    @State private var message = ""
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var accessKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
+    private var canEdit: Bool {
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: authorizedScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+        && report.warnings.isEmpty && !report.rows.isEmpty
+    }
+    private func verify() async {
+        let original = scope
+        authorizedScope = ""
+        let allowed = await model.v33Capability("profit_rules")
+        if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : "" }
+    }
+    private func openEditor() {
+        guard canEdit else { return }
+        let initial = report.rows.compactMap { row -> TXManagementRule? in
+            guard let source = model.snapshot.records["profit_rule|" + row.id] else { return nil }
+            return TXManagementRule(sync_id: row.id, expected_row_version: source.rowVersion,
+                percent: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), row.percent), center: row.centerFlag)
+        }
+        guard initial.count == report.rows.count else { return }
+        editorScope = scope
+        rules = initial
+        editing = true
+    }
     private var report: TXProfitRuleReadout { TXProfitRuleReadout.inspect(model.snapshot) }
     var body: some View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")
-                Text("仅展示已同步的当前利润规则，不推算历史利润，也不修改资金中心或分配比例。")
+                Text(canEdit ? "测试账本：整组修改默认比例，合计100%，只选择一个资金中心。" : "当前默认比例只读；不修改历史利润分配。")
                     .font(.caption).foregroundColor(.secondary)
+                if canEdit { Button("编辑利润分配规则", action: openEditor) }
+                if model.v33HasPending {
+                    Button("核对上次操作") { Task { message = await model.v33Recover(); await verify() } }
+                        .disabled(model.isBusy || model.isLedgerV33Busy)
+                }
+                if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
                 if model.isUsingCachedAuthorization || model.errorMessage != nil {
                     Text("当前显示缓存资料").font(.caption).foregroundColor(.orange)
                 }
@@ -85,6 +123,41 @@ struct TXProfitRuleDirectoryView: View {
         }
         .navigationTitle("利润分配规则")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await model.refresh() }
+        .refreshable { await model.refresh(); await verify() }
+        .task(id: accessKey) { await verify() }
+        .onChange(of: scope) { _ in editing = false; authorizedScope = ""; message = "" }
+        .sheet(isPresented: $editing) {
+            NavigationView {
+                Form {
+                    ForEach($rules) { $rule in
+                        HStack {
+                            Text(report.rows.first { $0.id == rule.sync_id }?.partner ?? "合伙人")
+                            Spacer()
+                            TextField("比例", text: $rule.percent).keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                            Text("%")
+                            Button {
+                                let id = rule.sync_id
+                                for i in rules.indices { rules[i].center = rules[i].sync_id == id }
+                            } label: {
+                                Image(systemName: rule.center ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain).accessibilityLabel("选择资金中心")
+                        }
+                    }
+                    Text("比例合计须为100%，只允许一个资金中心。").font(.caption)
+                    Button("保存并同步") {
+                        guard editorScope == scope, canEdit, TXManagementRule.valid(rules) else { return }
+                        let original = editorScope, values = rules
+                        editing = false
+                        Task {
+                            let result = await model.v42SubmitManagement(rules: values, expectedScope: original)
+                            if original == scope { message = result; await verify() }
+                        }
+                    }.disabled(!TXManagementRule.valid(rules) || editorScope != scope || !canEdit)
+                }
+                .navigationTitle("编辑默认利润规则")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } } }
+            }.navigationViewStyle(.stack)
+        }
     }
 }

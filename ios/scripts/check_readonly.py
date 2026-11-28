@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "88"' in project
+assert 'CURRENT_PROJECT_VERSION: "89"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -878,3 +878,10 @@ for filename, source in swift.items():
     assert '.currency(code: "CNY")' not in source, filename
     assert "¥" not in source and "￥" not in source, filename
 print("Build 88 numeric-only monetary display guard PASS")
+
+# Build 89: new management requests never use generic push; formal scopes cannot opt in.
+assert 'basic/delete-test' in swift['CloudAPI.swift'] and 'basic/profit-rules-test' in swift['CloudAPI.swift']
+assert 'basic_delete == true && scope == "iOS_TEST_"' in swift['TXLedgerV33.swift']
+assert 'profit_rules == true && scope == "iOS_TEST_"' in swift['TXLedgerV33.swift']
+assert 'TXManagementRule.valid' in swift['TXProfitRuleDirectoryView.swift']
+assert 'v42SubmitManagement' in swift['LedgerViewModel.swift']
