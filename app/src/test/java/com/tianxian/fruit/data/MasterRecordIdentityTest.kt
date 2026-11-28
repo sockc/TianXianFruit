@@ -21,6 +21,20 @@ class MasterRecordIdentityTest {
         assertFalse(MasterRecordIdentity.pilotEnabled("not_iOS_TEST_"))
         assertFalse(MasterRecordIdentity.pilotEnabled("iOS_TEST"))
     }
+    @Test fun ruleIdsUseTheSamePilotNamespace() {
+        assertTrue("profit_rule" in MasterRecordIdentity.tables)
+        assertTrue(MasterRecordIdentity.androidId(UUID(0, 8)) in
+            MasterRecordIdentity.ANDROID_MIN until MasterRecordIdentity.ANDROID_MAX_EXCLUSIVE)
+    }
+    @Test fun remoteIdentityNeverSilentlyRemapsMasterRows() {
+        val id = MasterRecordIdentity.SERVER_MIN + 17
+        assertTrue(MasterRecordIdentity.remoteIdentityValid(id, null, false))
+        assertTrue(MasterRecordIdentity.remoteIdentityValid(id, id, false))
+        assertFalse(MasterRecordIdentity.remoteIdentityValid(id, id + 1, false))
+        assertFalse(MasterRecordIdentity.remoteIdentityValid(id, null, true))
+        assertFalse(MasterRecordIdentity.remoteIdentityValid(0, null, false))
+        assertFalse(MasterRecordIdentity.remoteIdentityValid(1L shl 53, null, false))
+    }
     @Test fun distinctLowBitsProduceDistinctIds() {
         assertNotEquals(MasterRecordIdentity.androidId(UUID(1, 123)),
             MasterRecordIdentity.androidId(UUID(1, 124)))

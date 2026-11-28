@@ -4873,6 +4873,25 @@ class AppDatabase(
             val recordDate =
                 values.getAsString("date") ?: ""
 
+            // Pilot only: master and default-profit rule IDs are referenced
+            // by other tables. Never silently apply a remote identity to a
+            // different numeric row or allocate an unrelated local ID.
+            if (MasterRecordIdentity.pilotEnabled(ledgerName) &&
+                tableName in MasterRecordIdentity.tables &&
+                (operation != "DELETE" || payload.length() > 0)
+            ) {
+                val identity = if (operation == "DELETE" && !payload.has("id")) {
+                    existingId ?: remoteNumericId
+                } else remoteNumericId
+                val occupiedByOther = db.rawQuery(
+                    "SELECT 1 FROM $tableName WHERE id=? AND sync_id<>? LIMIT 1",
+                    arrayOf(identity.toString(), syncId)
+                ).use { it.moveToFirst() }
+                check(MasterRecordIdentity.remoteIdentityValid(identity, existingId, occupiedByOther)) {
+                    "云端基础资料编号冲突：$tableName / $syncId；保留原记录，请核对"
+                }
+            }
+
             if (tableName == "store_daily_record") {
                 val stableStoreSyncId =
                     values.getAsString("store_sync_id")
@@ -14786,7 +14805,7 @@ class AppDatabase(
                 put("deleted", 1); put("sync_status", 2); put("updated_at", now)
             }, "deleted=0", null)
             rules.forEach { (partner, percent) ->
-                db.insert("profit_rule", null, baseSyncValues().apply {
+                val values = baseSyncValues().apply {
                     put("partner_id", partner.id)
                     put("percent", percent)
                     put(
@@ -14794,7 +14813,15 @@ class AppDatabase(
                         if (partner.id == chosenCenterId) 1 else 0
                     )
                     put("deleted", 0)
-                })
+                }
+                if (MasterRecordIdentity.pilotEnabled(ledgerName)) {
+                    // Preserve old rule tombstones; allocate each new rule in
+                    // the Android namespace. An insertion failure rolls back
+                    // the whole replacement transaction, including deletions.
+                    if (insertNewMasterRow(db, "profit_rule", values) < 0L) return false
+                } else {
+                    db.insert("profit_rule", null, values)
+                }
             }
             db.setTransactionSuccessful()
             return true

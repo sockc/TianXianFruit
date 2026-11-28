@@ -1,6 +1,9 @@
 name: Check Android app
 
 on:
+  push:
+    branches:
+      - feature/ios-v1.0.4-build94-master-identity
   pull_request:
     paths:
       - "app/**"

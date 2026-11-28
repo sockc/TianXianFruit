@@ -16,6 +16,7 @@ on:
       - feature/ios-v1.0.4-build91-purchase-history
       - feature/ios-v1.0.4-build92-business-history
       - feature/ios-v1.0.4-build93-business-restore
+      - feature/ios-v1.0.4-build94-master-identity
   workflow_dispatch:
 permissions:
   contents: read
