@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "89"' in project
+assert 'CURRENT_PROJECT_VERSION: "90"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -885,3 +885,9 @@ assert 'basic_delete == true && scope == "iOS_TEST_"' in swift['TXLedgerV33.swif
 assert 'profit_rules == true && scope == "iOS_TEST_"' in swift['TXLedgerV33.swift']
 assert 'TXManagementRule.valid' in swift['TXProfitRuleDirectoryView.swift']
 assert 'v42SubmitManagement' in swift['LedgerViewModel.swift']
+
+# Build 90 lifecycle requests are independent of existing daily settlement.
+assert 'basic/partner-create-test' in swift['CloudAPI.swift']
+assert 'basic/profit-rule-set-test' in swift['CloudAPI.swift']
+assert 'TXManagementRuleChange.valid' in swift['TXProfitRuleDirectoryView.swift']
+assert 'v42SubmitLifecycle' in swift['LedgerViewModel.swift']

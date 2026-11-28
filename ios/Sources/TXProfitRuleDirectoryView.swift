@@ -50,6 +50,8 @@ struct TXProfitRuleDirectoryView: View {
     @State private var rules: [TXManagementRule] = []
     @State private var editorScope = ""
     @State private var message = ""
+    @State private var lifecycleScope = ""
+    @State private var lifecycleEditing = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var accessKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
     private var canEdit: Bool {
@@ -59,11 +61,20 @@ struct TXProfitRuleDirectoryView: View {
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
         && report.warnings.isEmpty && !report.rows.isEmpty
     }
+    private var canManageRules: Bool {
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: lifecycleScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+    }
     private func verify() async {
         let original = scope
-        authorizedScope = ""
+        authorizedScope = ""; lifecycleScope = ""
         let allowed = await model.v33Capability("profit_rules")
-        if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : "" }
+        let lifecycle = await model.v33Capability("rule_set")
+        if scope == original && !Task.isCancelled {
+            authorizedScope = allowed ? original : ""; lifecycleScope = lifecycle ? original : ""
+        }
     }
     private func openEditor() {
         guard canEdit else { return }
@@ -84,7 +95,9 @@ struct TXProfitRuleDirectoryView: View {
                 Text(model.selectedBook?.name ?? "未选择账本")
                 Text(canEdit ? "测试账本：整组修改默认比例，合计100%，只选择一个资金中心。" : "当前默认比例只读；不修改历史利润分配。")
                     .font(.caption).foregroundColor(.secondary)
-                if canEdit { Button("编辑利润分配规则", action: openEditor) }
+                if canManageRules {
+                    Button("新增／修改／删除利润规则") { lifecycleEditing = true }
+                } else if canEdit { Button("编辑利润分配规则", action: openEditor) }
                 if model.v33HasPending {
                     Button("核对上次操作") { Task { message = await model.v33Recover(); await verify() } }
                         .disabled(model.isBusy || model.isLedgerV33Busy)
@@ -125,7 +138,17 @@ struct TXProfitRuleDirectoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh(); await verify() }
         .task(id: accessKey) { await verify() }
-        .onChange(of: scope) { _ in editing = false; authorizedScope = ""; message = "" }
+        .onChange(of: scope) { _ in editing = false; lifecycleEditing = false; authorizedScope = ""; lifecycleScope = ""; message = "" }
+        .sheet(isPresented: $lifecycleEditing) {
+            TXProfitRuleLifecycleEditor(scope: scope, snapshot: model.snapshot) { values, original in
+                lifecycleEditing = false
+                guard original == scope, canManageRules else { return }
+                Task {
+                    let result = await model.v42SubmitLifecycle(ruleSet: values, expectedScope: original)
+                    if original == scope { message = result; await verify() }
+                }
+            }
+        }
         .sheet(isPresented: $editing) {
             NavigationView {
                 Form {
@@ -159,5 +182,103 @@ struct TXProfitRuleDirectoryView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } } }
             }.navigationViewStyle(.stack)
         }
+    }
+}
+
+private struct TXProfitRuleLifecycleEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let scope: String
+    let people: [SyncEvent]
+    let onSave: ([TXManagementRuleChange], String) -> Void
+    @State private var rows: [TXManagementRuleChange]
+    @State private var selectedPartner = ""
+    @State private var confirm = false
+    let complete: Bool
+
+    init(scope: String, snapshot: ReadOnlySnapshot,
+         onSave: @escaping ([TXManagementRuleChange], String) -> Void) {
+        self.scope = scope; self.onSave = onSave
+        let persons = snapshot.records.values.filter { $0.tableName == "partner" &&
+            TXFundDataAdapter.number($0.payload["enabled"]) == 1 }
+        people = persons.sorted { ($0.payload["name"]?.text ?? "") < ($1.payload["name"]?.text ?? "") }
+        let existing = snapshot.records.values.filter { $0.tableName == "profit_rule" }
+        let inputs = existing.compactMap { event -> TXManagementRuleChange? in
+            guard let pid = AndroidNumericIdentity.exact(event.payload["partner_id"]),
+                  let percent = TXFundDataAdapter.number(event.payload["percent"]), percent.isFinite,
+                  let person = persons.first(where: { AndroidNumericIdentity.exact($0.payload["id"]) == pid }),
+                  persons.filter({ AndroidNumericIdentity.exact($0.payload["id"]) == pid }).count == 1,
+                  let flag = TXFundDataAdapter.number(event.payload["is_settlement_center"]), flag == 0 || flag == 1,
+                  event.rowVersion > 0 else { return nil }
+            return TXManagementRuleChange(sync_id: event.syncId, expected_row_version: event.rowVersion,
+                partner_sync_id: person.syncId, percent: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), percent),
+                center: flag == 1, remove: false)
+        }
+        complete = inputs.count == existing.count
+        _rows = State(initialValue: inputs.sorted { $0.id < $1.id })
+    }
+    private var candidates: [SyncEvent] {
+        people.filter { person in !rows.contains { $0.partner_sync_id == person.syncId } }
+    }
+    private var total: Decimal { rows.filter { !$0.remove }.compactMap(\.value).reduce(Decimal.zero,+) }
+    private func add() {
+        guard complete, candidates.contains(where: { $0.syncId == selectedPartner }), rows.count < 200 else { return }
+        rows.append(.init(sync_id: UUID().uuidString.lowercased(), expected_row_version: 0,
+                          partner_sync_id: selectedPartner, percent: "0", center: false, remove: false))
+        selectedPartner = ""
+    }
+    private func toggleRemove(_ id: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        if rows[index].expected_row_version == 0 { rows.remove(at: index) }
+        else { rows[index].remove.toggle() }
+    }
+    private func chooseCenter(_ id: String) {
+        guard rows.contains(where: { $0.id == id && !$0.remove }) else { return }
+        for index in rows.indices { rows[index].center = rows[index].id == id }
+    }
+    var body: some View {
+        NavigationView {
+            Form {
+                if !complete { Text("源规则无法完整核对，禁止保存。").foregroundColor(.orange) }
+                ForEach($rows) { $row in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(people.first { $0.syncId == row.partner_sync_id }?.payload["name"]?.text ?? "未知")
+                            Spacer()
+                            Button(row.remove ? "撤销删除" : "删除") { toggleRemove(row.id) }
+                                .buttonStyle(.borderless).foregroundColor(.red)
+                        }
+                        if row.remove {
+                            Text("保存后删除").font(.caption).foregroundColor(.red)
+                        } else {
+                            HStack {
+                                TXFastNumericField(text: $row.percent, label: "利润比例")
+                                    .frame(height: 32)
+                                Text("%")
+                                Button { chooseCenter(row.id) } label: {
+                                    Label("资金中心", systemImage: row.center ? "checkmark.circle.fill" : "circle")
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+                if !candidates.isEmpty {
+                    Picker("新增合伙人规则", selection: $selectedPartner) {
+                        Text("请选择").tag("")
+                        ForEach(candidates, id: \.syncId) { Text($0.payload["name"]?.text ?? "").tag($0.syncId) }
+                    }
+                    Button("添加规则", action: add).disabled(selectedPartner.isEmpty || !complete)
+                }
+                Text("合计 " + NSDecimalNumber(decimal: total).stringValue + "% · 须为100%，保留一个资金中心")
+                    .font(.caption)
+                Button("保存全部规则") { confirm = true }
+                    .disabled(!complete || !TXManagementRuleChange.valid(rows))
+            }
+            .navigationTitle("利润规则管理")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .confirmationDialog("确认保存全部规则及删除项？", isPresented: $confirm, titleVisibility: .visible) {
+                Button("确认保存") { if complete && TXManagementRuleChange.valid(rows) { onSave(rows, scope) } }
+                Button("取消", role: .cancel) {}
+            }
+        }.navigationViewStyle(.stack)
     }
 }

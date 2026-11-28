@@ -122,6 +122,9 @@ struct TXBasicDirectoryView: View {
     @State private var createScope = ""
     @State private var deleteScope = ""
     @State private var deleteSelection: TXBasicEditorSelection?
+    @State private var partnerCreateScope = ""
+    @State private var addingPartner = false
+    @State private var partnerName = ""
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var editable: Bool {
@@ -132,18 +135,25 @@ struct TXBasicDirectoryView: View {
     }
     private func verifyAccess() async {
         let original = scope
-        authorizedScope = ""; createScope = ""; deleteScope = ""
+        authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
         let deletion = await model.v33Capability("basic_delete")
         guard scope == original && !Task.isCancelled else { return }
         deleteScope = deletion ? original : ""
         if kind == .partner {
             let allowed = await model.v33Capability("basic_partner")
-            if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : "" }
+            let create = await model.v33Capability("partner_create")
+            if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; partnerCreateScope = create ? original : "" }
             return
         }
         let allowed = await model.v33Capability("basic")
         let create = await model.v33Capability("basic_create")
         if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; createScope = create ? original : "" }
+    }
+    private var canCreatePartner: Bool {
+        kind == .partner && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: partnerCreateScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
     }
     private var canDelete: Bool {
         TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: deleteScope,
@@ -183,6 +193,9 @@ struct TXBasicDirectoryView: View {
                     .font(.caption2).foregroundColor(.secondary)
             }
             if kind == .partner {
+                if canCreatePartner {
+                    Button("新增合伙人") { partnerName = ""; addingPartner = true }
+                }
                 NavigationLink(destination: TXProfitRuleDirectoryView()) {
                     Label("利润分配规则", systemImage: "chart.pie")
                 }
@@ -267,7 +280,7 @@ struct TXBasicDirectoryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .task(id: accessKey) { await verifyAccess() }
             .onChange(of: scope) { _ in
-                selected = nil; deleteSelection = nil; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""
+                selected = nil; deleteSelection = nil; addingPartner = false; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
             }
             .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
                 set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in
@@ -275,6 +288,26 @@ struct TXBasicDirectoryView: View {
                 Button("取消", role: .cancel) { deleteSelection = nil }
             } message: { item in
                 Text((item.event.payload["name"]?.text ?? "") + " · 仅测试账本未使用资料；删除不可直接撤回。")
+            }
+            .sheet(isPresented: $addingPartner) {
+                NavigationView {
+                    Form {
+                        TextField("合伙人姓名", text: $partnerName)
+                        Button("保存并同步") {
+                            guard canCreatePartner else { return }
+                            let value = TXManagementPartnerCreate(sync_id: UUID().uuidString.lowercased(),
+                                name: partnerName.trimmingCharacters(in: .whitespacesAndNewlines))
+                            guard value.valid else { return }
+                            let original = scope
+                            addingPartner = false
+                            Task {
+                                let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
+                                if original == scope { message = result; await verifyAccess() }
+                            }
+                        }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner)
+                    }.navigationTitle("新增测试合伙人")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
+                }.navigationViewStyle(.stack)
             }
             .sheet(item: $selected) { item in
                 TXBasicRecordEditor(selection: item) { edit in save(edit, selection: item) }

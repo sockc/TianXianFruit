@@ -13,13 +13,21 @@ struct TXLedgerV33Capabilities: Decodable {
     let basic_partner: Bool?
     var basic_delete: Bool? = nil
     var profit_rules: Bool? = nil
+    var partner_create: Bool? = nil
+    var rule_set: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
-        version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) && atomic && idempotency && operation_lookup &&
+        if feature == "partner_create" || feature == "rule_set" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                (feature == "partner_create" ? partner_create == true : rule_set == true)
+        }
+        return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) && atomic && idempotency && operation_lookup &&
         (["basic_delete": basic_delete == true && scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER", "profit_rules": profit_rules == true && scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER", "basic_partner": basic_partner == true && scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true, "basic_create": basic_create == true && scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true, "basic": basic == true, "inventory": inventory, "inventory_auto": inventory && inventory_autosave == true, "daily": daily_generate, "profit": profit_save == true, "balance": authoritative_balance == true, "cutoff": cutoff == true, "undo": cutoff == true][feature] == true)
     }
 }
@@ -69,6 +77,39 @@ struct TXManagementRule: Codable, Equatable, Identifiable {
     }
 }
 
+struct TXManagementPartnerCreate: Codable, Equatable {
+    let sync_id: String
+    let name: String
+    var valid: Bool {
+        UUID(uuidString: sync_id)?.uuidString.lowercased() == sync_id &&
+            !name.isEmpty && name.count <= 80 && name == name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct TXManagementRuleChange: Codable, Equatable, Identifiable {
+    let sync_id: String
+    let expected_row_version: Int64
+    let partner_sync_id: String
+    var percent: String
+    var center: Bool
+    var remove: Bool
+    var id: String { sync_id }
+    var value: Decimal? {
+        TXManagementRule(sync_id: sync_id, expected_row_version: expected_row_version,
+                         percent: percent, center: center).value
+    }
+    static func valid(_ rows: [Self]) -> Bool {
+        guard !rows.isEmpty, rows.count <= 200, Set(rows.map(\.id)).count == rows.count,
+              rows.allSatisfy({ !$0.id.isEmpty && !$0.partner_sync_id.isEmpty &&
+                  $0.expected_row_version >= 0 && $0.expected_row_version < Int64.max &&
+                  ($0.expected_row_version > 0 || (!$0.remove && UUID(uuidString: $0.id)?.uuidString.lowercased() == $0.id)) &&
+                  $0.value != nil }) else { return false }
+        let kept = rows.filter { !$0.remove }
+        return !kept.isEmpty && Set(kept.map(\.partner_sync_id)).count == kept.count &&
+            kept.compactMap(\.value).reduce(Decimal.zero,+) == 100 && kept.filter(\.center).count == 1
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -85,6 +126,8 @@ struct TXLedgerV33Body: Codable {
     var basic_edit: TXBasicEdit? = nil
     var basic_delete: TXManagementDelete? = nil
     var profit_rules: [TXManagementRule]? = nil
+    var partner_create: TXManagementPartnerCreate? = nil
+    var rule_set: [TXManagementRuleChange]? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -94,6 +137,14 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "partner_create" || feature == "rule_set" {
+            guard body.basic_edit == nil, body.basic_delete == nil, body.profit_rules == nil,
+                  body.lines == nil, body.allocations == nil, body.partner_sync_id == nil,
+                  body.expected_balance == nil, body.batch_key == nil else { return false }
+            if feature == "partner_create" { return body.partner_create?.valid == true && body.rule_set == nil }
+            return body.partner_create == nil && TXManagementRuleChange.valid(body.rule_set ?? [])
+        }
+        guard body.partner_create == nil, body.rule_set == nil else { return false }
         if feature == "basic_delete" || feature == "profit_rules" {
             guard body.basic_edit == nil, body.lines == nil, body.allocations == nil,
                   body.partner_sync_id == nil, body.expected_balance == nil, body.batch_key == nil else { return false }
@@ -127,6 +178,23 @@ struct TXLedgerV33Receipt: Codable {
     let changes: [Change]
     let request_hash: String
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "partner_create" || feature == "rule_set" {
+            guard p.matchesFeature, feature == p.feature, ["committed", "already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  Set(changes.map(\.key)).count == changes.count else { return false }
+            if let person = p.body.partner_create {
+                return changes.count == 1 && changes.first?.table_name == "partner" &&
+                    changes.first?.sync_id == person.sync_id && changes.first?.row_version == 1 &&
+                    changes.first?.operation == "UPSERT"
+            }
+            guard let rows = p.body.rule_set, changes.count == rows.count else { return false }
+            return rows.allSatisfy { rule in changes.contains {
+                $0.table_name == "profit_rule" && $0.sync_id == rule.sync_id &&
+                $0.row_version == rule.expected_row_version + 1 && $0.operation == (rule.remove ? "DELETE" : "UPSERT")
+            } }
+        }
         if feature == "basic_delete" || feature == "profit_rules" {
             guard p.matchesFeature, feature == p.feature, ["committed", "already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -171,6 +239,24 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "partner_create" {
+            guard let person = p.body.partner_create, let row = snapshot.records["partner|" + person.sync_id],
+                  let id = AndroidNumericIdentity.exact(row.payload["id"]), id >= (Int64(1) << 50), id < (Int64(1) << 51) else { return false }
+            return row.payload["name"]?.text == person.name && TXFundDataAdapter.number(row.payload["enabled"]) == 1
+        }
+        if feature == "rule_set" {
+            guard let rules = p.body.rule_set else { return false }
+            return rules.allSatisfy { rule in
+                if rule.remove { return snapshot.records["profit_rule|" + rule.id] == nil }
+                guard let row = snapshot.records["profit_rule|" + rule.id],
+                      let person = snapshot.records["partner|" + rule.partner_sync_id],
+                      let pid = AndroidNumericIdentity.exact(person.payload["id"]),
+                      AndroidNumericIdentity.exact(row.payload["partner_id"]) == pid,
+                      let amount = Double(rule.percent), let actual = TXFundDataAdapter.number(row.payload["percent"]) else { return false }
+                return abs(actual - amount) < 0.000001 &&
+                    TXFundDataAdapter.number(row.payload["is_settlement_center"]) == (rule.center ? 1 : 0)
+            }
+        }
         if feature == "basic_delete" { return true } // exact tombstone version already checked above
         if feature == "profit_rules" {
             guard let rules = p.body.profit_rules else { return false }
