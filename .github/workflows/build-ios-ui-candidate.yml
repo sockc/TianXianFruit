@@ -13,6 +13,7 @@ on:
       - feature/ios-v1.0.4-build88-business-fix
       - feature/ios-v1.0.4-build89-management
       - feature/ios-v1.0.4-build90-management-lifecycle
+      - feature/ios-v1.0.4-build91-purchase-history
   workflow_dispatch:
 permissions:
   contents: read

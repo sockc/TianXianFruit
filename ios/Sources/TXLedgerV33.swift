@@ -15,12 +15,19 @@ struct TXLedgerV33Capabilities: Decodable {
     var profit_rules: Bool? = nil
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
+    var purchase_history: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "purchase_history" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                purchase_history == true
+        }
         if feature == "partner_create" || feature == "rule_set" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -110,6 +117,52 @@ struct TXManagementRuleChange: Codable, Equatable, Identifiable {
     }
 }
 
+struct TXPurchaseHistoryLine: Codable, Equatable, Identifiable {
+    let sync_id: String
+    let expected_row_version: Int64
+    var quantity: String
+    var unit_price: String
+    var unit_weight_jin: String
+    var unit: String
+    var id: String { sync_id }
+    static func decimal(_ text: String, places: Int) -> Decimal? {
+        guard text.range(of: "^[0-9]{1,7}(\\\\.[0-9]{1," + String(places) + "})?$", options: .regularExpression) != nil,
+              let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
+              value >= 0, value <= 1000000 else { return nil }
+        return value
+    }
+    var subtotal: Decimal? {
+        guard let q = Self.decimal(quantity, places: 3), q > 0,
+              let p = Self.decimal(unit_price, places: 2),
+              Self.decimal(unit_weight_jin, places: 3) != nil else { return nil }
+        var raw = q*p, rounded = Decimal.zero
+        NSDecimalRound(&rounded, &raw, 2, .plain)
+        return rounded
+    }
+    var valid: Bool {
+        !sync_id.isEmpty && expected_row_version > 0 && expected_row_version < Int64.max &&
+        !unit.isEmpty && unit.count <= 20 && unit == unit.trimmingCharacters(in: .whitespacesAndNewlines) && subtotal != nil
+    }
+}
+struct TXPurchaseHistoryTarget: Codable, Equatable {
+    let order_sync_id: String
+    let expected_row_version: Int64
+    let activity_sync_id: String
+    let activity_row_version: Int64
+    var action: String
+    var buyer_sync_id: String
+    var remark: String
+    var lines: [TXPurchaseHistoryLine]
+    var total: Decimal { lines.compactMap(\.subtotal).reduce(Decimal.zero,+) }
+    var valid: Bool {
+        ["edit","delete"].contains(action) && !order_sync_id.isEmpty && !activity_sync_id.isEmpty &&
+        expected_row_version > 0 && expected_row_version < Int64.max &&
+        activity_row_version > 0 && activity_row_version < Int64.max &&
+        !buyer_sync_id.isEmpty && remark.count <= 1000 && !lines.isEmpty && lines.count <= 30 &&
+        Set(lines.map(\.id)).count == lines.count && lines.allSatisfy(\.valid) && total <= 1000000
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -128,6 +181,7 @@ struct TXLedgerV33Body: Codable {
     var profit_rules: [TXManagementRule]? = nil
     var partner_create: TXManagementPartnerCreate? = nil
     var rule_set: [TXManagementRuleChange]? = nil
+    var purchase_history: TXPurchaseHistoryTarget? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -137,6 +191,12 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "purchase_history" {
+            return body.purchase_history?.valid == true && body.basic_edit == nil && body.basic_delete == nil &&
+                body.profit_rules == nil && body.partner_create == nil && body.rule_set == nil && body.lines == nil &&
+                body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.purchase_history == nil else { return false }
         if feature == "partner_create" || feature == "rule_set" {
             guard body.basic_edit == nil, body.basic_delete == nil, body.profit_rules == nil,
                   body.lines == nil, body.allocations == nil, body.partner_sync_id == nil,
@@ -178,6 +238,22 @@ struct TXLedgerV33Receipt: Codable {
     let changes: [Change]
     let request_hash: String
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "purchase_history" {
+            guard p.matchesFeature, p.feature == feature, let x = p.body.purchase_history,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  Set(changes.map(\.key)).count == changes.count else { return false }
+            let deleting = x.action == "delete"
+            let expected = [("purchase_order", x.order_sync_id, x.expected_row_version)] +
+                x.lines.map { ("purchase_item", $0.id, $0.expected_row_version) } +
+                (deleting ? [("purchase_activity", x.activity_sync_id, x.activity_row_version)] : [])
+            return changes.count == expected.count && expected.allSatisfy { target in
+                changes.contains { $0.table_name == target.0 && $0.sync_id == target.1 &&
+                    $0.row_version == target.2 + 1 && $0.operation == (deleting ? "DELETE" : "UPSERT") }
+            }
+        }
         if feature == "partner_create" || feature == "rule_set" {
             guard p.matchesFeature, feature == p.feature, ["committed", "already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -239,6 +315,31 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "purchase_history" {
+            guard let x = p.body.purchase_history else { return false }
+            if x.action == "delete" { return true } // exact tombstones checked above
+            guard let order = snapshot.records["purchase_order|" + x.order_sync_id],
+                  let person = snapshot.records["partner|" + x.buyer_sync_id],
+                  let buyer = AndroidNumericIdentity.exact(person.payload["id"]),
+                  AndroidNumericIdentity.exact(order.payload["buyer_id"]) == buyer,
+                  order.payload["buyer_name"]?.text == person.payload["name"]?.text,
+                  order.payload["remark"]?.text == x.remark.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let total = TXFundDataAdapter.number(order.payload["total_cost"]),
+                  abs(total - NSDecimalNumber(decimal: x.total).doubleValue) < 0.000001,
+                  snapshot.records["purchase_activity|" + x.activity_sync_id]?.rowVersion == x.activity_row_version else { return false }
+            return x.lines.allSatisfy { line in
+                guard let row = snapshot.records["purchase_item|" + line.id], let subtotal = line.subtotal,
+                      let orderID = AndroidNumericIdentity.exact(order.payload["id"]),
+                      AndroidNumericIdentity.exact(row.payload["order_id"]) == orderID,
+                      row.payload["unit"]?.text == line.unit,
+                      let cost = TXFundDataAdapter.number(row.payload["total_cost"]),
+                      abs(cost - NSDecimalNumber(decimal: subtotal).doubleValue) < 0.000001 else { return false }
+                return [("quantity",line.quantity),("unit_price",line.unit_price),("unit_weight_jin",line.unit_weight_jin)].allSatisfy {
+                    guard let actual = TXFundDataAdapter.number(row.payload[$0.0]), let wanted = Double($0.1) else { return false }
+                    return abs(actual-wanted) < 0.000001
+                }
+            }
+        }
         if feature == "partner_create" {
             guard let person = p.body.partner_create, let row = snapshot.records["partner|" + person.sync_id],
                   let id = AndroidNumericIdentity.exact(row.payload["id"]), id >= (Int64(1) << 50), id < (Int64(1) << 51) else { return false }
