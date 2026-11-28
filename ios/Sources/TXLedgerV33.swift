@@ -16,12 +16,19 @@ struct TXLedgerV33Capabilities: Decodable {
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var purchase_history: Bool? = nil
+    var business_history: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "business_history" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                business_history == true
+        }
         if feature == "purchase_history" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -163,6 +170,47 @@ struct TXPurchaseHistoryTarget: Codable, Equatable {
     }
 }
 
+struct TXBusinessHistoryCollector: Codable, Equatable, Identifiable {
+    let partner_sync_id: String
+    var wechat: String
+    var alipay: String
+    var cash: String
+    var id: String { partner_sync_id }
+    var amounts: [Decimal]? {
+        let values = [wechat, alipay, cash].compactMap { TXPurchaseHistoryLine.decimal($0, places: 2) }
+        return values.count == 3 && values.reduce(Decimal.zero,+) > 0 ? values : nil
+    }
+}
+struct TXBusinessHistoryTarget: Codable, Equatable {
+    let record_sync_id: String
+    let expected_row_version: Int64
+    var action: String
+    var collectors: [TXBusinessHistoryCollector]
+    var expense: String
+    var opening: String
+    var closing: String
+    var start: String
+    var end: String
+    var totals: [Decimal] {
+        collectors.compactMap(\.amounts).reduce([Decimal.zero,0,0]) { a,b in zip(a,b).map { $0.0 + $0.1 } }
+    }
+    var revenue: Decimal { totals.reduce(Decimal.zero,+) }
+    var profit: Decimal? {
+        guard let e = TXPurchaseHistoryLine.decimal(expense, places: 2),
+              let o = TXPurchaseHistoryLine.decimal(opening, places: 2),
+              let c = TXPurchaseHistoryLine.decimal(closing, places: 2) else { return nil }
+        return revenue+c-o-e
+    }
+    var valid: Bool {
+        ["edit","delete"].contains(action) && !record_sync_id.isEmpty &&
+        expected_row_version > 0 && expected_row_version < Int64.max &&
+        !collectors.isEmpty && collectors.count <= 12 && Set(collectors.map(\.id)).count == collectors.count &&
+        collectors.allSatisfy { !$0.id.isEmpty && $0.amounts != nil } &&
+        revenue <= 1000000 && profit.map { abs($0) <= 1000000 } == true &&
+        (try? BusinessCollectorDraftPolicy.validateTimes(["actual_start_time":start,"actual_end_time":end])) != nil
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -182,6 +230,7 @@ struct TXLedgerV33Body: Codable {
     var partner_create: TXManagementPartnerCreate? = nil
     var rule_set: [TXManagementRuleChange]? = nil
     var purchase_history: TXPurchaseHistoryTarget? = nil
+    var business_history: TXBusinessHistoryTarget? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -191,6 +240,13 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "business_history" {
+            return body.business_history?.valid == true && body.purchase_history == nil &&
+                body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
+                body.partner_create == nil && body.rule_set == nil && body.lines == nil &&
+                body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.business_history == nil else { return false }
         if feature == "purchase_history" {
             return body.purchase_history?.valid == true && body.basic_edit == nil && body.basic_delete == nil &&
                 body.profit_rules == nil && body.partner_create == nil && body.rule_set == nil && body.lines == nil &&
@@ -238,6 +294,16 @@ struct TXLedgerV33Receipt: Codable {
     let changes: [Change]
     let request_hash: String
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "business_history" {
+            guard p.matchesFeature, p.feature == feature, let x = p.body.business_history,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == 1, let c = changes.first else { return false }
+            return c.table_name == "store_daily_record" && c.sync_id == x.record_sync_id &&
+                c.row_version == x.expected_row_version + 1 && c.operation == (x.action == "delete" ? "DELETE" : "UPSERT")
+        }
         if feature == "purchase_history" {
             guard p.matchesFeature, p.feature == feature, let x = p.body.purchase_history,
                   ["committed","already_committed"].contains(status),
@@ -315,6 +381,33 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "business_history" {
+            guard let x = p.body.business_history else { return false }
+            if x.action == "delete" { return true }
+            guard let row = snapshot.records["store_daily_record|" + x.record_sync_id],
+                  row.payload["date"]?.text == p.body.date, let profit = x.profit,
+                  row.payload["actual_start_time"]?.text == x.start, row.payload["actual_end_time"]?.text == x.end else { return false }
+            func match(_ key: String, _ wanted: Decimal) -> Bool {
+                guard let actual = TXFundDataAdapter.number(row.payload[key]) else { return false }
+                return abs(actual - NSDecimalNumber(decimal: wanted).doubleValue) < 0.000001
+            }
+            guard match("revenue",x.revenue), match("profit",profit),
+                  zip(["wechat_income","alipay_income","cash_income"],x.totals).allSatisfy({ match($0.0,$0.1) }),
+                  [("expense",x.expense),("opening_stock_value",x.opening),("stock_left_value",x.closing)].allSatisfy({
+                      guard let value = TXPurchaseHistoryLine.decimal($0.1, places: 2) else { return false }
+                      return match($0.0,value)
+                  }) else { return false }
+            let splits = TestBusinessSplitInput.from(row)
+            guard splits.count == x.collectors.count else { return false }
+            return x.collectors.allSatisfy { c in
+                guard let person = snapshot.records["partner|" + c.id],
+                      let pid = AndroidNumericIdentity.exact(person.payload["id"]),
+                      let wanted = c.amounts else { return false }
+                let matches = splits.filter { $0.partnerID == pid }
+                guard matches.count == 1, let actual = matches.first else { return false }
+                return [actual.wechat,actual.alipay,actual.cash].compactMap { TXPurchaseHistoryLine.decimal($0, places: 2) } == wanted
+            }
+        }
         if feature == "purchase_history" {
             guard let x = p.body.purchase_history else { return false }
             if x.action == "delete" { return true } // exact tombstones checked above
