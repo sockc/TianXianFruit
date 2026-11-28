@@ -17,12 +17,19 @@ struct TXLedgerV33Capabilities: Decodable {
     var rule_set: Bool? = nil
     var purchase_history: Bool? = nil
     var business_history: Bool? = nil
+    var business_restore: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "business_restore" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                business_restore == true
+        }
         if feature == "business_history" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -211,6 +218,30 @@ struct TXBusinessHistoryTarget: Codable, Equatable {
     }
 }
 
+struct TXBusinessRestoreTarget: Codable, Equatable {
+    let record_sync_id: String
+    let expected_row_version: Int64
+    let deletion_operation_id: String
+    var valid: Bool {
+        !record_sync_id.isEmpty && record_sync_id.count <= 80 &&
+        expected_row_version > 0 && expected_row_version < Int64.max &&
+        UUID(uuidString: deletion_operation_id) != nil
+    }
+}
+struct TXBusinessRestoreCandidate: Decodable, Identifiable {
+    let record_sync_id: String
+    let expected_row_version: Int64
+    let deletion_operation_id: String
+    let store_name: String
+    let revenue: String
+    let profit: String
+    var id: String { record_sync_id }
+    var target: TXBusinessRestoreTarget {
+        .init(record_sync_id: record_sync_id, expected_row_version: expected_row_version,
+              deletion_operation_id: deletion_operation_id)
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -231,6 +262,7 @@ struct TXLedgerV33Body: Codable {
     var rule_set: [TXManagementRuleChange]? = nil
     var purchase_history: TXPurchaseHistoryTarget? = nil
     var business_history: TXBusinessHistoryTarget? = nil
+    var business_restore: TXBusinessRestoreTarget? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -240,6 +272,13 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "business_restore" {
+            return body.business_restore?.valid == true && body.business_history == nil && body.purchase_history == nil &&
+                body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
+                body.partner_create == nil && body.rule_set == nil && body.lines == nil &&
+                body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.business_restore == nil else { return false }
         if feature == "business_history" {
             return body.business_history?.valid == true && body.purchase_history == nil &&
                 body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
@@ -294,6 +333,16 @@ struct TXLedgerV33Receipt: Codable {
     let changes: [Change]
     let request_hash: String
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "business_restore" {
+            guard p.matchesFeature, p.feature == feature, let x = p.body.business_restore,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == 1, let c = changes.first else { return false }
+            return c.table_name == "store_daily_record" && c.sync_id == x.record_sync_id &&
+                c.row_version == x.expected_row_version + 1 && c.operation == "UPSERT"
+        }
         if feature == "business_history" {
             guard p.matchesFeature, p.feature == feature, let x = p.body.business_history,
                   ["committed","already_committed"].contains(status),
@@ -381,6 +430,14 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "business_restore" {
+            guard let x = p.body.business_restore,
+                  let row = snapshot.records["store_daily_record|" + x.record_sync_id],
+                  row.payload["date"]?.text == p.body.date,
+                  let store = row.payload["store_sync_id"]?.text,
+                  x.record_sync_id == BusinessUploadPolicy.androidSyncID(date: p.body.date, storeSyncID: store) else { return false }
+            return true
+        }
         if feature == "business_history" {
             guard let x = p.body.business_history else { return false }
             if x.action == "delete" { return true }

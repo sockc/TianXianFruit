@@ -1039,6 +1039,40 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v45RestoreCandidates(date: String, expectedScope: String) async throws -> [TXBusinessRestoreCandidate] {
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
+              let token = accessToken, let book = selectedBookID,
+              await v33Capability("business_restore"),
+              expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
+              else { throw TXSettlementAtomicError.scope }
+        let values = try await api.v45RestoreCandidates(token: token, bookID: book, date: date)
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              token == accessToken, !isUsingCachedAuthorization, errorMessage == nil else { throw TXSettlementAtomicError.scope }
+        return values.filter { item in
+            let key = "store_daily_record|" + item.record_sync_id
+            return item.target.valid && snapshot.records[key] == nil && snapshot.versions[key] == item.expected_row_version
+        }
+    }
+
+    func v45SubmitRestore(_ target: TXBusinessRestoreTarget, date: String,
+                          expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  target.valid else { throw TXSettlementAtomicError.scope }
+            let key = "store_daily_record|" + target.record_sync_id
+            guard snapshot.records[key] == nil, snapshot.versions[key] == target.expected_row_version
+                else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.business_restore = target
+            return try await v33Run(.init(feature: "business_restore", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
         do {
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
@@ -1071,7 +1105,7 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {

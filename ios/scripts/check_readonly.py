@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "92"' in project
+assert 'CURRENT_PROJECT_VERSION: "93"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -903,3 +903,10 @@ assert 'business/history-test' in swift['CloudAPI.swift']
 assert 'v44SubmitBusinessHistory' in swift['LedgerViewModel.swift']
 assert 'business_history == true' in swift['TXLedgerV33.swift']
 assert 'TXBusinessHistoryEditor' in swift['BusinessCloudDetailView.swift']
+
+# Build 93: explicit recovery, not normal create, isolated server-authorized tombstones.
+assert 'business/restore-test' in swift['CloudAPI.swift']
+assert 'business/restore-candidates-test' in swift['CloudAPI.swift']
+assert 'v45SubmitRestore' in swift['LedgerViewModel.swift']
+assert 'snapshot.versions[key] == target.expected_row_version' in swift['LedgerViewModel.swift']
+assert 'TXBusinessRestorePanel(date: selectedKey)' in swift['Views.swift']

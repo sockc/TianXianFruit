@@ -732,6 +732,7 @@ private struct BusinessPage: View {
             businessFilters
             businessDraftSection
             businessRecordList
+            TXBusinessRestorePanel(date: selectedKey)
             businessInventoryAndHistory
             SyncFooter()
         }
