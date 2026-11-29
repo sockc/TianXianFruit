@@ -1014,3 +1014,10 @@ assert 'record?.payload["new_customer"]' in swift["BusinessCloudDetailView.swift
 assert 'record?.payload["old_customer"]' in swift["BusinessCloudDetailView.swift"]
 assert 'TXBusinessManualCountPolicy.total(fresh, returning)' in swift["BusinessCloudDetailView.swift"]
 print("Build 109 aligned overnight entry and saved manual count guards PASS")
+
+# Build 110 formal customer-count correction: isolated endpoint and exact receipt.
+assert 'business_counts_v57 == true' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/business/counts-formal-v57"' in regular
+assert 'formalCountsReadbackOnly' in swift["LedgerViewModel.swift"]
+assert 'TXFormalBusinessCountsPanel(record: record' in swift["BusinessCloudDetailView.swift"]
+print("Build 110 isolated formal manual customer count guard PASS")

@@ -9,6 +9,7 @@ on:
       - feature/joint-v1.4.7.138-build107-business-ui
       - feature/joint-v1.4.7.138-build108-business-parity
       - feature/joint-v1.4.7.138-build109-business-detail
+      - feature/joint-v1.4.7.138-build110-formal-counts
   workflow_dispatch:
     inputs:
       publish_release:

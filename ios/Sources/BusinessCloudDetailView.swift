@@ -461,7 +461,7 @@ struct TXInlineBusinessHistory: View {
                     Text("营业明细 · 账单补录与其他操作 ›").font(.subheadline)
                 }
             }
-            if let record { TXBusinessManualCountsView(record: record) }
+            if let record { TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date) }
             if model.v33HasPending && !saving {
                 Button("核对原操作（不新建记录）") {
                     Task { message = await model.v33Recover() }
@@ -568,6 +568,98 @@ private struct TXInlineBusinessHistoryForm: View {
         .confirmationDialog("放弃未保存的修改？", isPresented: $discard, titleVisibility: .visible) {
             Button("放弃并关闭", role: .destructive, action: onClose)
             Button("继续编辑", role: .cancel) {}
+        }
+    }
+}
+
+
+/// Formal-only customer count correction. All other fields remain in the
+/// original business editor; this panel never writes an entire sale.
+private struct TXFormalBusinessCountsPanel: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let record: SyncEvent
+    let bookID: String
+    let date: String
+    @State private var authorizedScope = ""
+    @State private var fresh = ""
+    @State private var returning = ""
+    @State private var version: Int64 = 0
+    @State private var editing = false
+    @State private var saving = false
+    @State private var confirm = false
+    @State private var message = ""
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var permitted: Bool {
+        model.selectedBookID == bookID && scope == authorizedScope && model.selectedBook?.role == "OWNER" &&
+            !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
+            !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
+    }
+    private var target: TXBusinessCountsV57Target? {
+        guard version == record.rowVersion,
+              let a = TXBusinessManualCountPolicy.count(.string(fresh)),
+              let b = TXBusinessManualCountPolicy.count(.string(returning)) else { return nil }
+        let value = TXBusinessCountsV57Target(record_sync_id: record.syncId, expected_row_version: version,
+            new_customer: a, old_customer: b)
+        return value.valid ? value : nil
+    }
+    private func check() async {
+        let original = scope
+        authorizedScope = ""
+        if await model.v33Capability("business_counts_v57"), !Task.isCancelled,
+           scope == original, model.selectedBookID == bookID { authorizedScope = original }
+    }
+    private func submit() async {
+        guard permitted, !saving, let target else { return }
+        let original = scope
+        saving = true
+        defer { saving = false }
+        let result = await model.v57SubmitBusinessCounts(target, date: date, expectedScope: original)
+        if scope == original {
+            message = result
+            if !model.v33HasPending && model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == version + 1,
+               TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["new_customer"]) == target.new_customer,
+               TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["old_customer"]) == target.old_customer {
+                editing = false
+            }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !editing {
+                TXBusinessManualCountsView(record: record)
+                if permitted {
+                    Button("修改客户数") {
+                        fresh = TXBusinessManualCountPolicy.count(record.payload["new_customer"]).map { String($0) } ?? ""
+                        returning = TXBusinessManualCountPolicy.count(record.payload["old_customer"]).map { String($0) } ?? ""
+                        version = record.rowVersion
+                        editing = true
+                    }.font(.caption)
+                }
+            } else {
+                HStack(alignment: .bottom, spacing: 5) {
+                    TXReceiptChannelInput(label: "新客", value: $fresh, compact: true)
+                    TXReceiptChannelInput(label: "老客", value: $returning, compact: true)
+                    VStack(alignment: .leading) {
+                        Text("客户合计").font(.caption2).foregroundColor(.secondary)
+                        Text(target.map { String($0.new_customer + $0.old_customer) } ?? "—")
+                            .font(.subheadline.monospacedDigit()).frame(minHeight: 32)
+                    }.frame(maxWidth: .infinity)
+                }.disabled(!permitted || saving || version != record.rowVersion)
+                HStack {
+                    Button("取消") { editing = false }.disabled(saving)
+                    Spacer()
+                    Button("保存客户数") { confirm = true }.buttonStyle(.borderedProminent)
+                        .disabled(!permitted || saving || target == nil)
+                }
+                Text("只修改手工客户数；已有关联结算或经营评分的日期暂不开放。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
+        }
+        .task(id: scope) { await check() }
+        .confirmationDialog("确认修改客户数？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("确认保存") { Task { await submit() } }
+            Button("取消", role: .cancel) {}
         }
     }
 }
