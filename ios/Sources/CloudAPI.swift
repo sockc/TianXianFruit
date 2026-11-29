@@ -82,6 +82,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/basic/profit-rules-formal-v56"
             || path == "/api/v1/ledger-v33/business/history-test"
             || path == "/api/v1/ledger-v33/business/counts-formal-v57"
+            || path == "/api/v1/ledger-v33/business/details-formal-v58"
         guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
@@ -373,7 +374,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
 
     func v33Commit(token: String, proposal: TXLedgerV33Proposal, formalRules: Bool = false) async throws -> TXLedgerV33Receipt {
         guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
-        let endpoints = ["business_counts_v57": "business/counts-formal-v57", "business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
+        let endpoints = ["business_details_v58": "business/details-formal-v58", "business_counts_v57": "business/counts-formal-v57", "business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
                          "profit": "profit/save", "cutoff": "funds/cutoff", "undo": "funds/undo"]
         guard !formalRules || proposal.feature == "profit_rules",
               let endpoint = formalRules ? "basic/profit-rules-formal-v56" : endpoints[proposal.feature] else { throw TXSettlementAtomicError.scope }

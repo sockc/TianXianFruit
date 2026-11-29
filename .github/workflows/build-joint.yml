@@ -10,6 +10,7 @@ on:
       - feature/joint-v1.4.7.138-build108-business-parity
       - feature/joint-v1.4.7.138-build109-business-detail
       - feature/joint-v1.4.7.138-build110-formal-counts
+      - feature/joint-v1.4.7.138-build111-formal-details
   workflow_dispatch:
     inputs:
       publish_release:

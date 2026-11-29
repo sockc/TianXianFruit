@@ -1023,6 +1023,22 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v58SubmitBusinessDetails(_ target: TXBusinessDetailsV58Target, date: String,
+                                 expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  errorMessage == nil, !isBusy, !v33HasPending, target.valid,
+                  let row = snapshot.records["store_daily_record|" + target.record_sync_id],
+                  row.rowVersion == target.expected_row_version, row.payload["date"]?.text == date
+            else { throw TXSettlementAtomicError.scope }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.business_details_v58 = target
+            return try await v33Run(.init(feature: "business_details_v58", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v57SubmitBusinessCounts(_ target: TXBusinessCountsV57Target, date: String,
                                  expectedScope: String) async -> String {
         do {
@@ -1318,12 +1334,14 @@ extension LedgerViewModel {
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let formalCountsReadbackOnly = recovering && p.feature == "business_counts_v57" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
-        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        let formalDetailsReadbackOnly = recovering && p.feature == "business_details_v58" && cap.scope == "formal" &&
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57"].contains(p.feature) {
+            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58"].contains(p.feature) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1361,6 +1379,12 @@ extension LedgerViewModel {
                 guard customerError == nil, customerOvernightCovered, !isCustomerBusy,
                       target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: p.body.date)
                       else { throw TXSettlementAtomicError.stale }
+            }
+            if let target = p.body.business_details_v58 {
+                guard let row = snapshot.records["store_daily_record|" + target.record_sync_id],
+                      row.rowVersion == target.expected_row_version, row.payload["date"]?.text == p.body.date,
+                      target.payer_sync_id.isEmpty || snapshot.records["partner|" + target.payer_sync_id]?.rowVersion == target.payer_row_version
+                else { throw TXSettlementAtomicError.stale }
             }
             if let target = p.body.business_counts_v57 {
                 guard let row = snapshot.records["store_daily_record|" + target.record_sync_id],

@@ -98,6 +98,18 @@ final class BusinessCloudDetailTests: XCTestCase {
         XCTAssertNil(TXBusinessManualCountPolicy.total(Int64(Int32.max), 1))
     }
 
+    func testFormalDetailsTargetRejectsInvalidPayerAndTime() {
+        func target(_ start: String, _ end: String, _ expense: String, _ payer: String, _ revision: Int64) -> TXBusinessDetailsV58Target {
+            TXBusinessDetailsV58Target(record_sync_id: "sale", expected_row_version: 1,
+                start: start, end: end, expense: expense, payer_sync_id: payer, payer_row_version: revision)
+        }
+        XCTAssertTrue(target("16:00", "00:10", "12.50", "partner", 1).valid)
+        XCTAssertTrue(target("16:00", "23:33", "0", "", 0).valid)
+        XCTAssertFalse(target("16:00", "16:00", "0", "", 0).valid)
+        XCTAssertFalse(target("16:00", "23:33", "12", "", 0).valid)
+        XCTAssertFalse(target("16:00", "23:33", "12", "partner", 0).valid)
+    }
+
     func testCloudInt64PayloadRoundTripIsLossless() throws {
         // Without this, copying an Android row into an iOS edit request
         // could change 79152283000000002 into an adjacent numeric ID.

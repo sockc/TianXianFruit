@@ -1021,3 +1021,10 @@ assert '"/api/v1/ledger-v33/business/counts-formal-v57"' in regular
 assert 'formalCountsReadbackOnly' in swift["LedgerViewModel.swift"]
 assert 'TXFormalBusinessCountsPanel(record: record' in swift["BusinessCloudDetailView.swift"]
 print("Build 110 isolated formal manual customer count guard PASS")
+
+# Build 111 independent details capability and receipt, no old test gate broadened.
+assert 'business_details_v58 == true' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/business/details-formal-v58"' in regular
+assert 'formalDetailsReadbackOnly' in swift["LedgerViewModel.swift"]
+assert 'TXFormalBusinessDetailsPanel(record: record' in swift["BusinessCloudDetailView.swift"]
+print("Build 111 isolated formal business details guard PASS")
