@@ -399,6 +399,7 @@ private struct BusinessPage: View {
     @State private var entryBookID = ""
     @State private var entryRevision = 0
     @State private var v2EditorScope: TXBusinessV2EditorScope?
+    @State private var existingRecordID: String?
     @State private var v2Ready = false
     @State private var v2Checking = false
     @State private var v2Message: String?
@@ -507,6 +508,23 @@ private struct BusinessPage: View {
         entryRevision += 1
     }
 
+    private func openExistingRecord(_ row: StoreDailyRow) {
+        guard !model.inlineLedgerEditing, let day = BusinessDates.parse(row.date),
+              model.selectedBookID != nil, model.account != nil else { return }
+        selectedDate = day
+        period = "单日"
+        position = ""
+        searchText = ""
+        existingRecordID = row.id
+        model.inlineBusinessEditing = true
+    }
+
+    private func closeExistingRecord() {
+        existingRecordID = nil
+        model.inlineBusinessEditing = false
+        entryRevision += 1
+    }
+
     private var v2CapabilityKey: String {
         (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "")
     }
@@ -568,7 +586,8 @@ private struct BusinessPage: View {
                 Button {
                     openV2(storeID: store.id, name: store.name)
                 } label: {
-                    Label("新增营业记录", systemImage: "plus").font(.caption.bold()).lineLimit(1)
+                    Label("新增营业记录", systemImage: "plus").font(.subheadline.bold()).lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                 }
             } else {
                 Menu {
@@ -576,11 +595,12 @@ private struct BusinessPage: View {
                         Button(store.name) { openV2(storeID: store.id, name: store.name) }
                     }
                 } label: {
-                    Label("新增营业记录", systemImage: "plus").font(.caption.bold()).lineLimit(1)
+                    Label("新增营业记录", systemImage: "plus").font(.subheadline.bold()).lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                 }
             }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.bordered)
         .disabled(available.isEmpty || !canEnterBusiness)
     }
 
@@ -600,30 +620,25 @@ private struct BusinessPage: View {
     }
 
     private var businessPositionBar: some View {
-        HStack(spacing: 6) {
-            Picker("位置", selection: $position) {
-                Text("全部位置").tag("")
-                ForEach(model.snapshot.locations, id: \.self) { Text($0).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .font(.subheadline)
-            Spacer(minLength: 4)
-            if filteredDayAlreadyRecorded || allKnownStoresRecorded {
-                Label("已录入", systemImage: "checkmark.circle.fill")
+        Group {
+            if allKnownStoresRecorded {
+                Label("当天已全部录入", systemImage: "checkmark.circle.fill")
                     .font(.caption).foregroundColor(.green)
             } else if v2Ready {
                 if !v2NewStores.isEmpty { v2EntryMenu }
             } else {
                 Button {
-                    openBusinessEditor(storeID: filteredStoreID)
+                    openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)
                 } label: {
                     Label("新增营业记录", systemImage: "plus")
-                        .font(.caption.bold())
+                        .font(.subheadline.bold())
+                        .frame(maxWidth: .infinity, minHeight: 42)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .disabled(!canEnterBusiness || v2Checking)
             }
         }
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private var businessPermissionNotice: some View {
@@ -662,6 +677,10 @@ private struct BusinessPage: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: period) { _ in visibleDays = 14 }
+                Picker("位置", selection: $position) {
+                    Text("全部位置").tag("")
+                    ForEach(model.snapshot.locations, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
                 SearchField(placeholder: "搜索日期或位置", text: $searchText)
             }
             .padding(.top, 7)
@@ -709,82 +728,100 @@ private struct BusinessPage: View {
     }
 
     private func businessChannelText(_ row: StoreDailyRow) -> String? {
-        guard let payload = model.snapshot.records["store_daily_record|" + row.id]?.payload,
-              let wx = payload["wechat_income"]?.decimal,
-              let ali = payload["alipay_income"]?.decimal,
-              let cash = payload["cash_income"]?.decimal else { return nil }
-        let wxText = wx.formatted(.number)
-        let aliText = ali.formatted(.number)
-        let cashText = cash.formatted(.number)
-        return "微 " + wxText + " · 支 " + aliText + " · 现 " + cashText
+        guard let event = model.snapshot.records["store_daily_record|" + row.id],
+              let wx = event.payload["wechat_income"]?.decimal,
+              let ali = event.payload["alipay_income"]?.decimal,
+              let cash = event.payload["cash_income"]?.decimal else { return nil }
+        let channels = "微信 " + wx.formatted(.number) + " · 支付宝 " + ali.formatted(.number) + " · 现金 " + cash.formatted(.number)
+        let splits = TestBusinessSplitInput.from(event)
+        let people = splits.compactMap { split -> String? in
+            guard let w = Double(split.wechat), let a = Double(split.alipay), let c = Double(split.cash) else { return nil }
+            return split.partnerName + " " + (w + a + c).formatted(.number.precision(.fractionLength(2)))
+        }
+        return people.isEmpty ? channels : channels + " · " + people.joined(separator: " / ")
     }
 
     private func businessHistoryRow(_ row: StoreDailyRow) -> some View {
-        HStack(spacing: 5) {
-            NavigationLink(destination: BusinessCloudDetailView(
-                recordSyncID: row.id,
-                bookID: model.selectedBookID ?? "")) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(row.storeName).font(.subheadline.bold())
-                        .foregroundColor(.primary)
-                    Text("利润 " + row.profit.formatted(.number.precision(.fractionLength(2))))
-                        .font(.caption2).foregroundColor(.secondary)
-                    if let channels = businessChannelText(row) {
-                        Text(channels).font(.caption2).foregroundColor(.secondary).lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Button { openExistingRecord(row) } label: {
+                    Text(row.storeName).font(.headline).foregroundColor(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
+                TXBusinessCustomerShortcut(recordSyncID: row.id).disabled(model.inlineLedgerEditing)
+                Button { openExistingRecord(row) } label: {
+                    Text("营业额 " + row.revenue.formatted(.number.precision(.fractionLength(2))))
+                        .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
             }
-            .buttonStyle(.plain)
-            TXBusinessCustomerShortcut(recordSyncID: row.id)
-            NavigationLink(destination: BusinessCloudDetailView(
-                recordSyncID: row.id,
-                bookID: model.selectedBookID ?? "")) {
-                HStack(spacing: 4) {
-                    Text(row.revenue.formatted(.number.precision(.fractionLength(2))))
-                        .font(.subheadline.bold())
-                        .foregroundColor(.primary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2).foregroundColor(.secondary)
-                }
+            if let channels = businessChannelText(row) {
+                Button { openExistingRecord(row) } label: {
+                    Text(channels).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
             }
-            .buttonStyle(.plain)
+            if existingRecordID == row.id {
+                Text("已载入此营业记录 · 在下方核对或修改")
+                    .font(.caption).foregroundColor(TXTheme.primary)
+            }
         }
+        .padding(10)
+        .background(existingRecordID == row.id ? Color.green.opacity(0.10) : TXTheme.header,
+                    in: RoundedRectangle(cornerRadius: 12))
     }
 
     @ViewBuilder private var businessRecordList: some View {
+        Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
         if rows.isEmpty {
-            EmptyStateView(title: "此范围没有已同步营业记录", icon: "chart.bar")
+            Text("此日期暂无已同步营业记录").font(.caption).foregroundColor(.secondary)
         }
-        if !rows.isEmpty { Text(period == "单日" ? "当天营业记录" : "营业记录").font(.subheadline.bold()) }
         ForEach(Array(grouped.prefix(visibleDays)), id: \.date) { day in
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 if period != "单日" || day.rows.count > 1 {
-                HStack {
-                    Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date)).font(.subheadline.bold())
-                    Spacer()
-                    Text("合计 \(sum(day.rows, \.revenue).formatted(.number.precision(.fractionLength(2))))")
-                        .font(.caption.bold())
-                }
-                if day.rows.count > 1 {
-                    Text("\(day.rows.count) 个位置 · 已存利润 \(sum(day.rows, \.profit).formatted(.number.precision(.fractionLength(2))))")
-                        .font(.caption2).foregroundColor(.secondary)
-                }
+                    HStack {
+                        Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date)).font(.subheadline.bold())
+                        Spacer()
+                        Text("\(day.rows.count)个位置 · \(sum(day.rows, \.revenue).formatted(.number.precision(.fractionLength(2))))")
+                            .font(.caption.bold()).foregroundColor(TXTheme.primary)
+                    }
                 }
                 ForEach(day.rows) { row in
                     businessHistoryRow(row)
-                    if row.id != day.rows.last?.id { Divider() }
                 }
             }
-            .padding(8)
-            .background(Color(UIColor.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 8))
         }
         if grouped.count > visibleDays {
             Button("加载更早营业记录") { visibleDays += 14 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
         }
+    }
+
+    private var businessWeatherStrip: some View {
+        let stores = model.snapshot.testStores
+        let names = Set(model.snapshot.business.filter { $0.date == selectedKey }.map(\.storeName))
+        let matching = stores.filter { names.contains($0.name) }
+        let location = matching.count == 1 ? matching.first : (stores.count == 1 ? stores.first : nil)
+        return NavigationLink(destination: WeatherAlertsView()) {
+            HStack(spacing: 6) {
+                Image(systemName: "cloud.sun").foregroundColor(TXTheme.primary)
+                if let location {
+                    if model.snapshot.weatherLocations.contains(where: { $0.id == location.id }) {
+                        Text(location.name + " · 查看天气").foregroundColor(.secondary)
+                    } else {
+                        Text(location.name + " · 当前营业位置未绑定天气坐标").foregroundColor(.secondary)
+                    }
+                } else {
+                    Text("营业天气 · 查看位置预报").foregroundColor(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+            }.font(.caption)
+                .padding(9).frame(maxWidth: .infinity)
+                .background(Color.blue.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
     }
 
     private var businessInventoryAndHistory: some View {
@@ -797,7 +834,7 @@ private struct BusinessPage: View {
             }.font(.caption)
             if period == "单日" {
                 Divider()
-                TXRecentBusinessDaysView(selectedDate: selectedKey) {
+                TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord) {
                     period = "全部"
                     showFilters = true
                     visibleDays = 14
@@ -807,17 +844,17 @@ private struct BusinessPage: View {
     }
 
     private var historyContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            businessPositionBar
+        VStack(alignment: .leading, spacing: 9) {
+            if period != "单日" { businessFilters; businessSummary }
+            businessRecordList
+            if period == "单日" { businessPositionBar }
             businessPermissionNotice
             businessRecoverySection
             businessDraftSection
-            businessSummary
-            businessRecordList
-            businessFilters
+            businessInventoryAndHistory
+            if period == "单日" { businessFilters }
             TXBusinessRestorePanel(date: selectedKey)
             TXBusinessLinkedReentryPanel(date: selectedKey)
-            businessInventoryAndHistory
         }
     }
 
@@ -826,9 +863,15 @@ private struct BusinessPage: View {
             VStack(alignment: .leading, spacing: 7) {
                 if !showLocalEntry && v2EditorScope == nil {
                     TXPageDateHeader(title: "营业", date: $model.workDate)
-                }
-                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
-                if showLocalEntry {
+                        .disabled(existingRecordID != nil)
+                    TXCloudSyncStatusBar().disabled(existingRecordID != nil)
+                    businessWeatherStrip
+                } else if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
+                if let recordID = existingRecordID {
+                    businessRecordList
+                    TXInlineBusinessHistory(recordID: recordID, bookID: model.selectedBookID ?? "",
+                        date: selectedKey, onClose: closeExistingRecord).id(recordID)
+                } else if showLocalEntry {
                     BusinessLocalEntryView(date: selectedDate, preferredStoreID: preferredStoreID,
                         expectedAccount: entryAccount, expectedBookID: entryBookID,
                         onClose: closeBusinessEditor)
@@ -848,10 +891,12 @@ private struct BusinessPage: View {
         .onChange(of: model.selectedBookID) { _ in
             if showLocalEntry { closeBusinessEditor(selectedDate) }
             if v2EditorScope != nil { closeV2() }
+            if existingRecordID != nil { closeExistingRecord() }
         }
         .onChange(of: model.account?.username) { _ in
             if showLocalEntry { closeBusinessEditor(selectedDate) }
             if v2EditorScope != nil { closeV2() }
+            if existingRecordID != nil { closeExistingRecord() }
         }
     }
 }

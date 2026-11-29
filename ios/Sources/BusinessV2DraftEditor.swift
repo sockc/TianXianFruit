@@ -522,17 +522,28 @@ struct TXBusinessV2DraftEditor: View {
 
     private var costFields: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                TXReceiptChannelInput(label: "日常开销", value: $draft.expense)
-                Picker("费用付款人", selection: $draft.payer) {
-                    Text("请选择付款人").tag("")
-                    ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
-                }.pickerStyle(.menu).lineLimit(1)
+            HStack(alignment: .bottom, spacing: 5) {
+                TXReceiptChannelInput(label: "日常开销", value: $draft.expense, compact: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("费用付款人").font(.caption2).foregroundColor(.secondary)
+                    Picker("费用付款人", selection: $draft.payer) {
+                        Text("未指定").tag("")
+                        ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                    }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
+                }.frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("添加收款人").font(.caption2).foregroundColor(.secondary)
+                    Button { draft.collectors.append(TXBusinessV2CollectorInput()) } label: {
+                        Label("添加", systemImage: "plus").font(.caption.bold()).frame(minHeight: 32)
+                    }.buttonStyle(.bordered).disabled(draft.collectors.count >= 12 || billPlan != nil)
+                }.frame(maxWidth: .infinity)
             }
-            HStack(spacing: 5) {
-                TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening, compact: true)
-                TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing, compact: true)
-            }
+            DisclosureGroup("库存估值") {
+                HStack(spacing: 5) {
+                    TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening, compact: true)
+                    TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing, compact: true)
+                }
+            }.font(.caption)
         }
     }
 
@@ -594,16 +605,14 @@ struct TXBusinessV2DraftEditor: View {
                 Text("尚未发送，不能当作云端营业或结算结果。").font(.caption2).foregroundColor(.orange)
             }
             if reserved == nil {
-                HStack {
-                    Button("关闭", action: requestClose).buttonStyle(.bordered)
-                        .disabled(working)
-                    Spacer()
-                    Button("保存营业") {
-                        prepare()
-                        if prepared != nil && serverAllowed { showSend = true }
-                    }.buttonStyle(.borderedProminent)
-                        .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
-                }
+                Button {
+                    prepare()
+                    if prepared != nil && serverAllowed { showSend = true }
+                } label: {
+                    Text("保存营业").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
+                Button("取消录入", action: requestClose).font(.caption).disabled(working)
             } else {
                 Text("原操作已锁定，只能查询及回读；不会自动重发。").font(.caption).foregroundColor(.orange)
                 HStack {
@@ -621,11 +630,7 @@ struct TXBusinessV2DraftEditor: View {
         card {
             Text("营业收款").font(.subheadline.bold())
             collectorFields
-            Button {
-                draft.collectors.append(TXBusinessV2CollectorInput())
-            } label: {
-                Label("增加收款人", systemImage: "person.badge.plus").font(.caption)
-            }.disabled(draft.collectors.count >= 12)
+            // Add collector is in the expense/payer row, matching Android.
         }.disabled(editorLocked || billPlan != nil)
     }
 
@@ -748,28 +753,30 @@ private struct TXBusinessV2CollectorEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if showSubtotal || model.snapshot.testPartners.count != 1 ||
-                model.snapshot.testPartners.first?.id != line.partner {
-                HStack(spacing: 4) {
-                    Picker("收款人", selection: $line.partner) {
-                        Text("请选择收款人").tag("")
-                        ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
-                    }.pickerStyle(.menu).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if showSubtotal {
-                        Text("小计 " + adjustedPreview).font(.caption2).foregroundColor(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                    }
+            HStack(alignment: .bottom, spacing: 4) {
+                if showSubtotal || model.snapshot.testPartners.count != 1 ||
+                    model.snapshot.testPartners.first?.id != line.partner {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("收款人").font(.caption2).foregroundColor(.secondary)
+                        Picker("收款人", selection: $line.partner) {
+                            Text("请选择").tag("")
+                            ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                        }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
+                    }.frame(maxWidth: .infinity)
+                }
+                TXReceiptChannelInput(label: "微信", value: $line.wechat.natural, compact: true)
+                TXReceiptChannelInput(label: "支付宝", value: $line.alipay.natural, compact: true)
+                TXReceiptChannelInput(label: "现金", value: $line.cash.natural, compact: true)
+            }
+            if showSubtotal {
+                HStack {
+                    Spacer()
+                    Text("小计 " + adjustedPreview).font(.caption2).foregroundColor(.secondary)
                     if let onRemove {
                         Button(role: .destructive, action: onRemove) { Image(systemName: "minus.circle") }
                             .accessibilityLabel("移除收款人")
                     }
                 }
-            }
-            HStack(spacing: 5) {
-                TXReceiptChannelInput(label: "微信", value: $line.wechat.natural, compact: true)
-                TXReceiptChannelInput(label: "支付宝", value: $line.alipay.natural, compact: true)
-                TXReceiptChannelInput(label: "现金", value: $line.cash.natural, compact: true)
             }
             if let reference {
                 let previous = amounts(reference.previous)
@@ -807,9 +814,10 @@ private struct TXBusinessV2CollectorEditor: View {
                     }
                     Button { changeFollowing(!line.replaceFollowing) } label: {
                         HStack(spacing: 4) {
-                            Text("本次凌晨收款").foregroundColor(.primary)
+                            Text("凌晨收款").foregroundColor(.secondary)
                             Spacer()
-                            Text(line.replaceFollowing ? "正在录入" : "录入 / 修改")
+                            Text(line.replaceFollowing ? "正在录入" : next.map { $0.map(BusinessCommitPolicy.money) ?? "—" }.joined(separator: "  ·  "))
+                                .lineLimit(1).minimumScaleFactor(0.75)
                             Image(systemName: line.replaceFollowing ? "chevron.up" : "chevron.down")
                         }.font(.caption)
                     }.buttonStyle(.plain).disabled(!sourceMatches)

@@ -7,6 +7,7 @@ on:
       - feature/joint-v1.4.7.137-build105-ui
       - feature/joint-v1.4.7.138-build106-formal-access
       - feature/joint-v1.4.7.138-build107-business-ui
+      - feature/joint-v1.4.7.138-build108-business-parity
   workflow_dispatch:
     inputs:
       publish_release:

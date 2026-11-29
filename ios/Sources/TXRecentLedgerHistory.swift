@@ -37,6 +37,7 @@ enum TXRecentLedgerHistoryPolicy {
 struct TXRecentBusinessDaysView: View {
     @EnvironmentObject private var model: LedgerViewModel
     let selectedDate: String
+    var onSelectRecord: ((StoreDailyRow) -> Void)? = nil
     let onOpenFullHistory: () -> Void
 
     private var groups: [TXRecentHistoryDay<StoreDailyRow>] {
@@ -75,35 +76,28 @@ struct TXRecentBusinessDaysView: View {
                                 .lineLimit(1).minimumScaleFactor(0.75)
                         }
                         ForEach(day.rows) { record in
-                            HStack(spacing: 8) {
-                                NavigationLink(destination: BusinessCloudDetailView(
-                                    recordSyncID: record.id,
-                                    bookID: model.selectedBookID ?? "")) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(record.storeName)
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.primary)
-                                        if let channels = channelSummary(record) {
-                                            Text(channels)
-                                                .font(.caption2).foregroundColor(.secondary)
-                                                .lineLimit(2)
-                                        }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    if let onSelectRecord {
+                                        Button { onSelectRecord(record) } label: {
+                                            Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
+                                        }.buttonStyle(.plain)
+                                    } else {
+                                        NavigationLink(destination: BusinessCloudDetailView(
+                                            recordSyncID: record.id, bookID: model.selectedBookID ?? "")) {
+                                            Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
+                                        }.buttonStyle(.plain)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    TXBusinessCustomerShortcut(recordSyncID: record.id)
+                                    Spacer(minLength: 3)
+                                    Text("营业额 " + record.revenue.formatted(.number.precision(.fractionLength(2))))
+                                        .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                                        .lineLimit(1).minimumScaleFactor(0.75)
                                 }
-                                .buttonStyle(.plain)
-                                TXBusinessCustomerShortcut(recordSyncID: record.id)
-                                NavigationLink(destination: BusinessCloudDetailView(
-                                    recordSyncID: record.id,
-                                    bookID: model.selectedBookID ?? "")) {
-                                    HStack(spacing: 4) {
-                                        Text(record.revenue.formatted(.number.precision(.fractionLength(2))))
-                                            .font(.subheadline.bold()).foregroundColor(.primary)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption2).foregroundColor(.secondary)
-                                    }
+                                if let channels = channelSummary(record) {
+                                    Text(channels).font(.caption).foregroundColor(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                                .buttonStyle(.plain)
                             }
                             if record.id != day.rows.last?.id { Divider() }
                         }
@@ -113,7 +107,7 @@ struct TXRecentBusinessDaysView: View {
                                 in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            Text("按实际营业日分组；当天记录在上方。点位置查看安卓云端营业明细。")
+            Text("按实际营业日分组；点位置载入营业记录。修改权限以服务器核验为准。")
                 .font(.caption2).foregroundColor(.secondary)
         }
     }
@@ -131,7 +125,7 @@ struct TXRecentBusinessDaysView: View {
             return channelText
         }
         let splits = TestBusinessSplitInput.from(event)
-        guard splits.count > 1 else { return channelText }
+        guard !splits.isEmpty else { return channelText }
         let people = splits.prefix(2).compactMap { split -> String? in
             guard let wx = Double(split.wechat),
                   let ali = Double(split.alipay),

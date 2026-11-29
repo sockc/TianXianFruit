@@ -314,3 +314,195 @@ private struct TXBusinessHistoryEditor: View {
         }.navigationViewStyle(.stack)
     }
 }
+
+
+/// Original-place history correction, using exactly the existing V44 permission
+/// and row-version checks. Formal records remain read-only on this route.
+struct TXInlineBusinessHistory: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let recordID: String
+    let bookID: String
+    let date: String
+    let onClose: () -> Void
+    @State private var authorizedScope = ""
+    @State private var target: TXBusinessHistoryTarget?
+    @State private var checking = true
+    @State private var saving = false
+    @State private var message = ""
+
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var record: SyncEvent? {
+        guard model.selectedBookID == bookID else { return nil }
+        return model.snapshot.records["store_daily_record|" + recordID]
+    }
+    private var allowed: Bool {
+        guard model.selectedBookID == bookID, let record, let target,
+              record.rowVersion == target.expected_row_version, record.payload["date"]?.text == date,
+              BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook, record: record,
+                events: Array(model.snapshot.records.values), cachedAuthorization: model.isUsingCachedAuthorization)
+        else { return false }
+        return TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: authorizedScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+    }
+    private func verify() async {
+        let original = scope
+        defer { checking = false }
+        guard model.selectedBookID == bookID, let record, record.payload["date"]?.text == date,
+              BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook, record: record,
+                  events: Array(model.snapshot.records.values), cachedAuthorization: model.isUsingCachedAuthorization),
+              let candidate = TXBusinessHistoryEditor.target(record, snapshot: model.snapshot),
+              await model.v33Capability("business_history"),
+              !Task.isCancelled, original == scope, model.selectedBookID == bookID,
+              self.record?.rowVersion == candidate.expected_row_version else { return }
+        authorizedScope = original
+        target = candidate
+    }
+    private func submit(_ value: TXBusinessHistoryTarget) async {
+        guard !saving, allowed, value.valid, value.action == "edit",
+              value.record_sync_id == recordID, value.expected_row_version == target?.expected_row_version
+        else { return }
+        let original = scope
+        saving = true
+        defer { saving = false }
+        let result = await model.v44SubmitBusinessHistory(value, date: date, expectedScope: original)
+        if scope == original { message = result }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if checking {
+                ProgressView("核对营业修改权限…").font(.caption)
+                Button("取消编辑", action: onClose)
+            } else if let target {
+                TXInlineBusinessHistoryForm(target: target,
+                    storeName: record?.payload["store_name"]?.text ?? "",
+                    snapshot: model.snapshot, enabled: allowed && !saving,
+                    saving: saving, onClose: onClose,
+                    onSave: { value in Task { await submit(value) } })
+                if !allowed && !saving {
+                    Text("记录或权限已变化，不能覆盖云端，请关闭后重新载入。")
+                        .font(.caption).foregroundColor(.orange)
+                }
+            } else {
+                HStack {
+                    Text("营业记录").font(.headline)
+                    Spacer()
+                    Button("关闭", action: onClose).foregroundColor(.red)
+                }
+                Text("普通手工修改未获得授权；请使用现有营业明细中的可用操作。")
+                    .font(.caption).foregroundColor(.orange)
+                NavigationLink(destination: BusinessCloudDetailView(recordSyncID: recordID, bookID: bookID)) {
+                    Text("营业明细 · 账单补录与其他操作 ›").font(.subheadline)
+                }
+            }
+            if model.v33HasPending && !saving {
+                Button("核对原操作（不新建记录）") {
+                    Task { message = await model.v33Recover() }
+                }.disabled(model.isBusy || model.isLedgerV33Busy)
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
+        }
+        .padding(10)
+        .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+        .task { await verify() }
+    }
+}
+
+private struct TXInlineBusinessHistoryForm: View {
+    let original: TXBusinessHistoryTarget
+    let storeName: String
+    let snapshot: ReadOnlySnapshot
+    let enabled: Bool
+    let saving: Bool
+    let onClose: () -> Void
+    let onSave: (TXBusinessHistoryTarget) -> Void
+    @State private var input: TXBusinessHistoryTarget
+    @State private var confirm = false
+    @State private var discard = false
+
+    init(target: TXBusinessHistoryTarget, storeName: String, snapshot: ReadOnlySnapshot,
+         enabled: Bool, saving: Bool, onClose: @escaping () -> Void,
+         onSave: @escaping (TXBusinessHistoryTarget) -> Void) {
+        original = target; self.storeName = storeName; self.snapshot = snapshot
+        self.enabled = enabled; self.saving = saving; self.onClose = onClose; self.onSave = onSave
+        _input = State(initialValue: target)
+    }
+    private var canSave: Bool {
+        enabled && input.valid && (TXPurchaseHistoryLine.decimal(original.expense, places: 2) != 0 ||
+            TXPurchaseHistoryLine.decimal(input.expense, places: 2) == 0)
+    }
+    private func person(_ id: String) -> String {
+        snapshot.records["partner|" + id]?.payload["name"]?.text ?? "收款人"
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("正在原地编辑").foregroundColor(TXTheme.primary).font(.subheadline.bold())
+                Spacer()
+                Button("取消编辑") { if input == original { onClose() } else { discard = true } }
+                    .foregroundColor(.red).disabled(saving)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading) {
+                        Text("位置").font(.caption2).foregroundColor(.secondary)
+                        Text(storeName).font(.subheadline.bold()).lineLimit(1)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack {
+                        Text("开始").font(.caption2).foregroundColor(.secondary)
+                        TXBusinessClockInput(label: "实际开摊时间", value: $input.start, fallback: "16:00")
+                    }
+                    VStack {
+                        Text("结束").font(.caption2).foregroundColor(.secondary)
+                        TXBusinessClockInput(label: "实际收摊时间", value: $input.end, fallback: "23:59")
+                    }
+                }
+                ForEach($input.collectors) { $c in
+                    HStack(alignment: .bottom, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("收款人").font(.caption2).foregroundColor(.secondary)
+                            Text(person(c.id)).font(.caption.bold()).lineLimit(1)
+                                .minimumScaleFactor(0.7).frame(minHeight: 32)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        TXReceiptChannelInput(label: "微信", value: $c.wechat, compact: true)
+                        TXReceiptChannelInput(label: "支付宝", value: $c.alipay, compact: true)
+                        TXReceiptChannelInput(label: "现金", value: $c.cash, compact: true)
+                    }
+                }
+                HStack(spacing: 6) {
+                    TXReceiptChannelInput(label: "日常开销", value: $input.expense, compact: true)
+                    VStack(alignment: .leading) {
+                        Text("费用付款人").font(.caption2).foregroundColor(.secondary)
+                        Text("原归属不变").font(.caption).foregroundColor(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                DisclosureGroup("库存估值") {
+                    HStack(spacing: 5) {
+                        TXReceiptChannelInput(label: "开摊估值", value: $input.opening, compact: true)
+                        TXReceiptChannelInput(label: "收摊估值", value: $input.closing, compact: true)
+                    }
+                }.font(.caption)
+            }.disabled(!enabled)
+            HStack(spacing: 6) {
+                TXCompactMetric(title: "本摊营业额", value: NSDecimalNumber(decimal: input.revenue).stringValue, tint: .green)
+                TXCompactMetric(title: "利润预览", value: input.profit.map { NSDecimalNumber(decimal: $0).stringValue } ?? "待核对", tint: .orange)
+            }
+            Text("此路径只允许独立测试营业更正；原位置、收款人、费用付款人及客户、凌晨归属不变。")
+                .font(.caption2).foregroundColor(.secondary)
+            Button { confirm = true } label: {
+                Text(saving ? "保存中…" : "保存修改").font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+            }.buttonStyle(.borderedProminent).disabled(!canSave || saving)
+        }
+        .confirmationDialog("确认保存修改？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("确认保存") { if canSave { onSave(input) } }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("放弃未保存的修改？", isPresented: $discard, titleVisibility: .visible) {
+            Button("放弃并关闭", role: .destructive, action: onClose)
+            Button("继续编辑", role: .cancel) {}
+        }
+    }
+}

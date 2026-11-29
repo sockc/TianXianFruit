@@ -480,40 +480,40 @@ struct BusinessLocalEntryView: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach($lines) { $line in
                 VStack(alignment: .leading, spacing: 5) {
-                    if lines.count > 1 || model.snapshot.testPartners.count != 1 ||
-                        model.snapshot.testPartners.first?.id != line.partnerSyncID {
-                    HStack(spacing: 4) {
-                        if model.snapshot.testPartners.count == 1,
-                           let person = model.snapshot.testPartners.first {
-                            Text(person.name).font(.subheadline.bold())
-                        } else {
-                            Picker("收款人", selection: $line.partnerSyncID) {
-                                Text("请选择收款人").tag("")
-                                ForEach(model.snapshot.testPartners) { person in
-                                    Text(person.name).tag(person.id)
+                    HStack(alignment: .bottom, spacing: 4) {
+                        if lines.count > 1 || model.snapshot.testPartners.count != 1 ||
+                            model.snapshot.testPartners.first?.id != line.partnerSyncID {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("收款人").font(.caption2).foregroundColor(.secondary)
+                                if model.snapshot.testPartners.count == 1,
+                                   let person = model.snapshot.testPartners.first {
+                                    Text(person.name).font(.caption.bold()).frame(minHeight: 32)
+                                } else {
+                                    Picker("收款人", selection: $line.partnerSyncID) {
+                                        Text("请选择").tag("")
+                                        ForEach(model.snapshot.testPartners) { person in
+                                            Text(person.name).tag(person.id)
+                                        }
+                                    }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
                                 }
-                            }
+                            }.frame(maxWidth: .infinity)
                         }
-                        Spacer(minLength: 4)
-                        if lines.count > 1,
-                           let subtotal = TXBusinessReceiptPolicy.individual(line) {
-                            Text("小计 " + (Double(subtotal) / 100.0).formatted(.number.precision(.fractionLength(2))))
-                                .font(.caption2).foregroundColor(.secondary)
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        if lines.count > 1 {
-                            Button(role: .destructive) {
-                                lines.removeAll { $0.id == line.id }
-                            } label: {
-                                Image(systemName: "minus.circle")
-                            }.accessibilityLabel("移除收款人")
-                        }
-                    }
-                    }
-                    HStack(spacing: 5) {
                         TXReceiptChannelInput(label: "微信", value: $line.wechat, compact: true)
                         TXReceiptChannelInput(label: "支付宝", value: $line.alipay, compact: true)
                         TXReceiptChannelInput(label: "现金", value: $line.cash, compact: true)
+                    }
+                    if lines.count > 1 {
+                        HStack {
+                            Spacer()
+                            if let subtotal = TXBusinessReceiptPolicy.individual(line) {
+                                Text("小计 " + (Double(subtotal) / 100.0).formatted(.number.precision(.fractionLength(2))))
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            Button(role: .destructive) {
+                                lines.removeAll { $0.id == line.id }
+                            } label: { Image(systemName: "minus.circle") }
+                                .accessibilityLabel("移除收款人")
+                        }
                     }
                     TXBusinessOvernightReferenceView(date: dateKey, partner: line.partnerSyncID)
                 }

@@ -80,6 +80,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/basic/profit-rule-set-test"
             || path == "/api/v1/ledger-v33/basic/profit-rules-test"
             || path == "/api/v1/ledger-v33/basic/profit-rules-formal-v56"
+            || path == "/api/v1/ledger-v33/business/history-test"
         guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {

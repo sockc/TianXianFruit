@@ -551,7 +551,7 @@ assert 'Text("最近7个营业日")' in recent
 assert '"当天 + 前7个采购日"' in recent
 assert '"最近7个采购日"' in recent
 assert 'hasSelectedDayOrders' in recent
-assert "TXRecentBusinessDaysView(selectedDate: selectedKey)" in swift["Views.swift"]
+assert "TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord)" in swift["Views.swift"]
 assert 'if period == "单日"' in swift["Views.swift"]
 assert "TXRecentPurchaseDaysView(selectedDate: day)" in swift["PurchaseWorkspaceView.swift"]
 assert "PurchaseCloudDetailView" in recent and "BusinessCloudDetailView" in recent
@@ -992,3 +992,15 @@ assert 'if stores.count == 1, let store = stores.first' in business_ui85
 assert 'Button { changeFollowing(!line.replaceFollowing) }' in v2editor
 assert 'guard sourceMatches else { return }' in v2editor
 print("Build 107 business input presentation and preserved source guard PASS")
+
+# Build 108: Android-style current-day cards, original-place guarded correction.
+assert 'TXInlineBusinessHistory(recordID: recordID' in business_ui85
+assert 'model.inlineBusinessEditing = true' in business_ui85
+assert 'BusinessCorrectionEntryPolicy.allowed' in swift["BusinessCloudDetailView.swift"]
+assert 'await model.v33Capability("business_history")' in swift["BusinessCloudDetailView.swift"]
+assert 'model.v44SubmitBusinessHistory(value, date: date, expectedScope: original)' in swift["BusinessCloudDetailView.swift"]
+assert '"/api/v1/ledger-v33/business/history-test"' in regular
+assert 'record.rowVersion == target.expected_row_version' in swift["BusinessCloudDetailView.swift"]
+assert 'onSelectRecord(record)' in recent
+assert 'HStack(alignment: .bottom, spacing: 4)' in v2editor
+print("Build 108 original-place business correction remains capability and revision gated")
