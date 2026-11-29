@@ -50,6 +50,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/business/v4/capabilities"
             || path == "/api/v1/settlements/capabilities"
             || path == "/api/v1/ledger-v33/capabilities"
+            || path == "/api/v1/ledger-v33/business/unified-eligibility-v60"
             || path == "/api/v1/ledger-v33/funds/balance"
             || path.hasPrefix("/api/v1/ledger-v33/operations/")
             || path.hasPrefix("/api/v1/settlements/operations/")
@@ -371,6 +372,17 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             "/api/v1/ledger-v33/business/metadata-preview-test", token: token,
             query: [URLQueryItem(name: "book_id", value: bookID), URLQueryItem(name: "date", value: date),
                     URLQueryItem(name: "record_sync_id", value: recordID)]))
+    }
+
+    func v60UnifiedEligibility(token: String, bookID: String, date: String,
+                               recordID: String, version: Int64) async throws -> TXBusinessUnifiedEligibilityV60 {
+        guard UUID(uuidString: bookID) != nil, BusinessDates.parse(date) != nil,
+              !recordID.isEmpty, version > 0 else { throw TXSettlementAtomicError.scope }
+        return try decode(TXBusinessUnifiedEligibilityV60.self, from: await request("GET",
+            "/api/v1/ledger-v33/business/unified-eligibility-v60", token: token,
+            query: [URLQueryItem(name: "book_id", value: bookID), URLQueryItem(name: "day", value: date),
+                    URLQueryItem(name: "record_sync_id", value: recordID),
+                    URLQueryItem(name: "expected_row_version", value: String(version))]))
     }
 
     func v33Commit(token: String, proposal: TXLedgerV33Proposal, formalRules: Bool = false) async throws -> TXLedgerV33Receipt {

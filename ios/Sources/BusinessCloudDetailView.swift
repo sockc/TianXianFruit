@@ -785,6 +785,8 @@ private struct TXFormalBusinessUnifiedPanel: View {
     let bookID: String
     let date: String
     @State private var authorizedScope = ""
+    @State private var receiptEditable = false
+    @State private var verifiedVersion: Int64 = 0
     @State private var start = ""
     @State private var end = ""
     @State private var expense = ""
@@ -799,7 +801,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var permitted: Bool {
-        model.selectedBookID == bookID && scope == authorizedScope && model.selectedBook?.role == "OWNER" &&
+        model.selectedBookID == bookID && scope == authorizedScope && verifiedVersion == record.rowVersion && model.selectedBook?.role == "OWNER" &&
             !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
             !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
     }
@@ -816,9 +818,13 @@ private struct TXFormalBusinessUnifiedPanel: View {
     }
     private func check() async {
         let original = scope
-        authorizedScope = ""
-        if await model.v33Capability("business_unified_v59"), !Task.isCancelled,
-           scope == original, model.selectedBookID == bookID { authorizedScope = original }
+        authorizedScope = ""; receiptEditable = false; verifiedVersion = 0
+        let revision = record.rowVersion
+        if let editable = await model.v60UnifiedEligibility(date: date, recordID: record.syncId, version: revision),
+           !Task.isCancelled, scope == original, model.selectedBookID == bookID,
+           model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == revision {
+            authorizedScope = original; receiptEditable = editable; verifiedVersion = revision
+        }
     }
     private func load() {
         guard let original = TXBusinessHistoryEditor.target(record, snapshot: model.snapshot) else {
@@ -880,7 +886,11 @@ private struct TXFormalBusinessUnifiedPanel: View {
                         TXReceiptChannelInput(label: "微信", value: $c.wechat, compact: true)
                         TXReceiptChannelInput(label: "支付宝", value: $c.alipay, compact: true)
                         TXReceiptChannelInput(label: "现金", value: $c.cash, compact: true)
-                    }.disabled(!permitted || saving || version != record.rowVersion)
+                    }.disabled(!permitted || saving || version != record.rowVersion || !receiptEditable)
+                }
+                if !receiptEditable {
+                    Text("关联账单或凌晨来源保护：保留原收款金额，可修改下方资料。电子收款更正请使用原账单补录入口。")
+                        .font(.caption).foregroundColor(.orange)
                 }
                 HStack(alignment: .bottom, spacing: 5) {
                     TXReceiptChannelInput(label: "日常开销", value: $expense, compact: true)
@@ -901,7 +911,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
                     }.frame(maxWidth: .infinity)
                 }.disabled(!permitted || saving || version != record.rowVersion)
                 TXCompactMetric(title: "本摊营业额", value: target.map { NSDecimalNumber(decimal: $0.totals.reduce(Decimal.zero,+)).stringValue } ?? "待核对", tint: .green)
-                Text("只允许没有客户同步历史的正式账本联合修改；原收款人身份、库存及凌晨数据保持不变。有结算历史仍受限制。")
+                Text("保留原收款人身份、库存及凌晨数据。服务端按营业日期及相邻自然日重新核验关联来源，结算历史仍受限制。")
                     .font(.caption2).foregroundColor(.secondary)
                 Button { confirm = true } label: {
                     Text(saving ? "保存中…" : "保存修改").font(.headline)
@@ -911,7 +921,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope) { await check() }
+        .task(id: scope + "|" + String(record.rowVersion)) { await check() }
         .confirmationDialog("确认保存营业资料？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}

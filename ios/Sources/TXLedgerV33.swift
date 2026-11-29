@@ -27,6 +27,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var business_counts_v57: Bool? = nil
     var business_details_v58: Bool? = nil
     var business_unified_v59: Bool? = nil
+    var business_unified_v60_scoped: Bool? = nil
     var business_linked_delete: Bool? = nil
     var business_linked_reentry: Bool? = nil
     let inventory_autosave: Bool?
@@ -455,6 +456,12 @@ struct TXBusinessDetailsV58Target: Codable {
               let name = payer.payload["name"]?.text else { return false }
         return row.payload["expense_payer_name"]?.text == name
     }
+}
+
+struct TXBusinessUnifiedEligibilityV60: Decodable {
+    let record_sync_id: String
+    let row_version: Int64
+    let receipt_editable: Bool
 }
 
 struct TXBusinessUnifiedV59Target: Codable {

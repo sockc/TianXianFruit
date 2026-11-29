@@ -1035,3 +1035,11 @@ assert '"/api/v1/ledger-v33/business/unified-formal-v59"' in regular
 assert 'formalUnifiedReadbackOnly' in swift["LedgerViewModel.swift"]
 assert 'TXFormalBusinessUnifiedPanel(record: record' in swift["BusinessCloudDetailView.swift"]
 print("Build 112 isolated unified business save guard PASS")
+
+# Build 113: record-scoped read-only preflight; amount controls fail closed.
+assert 'business_unified_v60_scoped: Bool?' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/business/unified-eligibility-v60"' in regular
+assert 'func v60UnifiedEligibility' in swift["LedgerViewModel.swift"]
+assert 'result.record_sync_id == recordID, result.row_version == version' in swift["LedgerViewModel.swift"]
+assert 'version != record.rowVersion || !receiptEditable' in swift["BusinessCloudDetailView.swift"]
+print("Build 113 record-scoped business eligibility guard PASS")

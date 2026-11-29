@@ -899,6 +899,28 @@ extension LedgerViewModel {
               accessToken == token, v33Authorized else { return false }
         return cap.allows(feature, book: selectedBook)
     }
+    /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
+    func v60UnifiedEligibility(date: String, recordID: String, version: Int64) async -> Bool? {
+        guard v33Authorized, !isUsingCachedAuthorization, let name = account?.username,
+              let book = selectedBookID, let token = accessToken, lastSyncAt != nil,
+              snapshot.records["store_daily_record|" + recordID]?.rowVersion == version else { return nil }
+        guard let cap = try? await api.v33Capabilities(token: token, bookID: book),
+              cap.allows("business_unified_v59", book: selectedBook),
+              self.account?.username == name, selectedBookID == book, accessToken == token,
+              v33Authorized else { return nil }
+        if cap.business_unified_v60_scoped != true {
+            // V59 retains its original whole-book no-customer-history gate.
+            return true
+        }
+        guard let result = try? await api.v60UnifiedEligibility(token: token, bookID: book,
+                date: date, recordID: recordID, version: version),
+              !Task.isCancelled, self.account?.username == name, selectedBookID == book,
+              accessToken == token, v33Authorized, !isUsingCachedAuthorization,
+              result.record_sync_id == recordID, result.row_version == version,
+              snapshot.records["store_daily_record|" + recordID]?.rowVersion == version else { return nil }
+        return result.receipt_editable
+    }
+
     private func v33Body(date: String, lines: [TXLedgerV33Line]?,
                          allocations: [TXLedgerV33Allocation]?) throws -> TXLedgerV33Body {
         guard v33Authorized, lastSyncAt != nil, let name = account?.username,
