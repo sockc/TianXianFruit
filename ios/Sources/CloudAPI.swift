@@ -57,7 +57,8 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path.hasPrefix("/api/v1/purchases/operations/")
             || (path.hasPrefix("/api/v1/books/") && (
                 path.hasSuffix("/customer-analytics/capabilities")
-                || path.hasSuffix("/customer-analytics/changes")))
+                || path.hasSuffix("/customer-analytics/changes")
+                || (path.hasSuffix("/members") && path.split(separator: "/").count == 5 && UUID(uuidString: String(path.split(separator: "/")[3])) != nil)))
         let permittedPOST = path == "/api/v1/auth/login"
             || path == "/api/v1/devices/register"
             || path == "/api/v1/purchases/commit"
@@ -71,6 +72,14 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/profit/save"
             || path == "/api/v1/ledger-v33/funds/cutoff"
             || path == "/api/v1/ledger-v33/funds/undo"
+            || path == "/api/v1/ledger-v33/basic/commit"
+            || path == "/api/v1/ledger-v33/basic/create-test"
+            || path == "/api/v1/ledger-v33/basic/partner-test"
+            || path == "/api/v1/ledger-v33/basic/delete-test"
+            || path == "/api/v1/ledger-v33/basic/partner-create-test"
+            || path == "/api/v1/ledger-v33/basic/profit-rule-set-test"
+            || path == "/api/v1/ledger-v33/basic/profit-rules-test"
+            || path == "/api/v1/ledger-v33/basic/profit-rules-formal-v56"
         guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
@@ -360,11 +369,12 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                     URLQueryItem(name: "record_sync_id", value: recordID)]))
     }
 
-    func v33Commit(token: String, proposal: TXLedgerV33Proposal) async throws -> TXLedgerV33Receipt {
+    func v33Commit(token: String, proposal: TXLedgerV33Proposal, formalRules: Bool = false) async throws -> TXLedgerV33Receipt {
         guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
         let endpoints = ["business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
                          "profit": "profit/save", "cutoff": "funds/cutoff", "undo": "funds/undo"]
-        guard let endpoint = endpoints[proposal.feature] else { throw TXSettlementAtomicError.scope }
+        guard !formalRules || proposal.feature == "profit_rules",
+              let endpoint = formalRules ? "basic/profit-rules-formal-v56" : endpoints[proposal.feature] else { throw TXSettlementAtomicError.scope }
         let path = "/api/v1/ledger-v33/" + endpoint
         let data = try await request("POST", path, token: token, jsonBody: JSONEncoder().encode(proposal.body))
         let receipt = try decode(TXLedgerV33Receipt.self, from: data)
