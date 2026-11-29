@@ -21,7 +21,11 @@ class CustomerScroll126(unittest.TestCase):
         header = SRC.split("Column(\n        Modifier\n            .fillMaxSize()\n            .nestedScroll", 1)[1]
         self.assertIn("AnimatedVisibility(\n            visible = !chromeExpanded.value", header)
         self.assertIn("Text(headerDateLabel", header)
-        self.assertIn("Text(selectedStoreName", header)
+        # Build 105 combines store, collector and platform in the compact row.
+        compact = header.split("visible = !chromeExpanded.value", 1)[1].split("TabRow(", 1)[0]
+        self.assertIn('Text("$selectedStoreName · $selectedCollectorName · ${selectedPlatform.label}"', compact)
+        self.assertIn("Text(headerDateLabel", compact)
+        self.assertIn("chromeExpanded.value = true", compact)
         self.assertIn("TabRow(", header)
         self.assertIn('Text("筛选 ⌄"', header)
 
