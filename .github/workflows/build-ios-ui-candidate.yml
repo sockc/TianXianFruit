@@ -23,6 +23,7 @@ on:
       - feature/ios-v1.0.4-build98-linked-reentry
       - feature/ios-v1.0.4-build99-plan-purchase-edit
       - feature/ios-v1.0.4-build100-purchase-items
+      - feature/ios-v1.0.4-build101-purchase-inventory
   workflow_dispatch:
 permissions:
   contents: read

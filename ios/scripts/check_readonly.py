@@ -577,7 +577,7 @@ assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseC
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
 assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "100"' in project
+assert 'CURRENT_PROJECT_VERSION: "101"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -948,3 +948,9 @@ assert 'purchase/items-test' in swift['CloudAPI.swift']
 assert 'purchase_items == true' in swift['TXLedgerV33.swift']
 assert 'v52SubmitPurchaseItems' in swift['LedgerViewModel.swift']
 assert 'TXPurchaseItemsPanel(order: order, bookID: bookID)' in swift['PurchaseCloudDetailView.swift']
+
+# Build 101 separate stock-preserving purchase gate.
+assert 'purchase/inventory-items-test' in swift['CloudAPI.swift']
+assert 'purchase_inventory_items == true' in swift['TXLedgerV33.swift']
+assert 'preservingStock ? "purchase_inventory_items" : "purchase_items"' in swift['LedgerViewModel.swift']
+assert '编辑采购商品（保留盘点）' in swift['TXPurchaseItemsPanel.swift']

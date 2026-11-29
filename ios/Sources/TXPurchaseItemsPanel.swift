@@ -139,6 +139,7 @@ struct TXPurchaseItemsPanel: View {
     let order: PurchaseOrderRow
     let bookID: String
     @State private var authorized = ""
+    @State private var preservingStock = false
     @State private var editing = false
     @State private var working = false
     @State private var message = ""
@@ -155,15 +156,25 @@ struct TXPurchaseItemsPanel: View {
     }
     private func verify() async {
         let original = key
-        authorized = ""
-        guard eligible, await model.v33Capability("purchase_items"), key == original, !Task.isCancelled else { return }
-        authorized = original
+        authorized = ""; preservingStock = false
+        guard eligible else { return }
+        let independent = await model.v33Capability("purchase_items")
+        guard key == original, !Task.isCancelled else { return }
+        if independent { authorized = original; return }
+        let inventory = await model.v33Capability("purchase_inventory_items")
+        guard inventory, key == original, !Task.isCancelled else { return }
+        preservingStock = true; authorized = original
     }
     var body: some View {
         VStack(alignment:.leading,spacing:4) {
             if eligible && authorized == key, let target = TXPurchaseItemsTarget.from(order:order,snapshot:model.snapshot) {
-                Button("编辑采购商品（新增／删除／更换）") { selection = target; editing = true }
-                    .buttonStyle(.borderedProminent).disabled(!active)
+                Button(preservingStock ? "编辑采购商品（保留盘点）" : "编辑采购商品（新增／删除／更换）") {
+                    selection = target; editing = true
+                }.buttonStyle(.borderedProminent).disabled(!active)
+                if preservingStock {
+                    Text("保存前校验本日及后续库存的可售数量，原剩余、损耗和手工价格不改。库存及成本按同步后的明细重新推导。")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
             }
             if eligible && !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
@@ -171,13 +182,13 @@ struct TXPurchaseItemsPanel: View {
         .onChange(of:scope) { _ in editing = false; selection = nil; message = "" }
         .sheet(isPresented:$editing) {
             if let target = selection {
-                TXPurchaseItemsForm(target:target,snapshot:model.snapshot) { edited in
+                TXPurchaseItemsForm(target:target,snapshot:model.snapshot,preservingStock:preservingStock) { edited in
                     editing = false; selection = nil
                     guard active, edited.matches(model.snapshot,date:order.date) else { message = "记录已变化，请重新核对"; return }
-                    let original = scope
+                    let original = scope, stockMode = preservingStock
                     working = true
                     Task {
-                        let result = await model.v52SubmitPurchaseItems(edited,date:order.date,expectedScope:original)
+                        let result = await model.v52SubmitPurchaseItems(edited,date:order.date,expectedScope:original,preservingStock:stockMode)
                         working = false
                         if original == scope { message = result; await verify() }
                     }
@@ -193,9 +204,10 @@ private struct TXPurchaseItemsForm: View {
     @State private var fruitID = ""
     @State private var confirm = false
     let snapshot: ReadOnlySnapshot
+    let preservingStock: Bool
     let onSave: (TXPurchaseItemsTarget) -> Void
-    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
-        _target = State(initialValue:target); self.snapshot = snapshot; self.onSave = onSave
+    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,preservingStock:Bool = false,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
+        _target = State(initialValue:target); self.snapshot = snapshot; self.preservingStock = preservingStock; self.onSave = onSave
     }
     private var fruits: [SyncEvent] {
         snapshot.records.values.filter { $0.tableName == "fruit" && TXFundDataAdapter.number($0.payload["enabled"]) == 1 }
@@ -242,6 +254,10 @@ private struct TXPurchaseItemsForm: View {
                 TextField("备注",text:$target.remark)
                 Text("采购合计 " + NSDecimalNumber(decimal:target.total).stringValue).bold()
                 Text("至少保留一项商品。更换商品生成新明细身份，原明细删除；采购人、日期不变。仅独立测试采购。").font(.caption)
+                if preservingStock {
+                    Text("剩余库存、损耗、手工成本和零售价不修改；若盘点超过修改后的可售数量，服务器将拒绝保存。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
                 Button("保存修改") { confirm = true }.disabled(!target.valid)
             }
             .navigationTitle("编辑采购商品")

@@ -21,6 +21,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var purchase_plan_delete: Bool? = nil
     var purchase_plan_edit: Bool? = nil
     var purchase_items: Bool? = nil
+    var purchase_inventory_items: Bool? = nil
     var business_linked_delete: Bool? = nil
     var business_linked_reentry: Bool? = nil
     let inventory_autosave: Bool?
@@ -29,6 +30,12 @@ struct TXLedgerV33Capabilities: Decodable {
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "purchase_inventory_items" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                purchase_inventory_items == true
+        }
         if feature == "purchase_items" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -405,7 +412,7 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
-        if feature == "purchase_items" {
+        if ["purchase_items","purchase_inventory_items"].contains(feature) {
             return body.purchase_items?.valid == true && body.purchase_plan_edit == nil &&
                 body.purchase_plan_delete == nil && body.business_linked_reentry == nil &&
                 body.business_linked_delete == nil && body.business_restore == nil &&
@@ -517,7 +524,7 @@ struct TXLedgerV33Receipt: Codable {
     var customer_changes: [CustomerChange]? = nil
     var deletion_operation_id: String? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
-        if feature == "purchase_items" {
+        if ["purchase_items","purchase_inventory_items"].contains(feature) {
             guard p.matchesFeature, p.feature == feature, let t = p.body.purchase_items,
                   ["committed","already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -693,7 +700,7 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
-        if feature == "purchase_items" {
+        if ["purchase_items","purchase_inventory_items"].contains(feature) {
             guard let target = p.body.purchase_items else { return false }
             return target.readback(snapshot, date: date)
         }

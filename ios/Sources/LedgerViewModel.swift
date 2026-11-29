@@ -1206,7 +1206,8 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
-    func v52SubmitPurchaseItems(_ target: TXPurchaseItemsTarget, date: String, expectedScope: String) async -> String {
+    func v52SubmitPurchaseItems(_ target: TXPurchaseItemsTarget, date: String, expectedScope: String,
+                                 preservingStock: Bool = false) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
                   TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
@@ -1214,7 +1215,13 @@ extension LedgerViewModel {
                   target.matches(snapshot, date: date) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_items = target
-            return try await v33Run(.init(feature: "purchase_items", body: body,
+            if preservingStock {
+                guard try TXInventory094DraftStore.load(scope: expectedScope).isEmpty,
+                      try TXInventory095PriceStore.load(scope: expectedScope).isEmpty else {
+                    return "请先保存或核对本机库存、成本和零售价草稿，再修改采购历史"
+                }
+            }
+            return try await v33Run(.init(feature: preservingStock ? "purchase_inventory_items" : "purchase_items", body: body,
                 stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
@@ -1251,7 +1258,7 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
