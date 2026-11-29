@@ -13,6 +13,7 @@ struct TXLedgerV33Capabilities: Decodable {
     let basic_partner: Bool?
     var basic_delete: Bool? = nil
     var profit_rules: Bool? = nil
+    var formal_profit_rules_v56: Bool? = nil
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var purchase_history: Bool? = nil
@@ -31,6 +32,11 @@ struct TXLedgerV33Capabilities: Decodable {
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "profit_rules", scope == "formal" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" &&
+                formal_profit_rules_v56 == true
+        }
         if feature == "business_metadata" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
