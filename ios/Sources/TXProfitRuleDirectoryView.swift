@@ -93,7 +93,7 @@ struct TXProfitRuleDirectoryView: View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")
-                Text(canEdit ? "测试账本：整组修改默认比例，合计100%，只选择一个资金中心。" : "当前默认比例只读；不修改历史利润分配。")
+                Text(canEdit ? "整组修改默认比例，合计100%，只选择一个资金中心。仅在服务端授权且无历史业务时允许。" : "当前默认比例只读；不修改历史利润分配。")
                     .font(.caption).foregroundColor(.secondary)
                 if canManageRules {
                     Button("新增／修改／删除利润规则") { lifecycleEditing = true }
