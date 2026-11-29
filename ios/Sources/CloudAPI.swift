@@ -51,6 +51,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/settlements/capabilities"
             || path == "/api/v1/ledger-v33/capabilities"
             || path == "/api/v1/ledger-v33/business/unified-eligibility-v60"
+            || path == "/api/v1/ledger-v33/business/linked-edit-preview-v61"
             || path == "/api/v1/ledger-v33/funds/balance"
             || path.hasPrefix("/api/v1/ledger-v33/operations/")
             || path.hasPrefix("/api/v1/settlements/operations/")
@@ -85,6 +86,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/business/counts-formal-v57"
             || path == "/api/v1/ledger-v33/business/details-formal-v58"
             || path == "/api/v1/ledger-v33/business/unified-formal-v59"
+            || path == "/api/v1/ledger-v33/business/linked-edit-formal-v61"
         guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
@@ -385,9 +387,17 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                     URLQueryItem(name: "expected_row_version", value: String(version))]))
     }
 
+    func v61LinkedEditPreview(token: String, bookID: String, date: String, recordID: String) async throws -> TXBusinessLinkedEditV61Preview {
+        guard UUID(uuidString: bookID) != nil, BusinessDates.parse(date) != nil, !recordID.isEmpty else { throw TXSettlementAtomicError.scope }
+        return try decode(TXBusinessLinkedEditV61Preview.self, from: await request("GET",
+            "/api/v1/ledger-v33/business/linked-edit-preview-v61", token: token,
+            query: [URLQueryItem(name: "book_id", value: bookID), URLQueryItem(name: "day", value: date),
+                    URLQueryItem(name: "record_sync_id", value: recordID)]))
+    }
+
     func v33Commit(token: String, proposal: TXLedgerV33Proposal, formalRules: Bool = false) async throws -> TXLedgerV33Receipt {
         guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
-        let endpoints = ["business_unified_v59": "business/unified-formal-v59", "business_details_v58": "business/details-formal-v58", "business_counts_v57": "business/counts-formal-v57", "business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
+        let endpoints = ["business_linked_edit_v61": "business/linked-edit-formal-v61", "business_unified_v59": "business/unified-formal-v59", "business_details_v58": "business/details-formal-v58", "business_counts_v57": "business/counts-formal-v57", "business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
                          "profit": "profit/save", "cutoff": "funds/cutoff", "undo": "funds/undo"]
         guard !formalRules || proposal.feature == "profit_rules",
               let endpoint = formalRules ? "basic/profit-rules-formal-v56" : endpoints[proposal.feature] else { throw TXSettlementAtomicError.scope }

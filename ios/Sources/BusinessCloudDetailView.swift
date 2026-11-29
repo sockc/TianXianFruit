@@ -462,6 +462,7 @@ struct TXInlineBusinessHistory: View {
                 }
             }
             if let record {
+                TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date)
                 TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date)
                 TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date)
                 TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date)
@@ -925,6 +926,159 @@ private struct TXFormalBusinessUnifiedPanel: View {
         .confirmationDialog("确认保存营业资料？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+
+/// Revision-bound manual NATURAL/OVERNIGHT correction. Imported bills remain
+/// in the established V4 bill route. This does not rewrite other sale fields.
+private struct TXFormalLinkedBusinessEditPanel: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let record: SyncEvent
+    let bookID: String
+    let date: String
+    @State private var authorized = false
+    @State private var preview: TXBusinessLinkedEditV61Preview?
+    @State private var lines: [TXBusinessV2CollectorInput] = []
+    @State private var working = false
+    @State private var confirm = false
+    @State private var message = ""
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var enabled: Bool {
+        authorized && model.selectedBookID == bookID && model.selectedBook?.role == "OWNER" &&
+        !model.isUsingCachedAuthorization && !model.isBusy && !model.isCustomerBusy &&
+        !model.isLedgerV33Busy && !model.v33HasPending && model.customerError == nil
+    }
+    private var target: TXBusinessLinkedEditV61Target? {
+        guard let preview, preview.source.matches(ledger: model.snapshot, customer: model.customerSnapshot,
+                cursor: model.customerCursor, date: date), preview.source.record_sync_id == record.syncId else { return nil }
+        let events = Array(model.customerSnapshot.events.values)
+        var requests: [TXBusinessV2Natural] = []
+        var adjusted: [TXBusinessHistoryCollector] = []
+        for line in lines {
+            guard let s = preview.source.sources.first(where: { $0.id == line.partner }),
+                  let req = try? line.request(previousRevision: s.previous_revision, followingRevision: s.following_revision),
+                  let reference = TXBusinessOvernightReferencePolicy.reference(events, businessDate: date, partner: line.partner),
+                  let amounts = try? TXBusinessV2Preparation.adjusted(req, previous: reference.previous, following: reference.following),
+                  amounts.count == 3, amounts.reduce(0,+) > 0 else { return nil }
+            requests.append(req)
+            adjusted.append(.init(partner_sync_id: line.partner, wechat: BusinessCommitPolicy.money(amounts[0]),
+                alipay: BusinessCommitPolicy.money(amounts[1]), cash: BusinessCommitPolicy.money(amounts[2])))
+        }
+        let value = TXBusinessLinkedEditV61Target(source: preview.source, natural: requests, collectors: adjusted)
+        return value.valid ? value : nil
+    }
+    private func load() async {
+        guard enabled, !working else { return }
+        working = true
+        defer { working = false }
+        do {
+            let result = try await model.v61LinkedEditPreview(date: date, recordID: record.syncId, expectedScope: scope)
+            guard result.source.record_sync_id == record.syncId else { return }
+            lines = result.natural.map { n in
+                var line = TXBusinessV2CollectorInput()
+                line.partner = n.partnerSyncID
+                line.wechat.natural = n.wechat; line.alipay.natural = n.alipay; line.cash.natural = n.cash
+                line.wechat.deduct = n.deductWechat; line.alipay.deduct = n.deductAlipay; line.cash.deduct = n.deductCash
+                line.acknowledge(previous: n.previousRevision, following: n.followingRevision)
+                return line
+            }
+            preview = result; message = ""
+        } catch { message = error.localizedDescription }
+    }
+    private func submit() async {
+        guard enabled, !working, let target else { return }
+        working = true
+        defer { working = false }
+        message = await model.v61SubmitLinkedEdit(target, date: date, expectedScope: scope)
+        if !model.v33HasPending && target.ledgerReadback(model.snapshot, date: date) { preview = nil; lines = [] }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if preview == nil {
+                if authorized { Button("更正自然日及凌晨收款") { Task { await load() } }.disabled(!enabled || working) }
+            } else {
+                Text("自然日收款 · 非扣减后营业额").font(.subheadline.bold())
+                ForEach($lines) { $line in
+                    TXLinkedEditCollectorRow(line: $line, date: date, events: Array(model.customerSnapshot.events.values))
+                        .disabled(!enabled || working || target == nil && preview?.source.expected_row_version != record.rowVersion)
+                }
+                TXCompactMetric(title: "调整后本摊营业额",
+                    value: target.map { NSDecimalNumber(decimal: $0.collectors.compactMap(\.amounts).flatMap { $0 }.reduce(Decimal.zero,+)).stringValue } ?? "待核对", tint: .green)
+                Text("原收款人、位置、时间、费用、客户数保持不变。若有关联账单或次日依赖，服务器拒绝覆盖。")
+                    .font(.caption2).foregroundColor(.secondary)
+                Button { confirm = true } label: {
+                    Text("保存收款修改").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
+                }.buttonStyle(.borderedProminent).disabled(!enabled || working || target == nil)
+                Button("取消编辑") { preview = nil; lines = [] }.disabled(working)
+            }
+            if working { ProgressView().font(.caption) }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
+        }
+        .task(id: scope) { authorized = await model.v33Capability("business_linked_edit_v61") }
+        .confirmationDialog("确认保存自然日及凌晨收款？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("确认保存") { Task { await submit() } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+private struct TXLinkedEditCollectorRow: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    @Binding var line: TXBusinessV2CollectorInput
+    let date: String
+    let events: [CustomerChangeEvent]
+    private var reference: TXBusinessOvernightReferencePolicy.Reference? {
+        TXBusinessOvernightReferencePolicy.reference(events, businessDate: date, partner: line.partner)
+    }
+    private func values(_ morning: TXBusinessOvernightReferencePolicy.Morning?) -> [Int64?] {
+        if case .recorded(let a)? = morning { return [a.wechat,a.alipay,a.cash] }
+        return [nil,nil,nil]
+    }
+    private func toggle(_ value: Int64?, _ flag: Binding<Bool>) -> some View {
+        Button { if let value, value > 0 { flag.wrappedValue.toggle() } } label: {
+            Text(value.map(BusinessCommitPolicy.money) ?? "—")
+                .foregroundColor(value == nil || value == 0 ? .secondary : (flag.wrappedValue ? .green : .red))
+                .font(.caption.bold()).frame(maxWidth: .infinity)
+        }.buttonStyle(.plain).disabled(value == nil || value == 0)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(model.snapshot.records["partner|" + line.partner]?.payload["name"]?.text ?? "收款人").font(.caption.bold())
+            HStack(spacing: 4) {
+                TXReceiptChannelInput(label: "微信", value: $line.wechat.natural, compact: true)
+                TXReceiptChannelInput(label: "支付宝", value: $line.alipay.natural, compact: true)
+                TXReceiptChannelInput(label: "现金", value: $line.cash.natural, compact: true)
+            }
+            let previous = values(reference?.previous)
+            if previous.contains(where: { $0 != nil && $0 != 0 }) {
+                Text("昨日凌晨 · 绿扣减 / 红不扣").font(.caption2)
+                HStack(spacing: 4) {
+                    toggle(previous[0],$line.wechat.deduct)
+                    toggle(previous[1],$line.alipay.deduct)
+                    toggle(previous[2],$line.cash.deduct)
+                }
+            }
+            let following = values(reference?.following)
+            Button {
+                if !line.replaceFollowing {
+                    line.wechat.morning = following[0].map(BusinessCommitPolicy.money) ?? ""
+                    line.alipay.morning = following[1].map(BusinessCommitPolicy.money) ?? ""
+                    line.cash.morning = following[2].map(BusinessCommitPolicy.money) ?? ""
+                }
+                line.replaceFollowing.toggle()
+            } label: {
+                Text(line.replaceFollowing ? "取消本次凌晨修改" : "本次凌晨 · " + following.map { $0.map(BusinessCommitPolicy.money) ?? "—" }.joined(separator: " / ")).font(.caption)
+            }
+            if line.replaceFollowing {
+                HStack(spacing: 4) {
+                    TXReceiptChannelInput(label: "微信", value: $line.wechat.morning, compact: true)
+                    TXReceiptChannelInput(label: "支付宝", value: $line.alipay.morning, compact: true)
+                    TXReceiptChannelInput(label: "现金", value: $line.cash.morning, compact: true)
+                }
+                Text("留空未确认，0 为确认零").font(.caption2)
+            }
         }
     }
 }

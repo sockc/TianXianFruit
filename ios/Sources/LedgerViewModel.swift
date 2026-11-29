@@ -1045,6 +1045,43 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v61LinkedEditPreview(date: String, recordID: String, expectedScope: String) async throws -> TXBusinessLinkedEditV61Preview {
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+              !isBusy, !isCustomerBusy, !isLedgerV33Busy, !v33HasPending,
+              let token = accessToken, let book = selectedBookID,
+              await v33Capability("business_linked_edit_v61"), token == accessToken,
+              expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? "")
+        else { throw TXSettlementAtomicError.scope }
+        await refresh(forceFull: true)
+        await refreshCustomer(forceFull: true)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              !isUsingCachedAuthorization, errorMessage == nil, customerError == nil,
+              customerOvernightCovered, customerAPIAvailable, customerSyncedAt != nil,
+              !isBusy, !isCustomerBusy else { throw TXSettlementAtomicError.stale }
+        let preview = try await api.v61LinkedEditPreview(token: token, bookID: book, date: date, recordID: recordID)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              preview.source.record_sync_id == recordID,
+              preview.source.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+        else { throw TXSettlementAtomicError.stale }
+        return preview
+    }
+
+    func v61SubmitLinkedEdit(_ target: TXBusinessLinkedEditV61Target, date: String, expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  errorMessage == nil, customerError == nil, customerOvernightCovered, customerAPIAvailable,
+                  !isBusy, !isCustomerBusy, !v33HasPending, target.valid,
+                  target.source.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+            else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.business_linked_edit_v61 = target
+            return try await v33Run(.init(feature: "business_linked_edit_v61", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v59SubmitBusinessUnified(_ target: TXBusinessUnifiedV59Target, date: String,
                                  expectedScope: String) async -> String {
         do {
@@ -1376,12 +1413,14 @@ extension LedgerViewModel {
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let formalUnifiedReadbackOnly = recovering && p.feature == "business_unified_v59" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
-        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        let formalLinkedEditReadbackOnly = recovering && p.feature == "business_linked_edit_v61" && cap.scope == "formal" &&
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59"].contains(p.feature) {
+            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1419,6 +1458,11 @@ extension LedgerViewModel {
                 guard customerError == nil, customerOvernightCovered, !isCustomerBusy,
                       target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: p.body.date)
                       else { throw TXSettlementAtomicError.stale }
+            }
+            if let target = p.body.business_linked_edit_v61 {
+                guard customerError == nil, customerOvernightCovered, !isCustomerBusy,
+                      target.source.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: p.body.date)
+                else { throw TXSettlementAtomicError.stale }
             }
             if let target = p.body.business_unified_v59 {
                 guard let row = snapshot.records["store_daily_record|" + target.record_sync_id],
@@ -1467,7 +1511,7 @@ extension LedgerViewModel {
         guard stillScoped(), receipt.readback(p, snapshot: snapshot, cursor: currentCursor) else {
             return "服务端已提交，等待原操作同步回读；本地草稿保留，不能重复提交"
         }
-        if ["business_linked_delete","business_linked_reentry","business_metadata"].contains(p.feature) {
+        if ["business_linked_delete","business_linked_reentry","business_metadata","business_linked_edit_v61"].contains(p.feature) {
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
             await refreshCustomer(forceFull: true)
             guard stillScoped(), errorMessage == nil, customerError == nil, !isCustomerBusy,

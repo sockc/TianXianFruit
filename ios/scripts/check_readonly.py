@@ -1043,3 +1043,11 @@ assert 'func v60UnifiedEligibility' in swift["LedgerViewModel.swift"]
 assert 'result.record_sync_id == recordID, result.row_version == version' in swift["LedgerViewModel.swift"]
 assert 'version != record.rowVersion || !receiptEditable' in swift["BusinessCloudDetailView.swift"]
 print("Build 113 record-scoped business eligibility guard PASS")
+
+# Build 114 independent linked formal amount correction and dual readback.
+assert 'business_linked_edit_v61 == true' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/business/linked-edit-preview-v61"' in regular
+assert '"/api/v1/ledger-v33/business/linked-edit-formal-v61"' in regular
+assert 'formalLinkedEditReadbackOnly' in swift["LedgerViewModel.swift"]
+assert 'TXFormalLinkedBusinessEditPanel(record: record' in swift["BusinessCloudDetailView.swift"]
+print("Build 114 isolated linked edit and dual readback guard PASS")
