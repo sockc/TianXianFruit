@@ -60,6 +60,23 @@ final class TXFormalLedgerAccessTests: XCTestCase {
             from: JSONSerialization.data(withJSONObject: raw))
         for feature in features { XCTAssertFalse(missingCaps.allows(feature, book: test), feature) }
     }
+    func testV56FormalRuleCapabilityIsIndependentAndOwnerOnly() throws {
+        let raw = """
+        {"version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"formal_profit_rules_v56":true,"profit_rules":false,"basic_delete":true,"rule_set":true,"partner_create":true}
+        """
+        let caps = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.utf8))
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        XCTAssertTrue(caps.allows("profit_rules", book: owner))
+        XCTAssertFalse(caps.allows("profit_rules", book: formal))
+        XCTAssertFalse(caps.allows("profit_rules", book: test))
+        XCTAssertFalse(caps.allows("profit_rules", book: nil))
+        for role in ["VIEWER", "SUPERADMIN"] {
+            XCTAssertFalse(caps.allows("profit_rules", book: CloudBook(id: owner.id, name: owner.name, role: role, deleted: false, purged: false)))
+        }
+        for feature in ["basic_delete", "rule_set", "partner_create"] { XCTAssertFalse(caps.allows(feature, book: owner)) }
+        let disabled = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_profit_rules_v56\":true", with: "\"formal_profit_rules_v56\":false").utf8))
+        XCTAssertFalse(disabled.allows("profit_rules", book: owner))
+    }
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}
