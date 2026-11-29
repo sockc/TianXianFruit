@@ -41,6 +41,70 @@ struct TXReceiptChannelInput: View {
     }
 }
 
+/// Business-only clock control. Confirming changes the existing HH:mm binding;
+/// opening or cancelling the picker never rewrites a draft or its date.
+struct TXBusinessClockInput: View {
+    let label: String
+    @Binding var value: String
+    let fallback: String
+    @State private var showing = false
+    @State private var picked = Date()
+
+    private var calendar: Calendar { BusinessDates.calendar }
+    private func seed() {
+        let initial = BusinessCollectorDraftPolicy.validClock(value) ? value : fallback
+        let parts = initial.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { picked = Date(); return }
+        picked = calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
+    }
+
+    var body: some View {
+        Button {
+            seed()
+            showing = true
+        } label: {
+            Text(value.isEmpty ? fallback : value)
+                .font(.subheadline.monospacedDigit())
+                .foregroundColor(value.isEmpty ? .secondary : .primary)
+                .frame(minWidth: 54, minHeight: 34)
+                .background(Color(UIColor.systemBackground), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(value.isEmpty ? "未填写" : value)
+        .sheet(isPresented: $showing) {
+            NavigationView {
+                VStack {
+                    DatePicker(label, selection: $picked, displayedComponents: .hourAndMinute)
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .environment(\.locale, Locale(identifier: "en_GB"))
+                        .environment(\.calendar, calendar)
+                        .environment(\.timeZone, calendar.timeZone)
+                    Spacer()
+                }
+                .navigationTitle(label)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showing = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("确定") {
+                            let components = calendar.dateComponents([.hour, .minute], from: picked)
+                            if let hour = components.hour, let minute = components.minute {
+                                value = String(format: "%02d:%02d", hour, minute)
+                            }
+                            showing = false
+                        }
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
+        }
+    }
+}
+
 struct TXBusinessReceiptSummaryView: View {
     let lines: [BusinessCollectorDraftLine]
     private var summary: TXBusinessReceiptTotals? {

@@ -982,3 +982,13 @@ assert '"/api/v1/ledger-v33/basic/profit-rules-formal-v56"' in regular
 assert 'formalRuleReadbackOnly' in swift["LedgerViewModel.swift"]
 assert 'formalRules: p.feature == "profit_rules" && cap.scope == "formal"' in swift["LedgerViewModel.swift"]
 print("Build 106 formal rule capability and exact endpoint guard PASS")
+
+# Build 107: business-only UI changes, preserve source acknowledgements and original submit paths.
+assert 'struct TXBusinessClockInput: View' in swift["AndroidEntryComponents.swift"]
+assert 'DatePicker(label, selection: $picked, displayedComponents: .hourAndMinute)' in swift["AndroidEntryComponents.swift"]
+assert 'TXBusinessClockInput(label: "实际开摊时间", value: $startTime' in swift["BusinessLocalEntryView.swift"]
+assert 'TXBusinessClockInput(label: "实际开摊时间", value: $draft.start' in v2editor
+assert 'if stores.count == 1, let store = stores.first' in business_ui85
+assert 'Button { changeFollowing(!line.replaceFollowing) }' in v2editor
+assert 'guard sourceMatches else { return }' in v2editor
+print("Build 107 business input presentation and preserved source guard PASS")

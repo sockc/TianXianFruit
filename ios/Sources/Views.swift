@@ -562,13 +562,23 @@ private struct BusinessPage: View {
     }
     private var v2EntryMenu: some View {
         let available = Set(v2NewStores)
-        return Menu {
-            ForEach(model.snapshot.testStores.filter { available.contains($0.id) }) { store in
-                Button(store.name) { openV2(storeID: store.id, name: store.name) }
+        let stores = model.snapshot.testStores.filter { available.contains($0.id) }
+        return Group {
+            if stores.count == 1, let store = stores.first {
+                Button {
+                    openV2(storeID: store.id, name: store.name)
+                } label: {
+                    Label("新增营业记录", systemImage: "plus").font(.caption.bold()).lineLimit(1)
+                }
+            } else {
+                Menu {
+                    ForEach(stores) { store in
+                        Button(store.name) { openV2(storeID: store.id, name: store.name) }
+                    }
+                } label: {
+                    Label("新增营业记录", systemImage: "plus").font(.caption.bold()).lineLimit(1)
+                }
             }
-        } label: {
-            Label("新增营业记录", systemImage: "plus")
-                .font(.caption.bold()).lineLimit(1)
         }
         .buttonStyle(.borderedProminent)
         .disabled(available.isEmpty || !canEnterBusiness)
@@ -798,13 +808,13 @@ private struct BusinessPage: View {
 
     private var historyContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            businessSummary
             businessPositionBar
             businessPermissionNotice
             businessRecoverySection
-            businessFilters
             businessDraftSection
+            businessSummary
             businessRecordList
+            businessFilters
             TXBusinessRestorePanel(date: selectedKey)
             TXBusinessLinkedReentryPanel(date: selectedKey)
             businessInventoryAndHistory

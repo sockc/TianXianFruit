@@ -516,6 +516,7 @@ struct TXBusinessV2DraftEditor: View {
                 onRemove: draft.collectors.count > 1 ? {
                     draft.collectors.removeAll { $0.id == line.id }
                 } : nil)
+            if line.id != draft.collectors.last?.id { Divider() }
         }
     }
 
@@ -528,9 +529,9 @@ struct TXBusinessV2DraftEditor: View {
                     ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
                 }.pickerStyle(.menu).lineLimit(1)
             }
-            HStack {
-                TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening)
-                TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing)
+            HStack(spacing: 5) {
+                TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening, compact: true)
+                TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing, compact: true)
             }
         }
     }
@@ -547,22 +548,17 @@ struct TXBusinessV2DraftEditor: View {
     private var header: some View {
         card {
             HStack {
-                Text("营业 · " + scope.date).font(.subheadline.bold())
+                Text("营业").font(.headline)
                 Spacer()
+                Text(scope.date).font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
             }
             HStack(spacing: 5) {
                 Text(scope.storeName).font(.subheadline.bold()).lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 3)
-                TextField("开摊", text: $draft.start)
-                    .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.center)
-                    .font(.subheadline).textFieldStyle(.roundedBorder).frame(width: 60)
-                    .accessibilityLabel("实际开摊时间")
+                TXBusinessClockInput(label: "实际开摊时间", value: $draft.start, fallback: "16:00")
                 Text("—").foregroundColor(.secondary)
-                TextField("收摊", text: $draft.end)
-                    .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.center)
-                    .font(.subheadline).textFieldStyle(.roundedBorder).frame(width: 60)
-                    .accessibilityLabel("实际收摊时间")
+                TXBusinessClockInput(label: "实际收摊时间", value: $draft.end, fallback: "23:59")
             }.disabled(editorLocked)
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
             HStack {
@@ -637,8 +633,9 @@ struct TXBusinessV2DraftEditor: View {
         VStack(alignment: .leading, spacing: 7) {
             header
             receiptCard
-            billCard
+            if billPlan != nil || billReserved != nil { billCard }
             card { costFields }.disabled(editorLocked)
+            if billPlan == nil && billReserved == nil { billCard }
             submission
         }
     }
@@ -793,8 +790,13 @@ private struct TXBusinessV2CollectorEditor: View {
                 } else {
                     let next = amounts(reference.following)
                     if next.contains(where: { $0 != nil }) {
-                        Text("云端本次凌晨： " + next.map { $0.map(BusinessCommitPolicy.money) ?? "未确认" }.joined(separator: " / "))
-                            .font(.caption2).foregroundColor(.secondary)
+                        HStack(spacing: 5) {
+                            ForEach(Array(next.enumerated()), id: \.offset) { item in
+                                Text(item.element.map(BusinessCommitPolicy.money) ?? "—")
+                                    .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }.accessibilityLabel("云端本次凌晨： " + next.map { $0.map(BusinessCommitPolicy.money) ?? "未确认" }.joined(separator: " / "))
                     }
                     if let pair = sourcePair, !sourceMatches {
                         Text("首次录入或来源已变化，请核对云端金额。")
@@ -803,8 +805,15 @@ private struct TXBusinessV2CollectorEditor: View {
                             line.acknowledge(previous: pair.0.revision, following: pair.1.revision)
                         }.font(.caption)
                     }
-                    Toggle("本次凌晨收款", isOn: Binding(get: { line.replaceFollowing }, set: changeFollowing))
-                        .font(.caption).disabled(!sourceMatches)
+                    Button { changeFollowing(!line.replaceFollowing) } label: {
+                        HStack(spacing: 4) {
+                            Text("本次凌晨收款").foregroundColor(.primary)
+                            Spacer()
+                            Text(line.replaceFollowing ? "正在录入" : "录入 / 修改")
+                            Image(systemName: line.replaceFollowing ? "chevron.up" : "chevron.down")
+                        }.font(.caption)
+                    }.buttonStyle(.plain).disabled(!sourceMatches)
+                    .accessibilityValue(line.replaceFollowing ? "正在录入" : "未修改")
                     if line.replaceFollowing {
                         HStack(spacing: 5) {
                             TXReceiptChannelInput(label: "微信", value: $line.wechat.morning, compact: true)

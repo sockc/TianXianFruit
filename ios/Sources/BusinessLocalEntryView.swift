@@ -442,21 +442,9 @@ struct BusinessLocalEntryView: View {
 
     private var timeFields: some View {
         HStack(spacing: 3) {
-            TextField("16:00", text: $startTime)
-                .keyboardType(.numbersAndPunctuation)
-                .multilineTextAlignment(.center)
-                .font(.subheadline)
-                .frame(width: 59)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("实际开摊时间")
+            TXBusinessClockInput(label: "实际开摊时间", value: $startTime, fallback: "16:00")
             Text("—").foregroundColor(.secondary)
-            TextField("00:10", text: $endTime)
-                .keyboardType(.numbersAndPunctuation)
-                .multilineTextAlignment(.center)
-                .font(.subheadline)
-                .frame(width: 59)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("实际收摊时间")
+            TXBusinessClockInput(label: "实际收摊时间", value: $endTime, fallback: "23:59")
         }.fixedSize(horizontal: true, vertical: false)
     }
 
@@ -530,6 +518,7 @@ struct BusinessLocalEntryView: View {
                     TXBusinessOvernightReferenceView(date: dateKey, partner: line.partnerSyncID)
                 }
                 .padding(.vertical, 2)
+                if line.id != lines.last?.id { Divider() }
             }
             if lines.count < 12 {
                 Button {
@@ -701,7 +690,8 @@ struct BusinessLocalEntryView: View {
                 inlineCard("营业位置与时间") { locationFields }
                 inlineCard("营业收款") { receiptFields }
                 inlineCard("日常开销与利润依据") { costFields }
-                inlineCard("备注") { remarkFields }
+                DisclosureGroup("备注与录入说明") { remarkFields }
+                    .font(.caption)
             }.disabled(submitting || !scopeMatches)
             submissionFields
         }
