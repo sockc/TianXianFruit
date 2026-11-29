@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/ios-integration-v1.0.0
+      - feature/joint-v1.4.7.136-build104-acceptance
   workflow_dispatch:
     inputs:
       publish_release:
