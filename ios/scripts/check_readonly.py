@@ -578,8 +578,14 @@ assert '"同步异常"' in swift['Views.swift']
 assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseChanged(attempt)' in swift['PurchaseWorkspaceView.swift']
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
-assert 'MARKETING_VERSION: "1.0.5"' in project
-assert 'CURRENT_PROJECT_VERSION: "105"' in project
+# Read centralized version metadata; old UI guards must not pin each new build.
+import re
+marketing_versions = re.findall(r'^\s*MARKETING_VERSION:\s*"(\d+\.\d+\.\d+)"\s*$', project, re.M)
+build_versions = re.findall(r'^\s*CURRENT_PROJECT_VERSION:\s*"(\d+)"\s*$', project, re.M)
+assert len(marketing_versions) == 1, marketing_versions
+assert len(build_versions) == 1, build_versions
+assert tuple(map(int, marketing_versions[0].split("."))) >= (1, 0, 5)
+assert int(build_versions[0]) >= 105
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -629,7 +635,7 @@ assert 'TXPageDateHeader(title: "营业", date: $model.workDate)' in swift["View
 assert 'TXPageDateHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
 assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
-assert 'MARKETING_VERSION: "1.0.5"' in project
+assert tuple(map(int, marketing_versions[0].split("."))) >= (1, 0, 1)
 print("V1.0.1 UI parity shared operating date guard PASS")
 
 assert "Button(action: openInlineEditor)" in swift["PurchaseWorkspaceView.swift"]
