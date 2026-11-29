@@ -185,6 +185,7 @@ struct TXHistoryBillPreview: View {
     @EnvironmentObject private var model: LedgerViewModel
     let recordSyncID: String
     let bookID: String
+    var inline = false
     @State private var partner = ""
     @State private var choose = false
     @State private var reading = false
@@ -214,7 +215,8 @@ struct TXHistoryBillPreview: View {
     private var ready: Bool { permitted && (allowed || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true) && !storageFailed && reserved == nil && !working &&
         model.customerOvernightCovered && model.customerAPIAvailable &&
         model.customerError == nil && !model.isCustomerBusy && !model.isBusy &&
-        model.customerSyncedAt != nil && model.errorMessage == nil && model.lastSyncAt != nil }
+        model.customerSyncedAt != nil && model.errorMessage == nil && model.lastSyncAt != nil &&
+        !model.v33HasPending && !model.isLedgerV33Busy && !model.isBusinessCommitBusy }
     private func loadReservation() {
         guard model.selectedBookID == bookID else { return }
         do { reserved = try TXHistoryBillV4Outbox().load(bookID:bookID,recordID:recordSyncID) }
@@ -229,6 +231,7 @@ struct TXHistoryBillPreview: View {
         await model.refreshCustomer(forceFull:true)
         guard model.selectedBookID == bookID, model.account?.username == user else { return }
         authorization = try? await model.historyBillV4Authorization(bookID:bookID)
+        if partner.isEmpty && partners.count == 1, let only = partners.first { partner = only }
     }
     private func send() async {
         guard ready,allowed,let prepared,let batch,prepared.permits(model.account,model.selectedBook) else { return }
@@ -253,7 +256,7 @@ struct TXHistoryBillPreview: View {
                     Button("查询原联合操作") { Task { await recover() } }.disabled(working)
                 } else { Text("需使用原提交账号查询").font(.caption).foregroundColor(.secondary) }
             } else if allowed,prepared != nil {
-                Button("联合覆盖历史营业与客户交易") { showSend = true }.disabled(!ready || reading)
+                Button("保存账单补录") { showSend = true }.disabled(!ready || reading)
             } else {
                 Text("V4 未授权或尚未生成补录方案。").font(.caption).foregroundColor(.secondary)
             }
@@ -304,8 +307,7 @@ struct TXHistoryBillPreview: View {
     private func line(_ title:String,_ before:Int64,_ after:Int64) -> some View {
         HStack { Text(title);Spacer();Text(money(before)+" → "+money(after)).font(.caption.monospacedDigit()) }
     }
-    var body: some View {
-        Form {
+    @ViewBuilder private var content: some View {
             Section(header:Text("历史营业 · 账单补录")) {
                 Text((record?.payload["date"]?.text ?? "")+" · "+(record?.payload["store_name"]?.text ?? ""))
                 Picker("账单收款人",selection:$partner) {
@@ -330,7 +332,7 @@ struct TXHistoryBillPreview: View {
                         }
                     }
                     Text("\(batch.files.count) 份文件 · \(batch.rows.count) 笔去重交易").font(.caption)
-                    Button("计算历史补录差额",action:calculate).disabled(!ready || confirmed.isEmpty || reading)
+                    Button("核对账单金额",action:calculate).disabled(!ready || confirmed.isEmpty || reading)
                 }
             }
             if let plan {
@@ -350,8 +352,15 @@ struct TXHistoryBillPreview: View {
             }
             operationSection
             Section { Text("仅授权账本可补录。原营业身份、库存、费用、现金、其他收款人和结算保留；多日文件暂不支持联合覆盖。原操作不明时禁止重发。").font(.caption).foregroundColor(.secondary) }
+    }
+    var body: some View {
+        Group {
+            if inline {
+                VStack(alignment: .leading, spacing: 8) { content }
+            } else {
+                Form { content }.navigationTitle("历史账单补录")
+            }
         }
-        .navigationTitle("历史账单补录")
         .task { loadReservation();await refreshOnline() }
         .alert("确认覆盖当前账本原营业？",isPresented:$showSend) {
             Button("确认联合保存") { Task { await send() } }

@@ -454,18 +454,19 @@ struct TXInlineBusinessHistory: View {
                     Text("营业记录").font(.headline)
                     Spacer()
                     Button("关闭", action: onClose).foregroundColor(.red)
+                        .disabled(model.isBusinessCommitBusy || model.isLedgerV33Busy || model.isBusy || model.isCustomerBusy)
                 }
-                Text("普通手工修改未获得授权；请使用现有营业明细中的可用操作。")
-                    .font(.caption).foregroundColor(.orange)
+                if model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
+                    Text("普通手工修改未获得授权；可查看营业明细中的其他操作。")
+                        .font(.caption).foregroundColor(.orange)
+                }
                 NavigationLink(destination: BusinessCloudDetailView(recordSyncID: recordID, bookID: bookID)) {
-                    Text("营业明细 · 账单补录与其他操作 ›").font(.subheadline)
-                }
+                    Text("营业明细 · 其他操作 ›").font(.caption)
+                }.disabled(model.isBusinessCommitBusy || model.isLedgerV33Busy)
             }
-            if let record {
-                TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date)
-                TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date)
-                TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date)
-                TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date)
+            if let record, model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
+                TXFormalBusinessWorkspace(record: record, bookID: bookID, date: date)
+                    .id(bookID + "|" + recordID + "|" + (model.account?.username ?? ""))
             }
             if model.v33HasPending && !saving {
                 Button("核对原操作（不新建记录）") {
@@ -785,6 +786,8 @@ private struct TXFormalBusinessUnifiedPanel: View {
     let record: SyncEvent
     let bookID: String
     let date: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var receiptEditable = false
     @State private var verifiedVersion: Int64 = 0
@@ -825,6 +828,12 @@ private struct TXFormalBusinessUnifiedPanel: View {
            !Task.isCancelled, scope == original, model.selectedBookID == bookID,
            model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == revision {
             authorizedScope = original; receiptEditable = editable; verifiedVersion = revision
+            if autoStart && !attemptedAutoStart && !editing {
+                attemptedAutoStart = true
+                if permitted { load() }
+            }
+        } else if autoStart && !editing {
+            message = "此记录未通过联合修改预检，请返回选择其他已授权操作。"
         }
     }
     private func load() {
@@ -1079,6 +1088,126 @@ private struct TXLinkedEditCollectorRow: View {
                 }
                 Text("留空未确认，0 为确认零").font(.caption2)
             }
+        }
+    }
+}
+
+
+/// Only one editor is mounted at a time. Each feature still checks its own
+/// server capability and exact record version before sending a request.
+enum TXFormalBusinessWorkspaceMode: String, CaseIterable, Identifiable {
+    case unified, linked, bill, details, counts
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .unified: return "营业联合修改"
+        case .linked: return "自然日及凌晨收款"
+        case .bill: return "账单补录"
+        case .details: return "营业时间与开销"
+        case .counts: return "客户数"
+        }
+    }
+    static func initial(_ available: [Self], billReservation: Bool) -> Self? {
+        if billReservation && available.contains(.bill) { return .bill }
+        if available.contains(.unified) { return .unified }
+        return nil
+    }
+}
+
+private struct TXFormalBusinessWorkspace: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let record: SyncEvent
+    let bookID: String
+    let date: String
+    @State private var modes: [TXFormalBusinessWorkspaceMode] = []
+    @State private var active: TXFormalBusinessWorkspaceMode?
+    @State private var checking = true
+    @State private var confirmReturn = false
+    @State private var billReservation = false
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var busy: Bool {
+        model.isBusy || model.isCustomerBusy || model.isLedgerV33Busy || model.isBusinessCommitBusy
+    }
+    private func inspect() async {
+        let original = scope
+        checking = true
+        defer { checking = false }
+        guard model.selectedBookID == bookID, model.account != nil else { return }
+        let row = model.snapshot.records["store_daily_record|" + record.syncId]
+        var reserved = false
+        do { reserved = try TXHistoryBillV4Outbox().load(bookID: bookID, recordID: record.syncId) != nil }
+        catch { reserved = true } // preserve access to query-only recovery even if local storage is damaged
+        let billEligible = BusinessCorrectionEntryPolicy.historyBillEligible(
+            book: model.selectedBook, record: row, events: Array(model.snapshot.records.values),
+            cachedAuthorization: model.isUsingCachedAuthorization)
+        var result: [TXFormalBusinessWorkspaceMode] = []
+        if await model.v33Capability("business_unified_v59") { result.append(.unified) }
+        if await model.v33Capability("business_linked_edit_v61") { result.append(.linked) }
+        if reserved || billEligible { result.append(.bill) }
+        if await model.v33Capability("business_details_v58") { result.append(.details) }
+        if await model.v33Capability("business_counts_v57") { result.append(.counts) }
+        guard !Task.isCancelled, scope == original, model.selectedBookID == bookID else { return }
+        modes = result; billReservation = reserved
+        if active == nil && !model.v33HasPending {
+            active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)
+        }
+    }
+    @ViewBuilder private func editor(_ mode: TXFormalBusinessWorkspaceMode) -> some View {
+        switch mode {
+        case .unified:
+            TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date, autoStart: true)
+        case .linked:
+            TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date)
+        case .bill:
+            TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)
+        case .details:
+            TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date)
+        case .counts:
+            TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date)
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if checking && active == nil {
+                ProgressView("核对可用营业操作…").font(.caption)
+            }
+            if let active {
+                HStack {
+                    Text(active.title).font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                    Spacer()
+                    Button("其他操作") { confirmReturn = true }
+                        .font(.caption).disabled(busy)
+                }
+                editor(active).id(active)
+            } else {
+                TXBusinessManualCountsView(record: record)
+                if model.v33HasPending {
+                    Text("有未完成的原操作，请先在下方查询核对。").font(.caption).foregroundColor(.orange)
+                } else if !checking {
+                    if modes.isEmpty {
+                        Text("当前记录没有已授权的修改操作。").font(.caption).foregroundColor(.secondary)
+                    } else {
+                        ForEach(modes) { mode in
+                            Button {
+                                active = mode
+                            } label: {
+                                HStack {
+                                    Text(mode == .bill && billReservation ? "核对原账单补录" : mode.title)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                }.font(.subheadline).padding(.vertical, 6)
+                            }.buttonStyle(.plain).disabled(busy)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: scope) { await inspect() }
+        .confirmationDialog("切换营业操作？", isPresented: $confirmReturn, titleVisibility: .visible) {
+            Button("放弃未提交的修改并返回", role: .destructive) { if !busy { active = nil } }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("已提交或锁定的原请求不会删除；未提交的表单将关闭。")
         }
     }
 }

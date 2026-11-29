@@ -14,6 +14,7 @@ on:
       - feature/joint-v1.4.7.138-build112-unified-business
       - feature/joint-v1.4.7.138-build113-scoped-business
       - feature/joint-v1.4.7.138-build114-linked-business
+      - feature/joint-v1.4.7.138-build115-business-workspace
   workflow_dispatch:
     inputs:
       publish_release:

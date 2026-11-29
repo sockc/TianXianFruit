@@ -1051,3 +1051,12 @@ assert '"/api/v1/ledger-v33/business/linked-edit-formal-v61"' in regular
 assert 'formalLinkedEditReadbackOnly' in swift["LedgerViewModel.swift"]
 assert 'TXFormalLinkedBusinessEditPanel(record: record' in swift["BusinessCloudDetailView.swift"]
 print("Build 114 isolated linked edit and dual readback guard PASS")
+
+# Build 115 one active formal workspace editor; same V4 immutable operation.
+assert 'TXFormalBusinessWorkspace(record: record' in swift["BusinessCloudDetailView.swift"]
+assert 'editor(active).id(active)' in swift["BusinessCloudDetailView.swift"]
+assert 'TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)' in swift["BusinessCloudDetailView.swift"]
+assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)' in swift["BusinessCloudDetailView.swift"]
+assert '!model.v33HasPending && !model.isLedgerV33Busy && !model.isBusinessCommitBusy' in historybill
+assert 'if inline {' in historybill and 'Form { content }' in historybill
+print("Build 115 single-editor workspace and reused V4 bill operation PASS")

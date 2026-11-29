@@ -123,6 +123,13 @@ final class BusinessCloudDetailTests: XCTestCase {
         XCTAssertFalse(duplicate.valid)
     }
 
+    func testFormalWorkspaceChoosesOnlyOneInitialEditor() {
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.linked,.unified,.bill], billReservation: false), .unified)
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.linked,.unified,.bill], billReservation: true), .bill)
+        XCTAssertNil(TXFormalBusinessWorkspaceMode.initial([.counts,.details], billReservation: false))
+        XCTAssertNil(TXFormalBusinessWorkspaceMode.initial([], billReservation: true))
+    }
+
     func testCloudInt64PayloadRoundTripIsLossless() throws {
         // Without this, copying an Android row into an iOS edit request
         // could change 79152283000000002 into an adjacent numeric ID.
