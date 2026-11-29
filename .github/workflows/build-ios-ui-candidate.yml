@@ -25,6 +25,7 @@ on:
       - feature/ios-v1.0.4-build100-purchase-items
       - feature/ios-v1.0.4-build101-purchase-inventory
       - feature/ios-v1.0.4-build102-business-metadata
+      - feature/ios-v1.0.4-build103-release-scope
   workflow_dispatch:
 permissions:
   contents: read
