@@ -969,3 +969,10 @@ assert 'receiptList(selectedRows)' in swift['ReadOnlyInsightsViews.swift']
 assert 'TXCustomerScrollOffset' in swift['ReadOnlyInsightsViews.swift']
 assert 'showRecordActions' in swift['BusinessCloudDetailView.swift']
 assert 'showRecordActions' in swift['PurchaseCloudDetailView.swift']
+
+# Build 106: new formal rule capability is independent of V42 test flags.
+assert 'formal_profit_rules_v56 == true' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/basic/profit-rules-formal-v56"' in regular
+assert 'formalRuleReadbackOnly' in swift["LedgerViewModel.swift"]
+assert 'formalRules: p.feature == "profit_rules" && cap.scope == "formal"' in swift["LedgerViewModel.swift"]
+print("Build 106 formal rule capability and exact endpoint guard PASS")
