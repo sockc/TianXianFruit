@@ -525,7 +525,9 @@ print("V0.8.4 PASS: Android cloud drift, cost-safe prices, history dates and sav
 # V0.8.5: dashboard safe-area is adaptive, AppIcon is actually wired to CI.
 assert '.navigationBarHidden(true)' in swift["Views.swift"]
 assert 'Color(UIColor.systemGroupedBackground).ignoresSafeArea()' in swift["Views.swift"]
-assert 'frame(height: 36)' in swift["Views.swift"]
+# Build 105: keep the dashboard toolbar adaptive rather than fixed-height.
+dashboard_ui = swift["Views.swift"].split("private struct DashboardView: View", 1)[1].split("private struct HomePage: View", 1)[0]
+assert '.frame(minHeight: 40)' in dashboard_ui
 assert 'static let header = Color(UIColor.secondarySystemGroupedBackground)' in swift["AndroidStyleShell.swift"]
 assert 'TXBusinessReceiptSummaryView(lines: lines)' in swift["BusinessLocalEntryView.swift"]
 assert 'Section(header: Text("营业日期、位置与时间"))' in swift["BusinessLocalEntryView.swift"]
