@@ -5,6 +5,7 @@ on:
       - feature/ios-integration-v1.0.0
       - feature/joint-v1.4.7.136-build104-acceptance
       - feature/joint-v1.4.7.137-build105-ui
+      - feature/joint-v1.4.7.138-build106-formal-access
   workflow_dispatch:
     inputs:
       publish_release:
