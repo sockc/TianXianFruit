@@ -742,6 +742,25 @@ private struct TXBusinessV2CollectorEditor: View {
         line.replaceFollowing = enabled
     }
 
+    private var showsCollectorColumn: Bool {
+        showSubtotal || model.snapshot.testPartners.count != 1 ||
+            model.snapshot.testPartners.first?.id != line.partner
+    }
+
+    // Each cell has the same width as its receipt channel, with an optional
+    // leading collector column. No amount is written when opening a row.
+    private func morningCell(_ amount: Int64?, channel: String) -> some View {
+        Button {
+            if !line.replaceFollowing { changeFollowing(true) }
+        } label: {
+            Text(amount.map(BusinessCommitPolicy.money) ?? "—")
+                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!sourceMatches)
+            .accessibilityLabel(channel + "本次凌晨收款，点击录入")
+    }
+
     private var adjustedPreview: String {
         guard let reference,
               let pair = try? TXBusinessV2DraftPolicy.sources(events, date: date, partner: line.partner),
@@ -754,8 +773,7 @@ private struct TXBusinessV2CollectorEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .bottom, spacing: 4) {
-                if showSubtotal || model.snapshot.testPartners.count != 1 ||
-                    model.snapshot.testPartners.first?.id != line.partner {
+                if showsCollectorColumn {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("收款人").font(.caption2).foregroundColor(.secondary)
                         Picker("收款人", selection: $line.partner) {
@@ -782,29 +800,22 @@ private struct TXBusinessV2CollectorEditor: View {
                 let previous = amounts(reference.previous)
                 if previous.contains(where: { $0 != nil && $0 != 0 }) {
                     HStack(spacing: 4) {
-                        Text("昨日凌晨").font(.caption2).foregroundColor(.primary)
-                        Spacer(minLength: 2)
-                        Text("绿扣减 · 红不扣").font(.caption2).foregroundColor(.secondary)
-                    }
-                    HStack(spacing: 5) {
+                        if showsCollectorColumn {
+                            Text("昨日凌晨").font(.caption2).foregroundColor(.primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         deduction(previous[0], flag: $line.wechat.deduct, channel: "微信")
                         deduction(previous[1], flag: $line.alipay.deduct, channel: "支付宝")
                         deduction(previous[2], flag: $line.cash.deduct, channel: "现金")
+                    }
+                    if !showsCollectorColumn {
+                        Text("昨日凌晨 · 绿扣减 / 红不扣").font(.caption2).foregroundColor(.secondary)
                     }
                 }
                 if reference.previous == .invalid || reference.following == .invalid {
                     Text("凌晨来源异常，请在安卓核对").font(.caption).foregroundColor(.orange)
                 } else {
                     let next = amounts(reference.following)
-                    if next.contains(where: { $0 != nil }) {
-                        HStack(spacing: 5) {
-                            ForEach(Array(next.enumerated()), id: \.offset) { item in
-                                Text(item.element.map(BusinessCommitPolicy.money) ?? "—")
-                                    .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }.accessibilityLabel("云端本次凌晨： " + next.map { $0.map(BusinessCommitPolicy.money) ?? "未确认" }.joined(separator: " / "))
-                    }
                     if let pair = sourcePair, !sourceMatches {
                         Text("首次录入或来源已变化，请核对云端金额。")
                             .font(.caption2).foregroundColor(.orange)
@@ -812,22 +823,32 @@ private struct TXBusinessV2CollectorEditor: View {
                             line.acknowledge(previous: pair.0.revision, following: pair.1.revision)
                         }.font(.caption)
                     }
-                    Button { changeFollowing(!line.replaceFollowing) } label: {
+                    if !line.replaceFollowing {
+                        if !showsCollectorColumn {
+                            Text("凌晨收款").font(.caption2).foregroundColor(.secondary)
+                        }
                         HStack(spacing: 4) {
-                            Text("凌晨收款").foregroundColor(.secondary)
-                            Spacer()
-                            Text(line.replaceFollowing ? "正在录入" : next.map { $0.map(BusinessCommitPolicy.money) ?? "—" }.joined(separator: "  ·  "))
-                                .lineLimit(1).minimumScaleFactor(0.75)
-                            Image(systemName: line.replaceFollowing ? "chevron.up" : "chevron.down")
-                        }.font(.caption)
-                    }.buttonStyle(.plain).disabled(!sourceMatches)
-                    .accessibilityValue(line.replaceFollowing ? "正在录入" : "未修改")
-                    if line.replaceFollowing {
-                        HStack(spacing: 5) {
+                            if showsCollectorColumn {
+                                Text("凌晨收款").font(.caption2).foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            morningCell(next[0], channel: "微信")
+                            morningCell(next[1], channel: "支付宝")
+                            morningCell(next[2], channel: "现金")
+                        }
+                    } else {
+                        HStack(spacing: 4) {
+                            if showsCollectorColumn {
+                                Text("凌晨收款").font(.caption2).foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             TXReceiptChannelInput(label: "微信", value: $line.wechat.morning, compact: true)
                             TXReceiptChannelInput(label: "支付宝", value: $line.alipay.morning, compact: true)
                             TXReceiptChannelInput(label: "现金", value: $line.cash.morning, compact: true)
                         }
+                        Button { changeFollowing(!line.replaceFollowing) } label: {
+                            Text("取消本次凌晨修改").font(.caption)
+                        }.disabled(!sourceMatches)
                         Text("留空=未确认，输入0=确认零；仅修改营业草稿。").font(.caption2).foregroundColor(.secondary)
                     }
                 }

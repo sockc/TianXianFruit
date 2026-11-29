@@ -748,6 +748,9 @@ private struct BusinessPage: View {
                     Text(row.storeName).font(.headline).foregroundColor(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
+                    .contextMenu {
+                        Button { openExistingRecord(row) } label: { Label("载入营业记录", systemImage: "pencil") }
+                    }
                 TXBusinessCustomerShortcut(recordSyncID: row.id).disabled(model.inlineLedgerEditing)
                 Button { openExistingRecord(row) } label: {
                     Text("营业额 " + row.revenue.formatted(.number.precision(.fractionLength(2))))

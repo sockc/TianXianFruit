@@ -84,6 +84,20 @@ final class BusinessCloudDetailTests: XCTestCase {
             book: book("iOS_TEST_88"), record: noSplits,
             events: [noSplits], cachedAuthorization: false))
     }
+    func testManualCustomerCountsNeverInventZeroOrUseBillCount() {
+        XCTAssertNil(TXBusinessManualCountPolicy.count(nil))
+        XCTAssertEqual(TXBusinessManualCountPolicy.count(.number(0)), 0)
+        XCTAssertEqual(TXBusinessManualCountPolicy.count(.exactInteger(23)), 23)
+        XCTAssertEqual(TXBusinessManualCountPolicy.count(.string("12")), 12)
+        for value in [JSONValue.number(-1), .number(1.5), .number(Double(Int32.max) + 1), .bool(true), .string("")] {
+            XCTAssertNil(TXBusinessManualCountPolicy.count(value))
+        }
+        XCTAssertNil(TXBusinessManualCountPolicy.total(nil, 0))
+        XCTAssertEqual(TXBusinessManualCountPolicy.total(2, 3), 5)
+        XCTAssertEqual(TXBusinessManualCountPolicy.total(0, 0), 0)
+        XCTAssertNil(TXBusinessManualCountPolicy.total(Int64(Int32.max), 1))
+    }
+
     func testCloudInt64PayloadRoundTripIsLossless() throws {
         // Without this, copying an Android row into an iOS edit request
         // could change 79152283000000002 into an adjacent numeric ID.

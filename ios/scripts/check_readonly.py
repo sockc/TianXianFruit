@@ -646,7 +646,7 @@ assert "showDiscardConfirmation" in swift["PurchaseWorkspaceEditorView.swift"]
 assert "private var quantityRow: some View" in swift["TXInventory094Page.swift"]
 print("V1.0.1 inline purchase and inventory type-check split guard PASS")
 
-assert "openBusinessEditor(storeID: filteredStoreID)" in swift["Views.swift"]
+assert "openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)" in swift["Views.swift"]
 assert "onClose: closeBusinessEditor" in swift["Views.swift"]
 assert ".sheet(isPresented: $showLocalEntry)" not in swift["Views.swift"]
 assert "expectedBookID == bookID" in swift["BusinessLocalEntryView.swift"]
@@ -1004,3 +1004,13 @@ assert 'record.rowVersion == target.expected_row_version' in swift["BusinessClou
 assert 'onSelectRecord(record)' in recent
 assert 'HStack(alignment: .bottom, spacing: 4)' in v2editor
 print("Build 108 original-place business correction remains capability and revision gated")
+
+# Build 109: aligned morning amounts and explicit manual count read-only contract.
+assert 'morningCell(next[0], channel: "微信")' in v2editor
+assert 'morningCell(next[1], channel: "支付宝")' in v2editor
+assert 'morningCell(next[2], channel: "现金")' in v2editor
+assert 'if !line.replaceFollowing { changeFollowing(true) }' in v2editor
+assert 'record?.payload["new_customer"]' in swift["BusinessCloudDetailView.swift"]
+assert 'record?.payload["old_customer"]' in swift["BusinessCloudDetailView.swift"]
+assert 'TXBusinessManualCountPolicy.total(fresh, returning)' in swift["BusinessCloudDetailView.swift"]
+print("Build 109 aligned overnight entry and saved manual count guards PASS")

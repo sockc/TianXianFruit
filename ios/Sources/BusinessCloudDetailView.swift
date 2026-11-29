@@ -34,6 +34,69 @@ enum BusinessCorrectionEntryPolicy {
     }
 }
 
+/// Android's saved manual counts are distinct from imported payer identities.
+enum TXBusinessManualCountPolicy {
+    static func count(_ raw: JSONValue?) -> Int64? {
+        guard let raw else { return nil }
+        let n: Int64
+        switch raw {
+        case .exactInteger(let value): n = value
+        case .number(let value):
+            guard value.isFinite, value >= 0, value <= Double(Int32.max),
+                  value.rounded() == value else { return nil }
+            n = Int64(value)
+        case .string(let value):
+            guard !value.isEmpty, value.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  let parsed = Int64(value) else { return nil }
+            n = parsed
+        default: return nil
+        }
+        return n >= 0 && n <= Int64(Int32.max) ? n : nil
+    }
+
+    static func total(_ fresh: Int64?, _ returning: Int64?) -> Int64? {
+        guard let fresh, let returning, fresh >= 0, returning >= 0,
+              fresh <= Int64(Int32.max), returning <= Int64(Int32.max),
+              fresh + returning <= Int64(Int32.max) else { return nil }
+        return fresh + returning
+    }
+}
+
+struct TXBusinessManualCountsView: View {
+    let record: SyncEvent?
+    @State private var explain = false
+    private var fresh: Int64? { TXBusinessManualCountPolicy.count(record?.payload["new_customer"]) }
+    private var returning: Int64? { TXBusinessManualCountPolicy.count(record?.payload["old_customer"]) }
+    private func cell(_ title: String, _ value: Int64?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption2).foregroundColor(.secondary)
+            Text(value.map { String($0) } ?? "—").font(.subheadline.monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                .padding(.horizontal, 6)
+                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 6))
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("客户数 · 云端只读").font(.caption2).foregroundColor(.secondary)
+                Spacer()
+                Button("说明") { explain = true }.font(.caption)
+            }
+            HStack(spacing: 5) {
+                cell("新客", fresh)
+                cell("老客", returning)
+                cell("客户合计", TXBusinessManualCountPolicy.total(fresh, returning))
+            }
+        }
+        .alert("客户统计说明", isPresented: $explain) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text("只显示安卓营业记录已保存的手工新客、老客；不是付款笔数或账单识别人数。缺失显示 —，明确的零显示 0。本版不修改客户数。")
+        }
+    }
+}
+
 struct BusinessCloudDetailView: View {
     @EnvironmentObject private var model: LedgerViewModel
 
@@ -101,6 +164,7 @@ struct BusinessCloudDetailView: View {
                     detailLine("营业位置", value: record.payload["store_name"]?.text ?? "未命名")
                     detailLine("营业额", value: amount("revenue"))
                     detailLine("已保存利润", value: amount("profit"))
+                    TXBusinessManualCountsView(record: record)
                 }
 
                 Section(header: Text("收款与成本")) {
@@ -397,6 +461,7 @@ struct TXInlineBusinessHistory: View {
                     Text("营业明细 · 账单补录与其他操作 ›").font(.subheadline)
                 }
             }
+            if let record { TXBusinessManualCountsView(record: record) }
             if model.v33HasPending && !saving {
                 Button("核对原操作（不新建记录）") {
                     Task { message = await model.v33Recover() }
