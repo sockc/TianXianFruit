@@ -138,6 +138,9 @@ struct BusinessCloudDetailView: View {
                     }
                 }
 
+                if let date = record.payload["date"]?.text {
+                    TXBusinessMetadataPanel(recordID: recordSyncID, date: date, bookID: bookID)
+                }
                 Section(header: Text("营业记录更正")) {
                     if historyAllowed, let target = TXBusinessHistoryEditor.target(record, snapshot: model.snapshot) {
                         Button("修改／删除营业") { historySelection = target }

@@ -1226,6 +1226,45 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v54MetadataPreview(date: String, recordID: String, expectedScope: String) async throws -> TXBusinessMetadataTarget {
+        guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              selectedBook?.role.uppercased() == "OWNER", !isBusy, !isCustomerBusy,
+              !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
+              let token = accessToken, let book = selectedBookID,
+              await v33Capability("business_metadata"),
+              expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
+              else { throw TXSettlementAtomicError.scope }
+        await refresh(forceFull: true)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? "")
+              else { throw TXSettlementAtomicError.scope }
+        await refreshCustomer(forceFull: true)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              !isUsingCachedAuthorization, errorMessage == nil, customerError == nil,
+              customerSyncedAt != nil, customerOvernightCovered, !isBusy, !isCustomerBusy else { throw TXSettlementAtomicError.stale }
+        let target = try await api.v54MetadataPreview(token: token, bookID: book, date: date, recordID: recordID)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              target.source.record_sync_id == recordID,
+              target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+              else { throw TXSettlementAtomicError.stale }
+        return target
+    }
+
+    func v54SubmitMetadata(_ target: TXBusinessMetadataTarget, date: String, expectedScope: String) async -> String {
+        do {
+            guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  selectedBook?.role.uppercased() == "OWNER", !isBusy, !isCustomerBusy, !v33HasPending,
+                  errorMessage == nil, customerError == nil, customerOvernightCovered,
+                  target.valid, target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
+                  else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: date, lines: nil, allocations: nil)
+            body.business_metadata = target
+            return try await v33Run(.init(feature: "business_metadata", body: body,
+                stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
         do {
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
@@ -1258,13 +1297,13 @@ extension LedgerViewModel {
         let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
-        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
+        let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && ["business_linked_delete","business_linked_reentry"].contains(p.feature) {
+            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata"].contains(p.feature) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1298,6 +1337,11 @@ extension LedgerViewModel {
             if let target = p.body.purchase_items {
                 guard target.matches(snapshot, date: p.body.date) else { throw TXSettlementAtomicError.stale }
             }
+            if let target = p.body.business_metadata {
+                guard customerError == nil, customerOvernightCovered, !isCustomerBusy,
+                      target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: p.body.date)
+                      else { throw TXSettlementAtomicError.stale }
+            }
             try TXLedgerV33Store.save(p)
         }
         if receipt == nil {
@@ -1327,7 +1371,7 @@ extension LedgerViewModel {
         guard stillScoped(), receipt.readback(p, snapshot: snapshot, cursor: currentCursor) else {
             return "服务端已提交，等待原操作同步回读；本地草稿保留，不能重复提交"
         }
-        if ["business_linked_delete","business_linked_reentry"].contains(p.feature) {
+        if ["business_linked_delete","business_linked_reentry","business_metadata"].contains(p.feature) {
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
             await refreshCustomer(forceFull: true)
             guard stillScoped(), errorMessage == nil, customerError == nil, !isCustomerBusy,

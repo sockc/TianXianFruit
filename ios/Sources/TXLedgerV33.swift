@@ -22,6 +22,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var purchase_plan_edit: Bool? = nil
     var purchase_items: Bool? = nil
     var purchase_inventory_items: Bool? = nil
+    var business_metadata: Bool? = nil
     var business_linked_delete: Bool? = nil
     var business_linked_reentry: Bool? = nil
     let inventory_autosave: Bool?
@@ -30,6 +31,12 @@ struct TXLedgerV33Capabilities: Decodable {
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "business_metadata" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
+                book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
+                business_metadata == true
+        }
         if feature == "purchase_inventory_items" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
@@ -402,6 +409,7 @@ struct TXLedgerV33Body: Codable {
     var purchase_plan_edit: TXPurchasePlanEditTarget? = nil
     var purchase_items: TXPurchaseItemsTarget? = nil
     var business_linked_delete: TXBusinessLinkedDeleteTarget? = nil
+    var business_metadata: TXBusinessMetadataTarget? = nil
     var business_linked_reentry: TXBusinessLinkedReentryTarget? = nil
 }
 
@@ -412,6 +420,16 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "business_metadata" {
+            return body.business_metadata?.valid == true && body.purchase_items == nil && body.purchase_plan_edit == nil &&
+                body.purchase_plan_delete == nil && body.business_linked_reentry == nil &&
+                body.business_linked_delete == nil && body.business_restore == nil &&
+                body.business_history == nil && body.purchase_history == nil && body.basic_edit == nil &&
+                body.basic_delete == nil && body.profit_rules == nil && body.partner_create == nil &&
+                body.rule_set == nil && body.lines == nil && body.allocations == nil &&
+                body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
+        }
+        guard body.business_metadata == nil else { return false }
         if ["purchase_items","purchase_inventory_items"].contains(feature) {
             return body.purchase_items?.valid == true && body.purchase_plan_edit == nil &&
                 body.purchase_plan_delete == nil && body.business_linked_reentry == nil &&
@@ -524,6 +542,19 @@ struct TXLedgerV33Receipt: Codable {
     var customer_changes: [CustomerChange]? = nil
     var deletion_operation_id: String? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "business_metadata" {
+            guard p.matchesFeature, p.feature == feature, let target = p.body.business_metadata,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == 1, let c = changes.first,
+                  c.table_name == "store_daily_record", c.sync_id == target.source.record_sync_id,
+                  c.row_version == target.source.expected_row_version + 1, c.operation == "UPSERT",
+                  customer_cursor == target.source.expected_customer_cursor,
+                  customer_changes?.isEmpty == true else { return false }
+            return true
+        }
         if ["purchase_items","purchase_inventory_items"].contains(feature) {
             guard p.matchesFeature, p.feature == feature, let t = p.body.purchase_items,
                   ["committed","already_committed"].contains(status),
@@ -684,6 +715,11 @@ struct TXLedgerV33Receipt: Codable {
                 changes.allSatisfy { $0.operation == "UPSERT" }))
     }
     func linkedCustomerReadback(_ p: TXLedgerV33Proposal, snapshot: CustomerReadSnapshot, cursor: Int64) -> Bool {
+        if feature == "business_metadata" {
+            guard matches(p), let target = p.body.business_metadata,
+                  let wanted = customer_cursor, cursor >= wanted else { return false }
+            return target.source.sourceMatches(snapshot, date: date, cleared: false)
+        }
         if feature == "business_linked_reentry" {
             guard matches(p), let target = p.body.business_linked_reentry,
                   let wanted = customer_cursor, cursor >= wanted else { return false }
@@ -700,6 +736,10 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "business_metadata" {
+            guard let target = p.body.business_metadata else { return false }
+            return target.readback(snapshot, date: date)
+        }
         if ["purchase_items","purchase_inventory_items"].contains(feature) {
             guard let target = p.body.purchase_items else { return false }
             return target.readback(snapshot, date: date)

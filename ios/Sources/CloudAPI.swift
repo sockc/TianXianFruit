@@ -352,9 +352,17 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                     URLQueryItem(name: "order_sync_id", value: orderID)]))
     }
 
+    func v54MetadataPreview(token: String, bookID: String, date: String, recordID: String) async throws -> TXBusinessMetadataTarget {
+        guard UUID(uuidString: bookID) != nil, BusinessDates.parse(date) != nil, !recordID.isEmpty else { throw TXSettlementAtomicError.scope }
+        return try decode(TXBusinessMetadataTarget.self, from: await request("GET",
+            "/api/v1/ledger-v33/business/metadata-preview-test", token: token,
+            query: [URLQueryItem(name: "book_id", value: bookID), URLQueryItem(name: "date", value: date),
+                    URLQueryItem(name: "record_sync_id", value: recordID)]))
+    }
+
     func v33Commit(token: String, proposal: TXLedgerV33Proposal) async throws -> TXLedgerV33Receipt {
         guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
-        let endpoints = ["purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
+        let endpoints = ["business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
                          "profit": "profit/save", "cutoff": "funds/cutoff", "undo": "funds/undo"]
         guard let endpoint = endpoints[proposal.feature] else { throw TXSettlementAtomicError.scope }
         let path = "/api/v1/ledger-v33/" + endpoint
