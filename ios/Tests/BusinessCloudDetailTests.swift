@@ -110,6 +110,19 @@ final class BusinessCloudDetailTests: XCTestCase {
         XCTAssertFalse(target("16:00", "23:33", "12", "partner", 0).valid)
     }
 
+    func testUnifiedBusinessRequiresAllExplicitFields() {
+        let c = TXBusinessHistoryCollector(partner_sync_id: "p", wechat: "100", alipay: "10", cash: "5")
+        let valid = TXBusinessUnifiedV59Target(record_sync_id: "sale", expected_row_version: 1,
+            start: "16:00", end: "00:10", expense: "12", payer_sync_id: "p", payer_row_version: 1,
+            collectors: [c], new_customer: 1, old_customer: 2)
+        XCTAssertTrue(valid.valid)
+        XCTAssertEqual(valid.totals, [Decimal(100), Decimal(10), Decimal(5)])
+        let duplicate = TXBusinessUnifiedV59Target(record_sync_id: "sale", expected_row_version: 1,
+            start: "16:00", end: "00:10", expense: "12", payer_sync_id: "p", payer_row_version: 1,
+            collectors: [c,c], new_customer: 1, old_customer: 2)
+        XCTAssertFalse(duplicate.valid)
+    }
+
     func testCloudInt64PayloadRoundTripIsLossless() throws {
         // Without this, copying an Android row into an iOS edit request
         // could change 79152283000000002 into an adjacent numeric ID.

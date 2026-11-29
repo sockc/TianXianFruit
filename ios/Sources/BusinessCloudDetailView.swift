@@ -462,6 +462,7 @@ struct TXInlineBusinessHistory: View {
                 }
             }
             if let record {
+                TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date)
                 TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date)
                 TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date)
             }
@@ -760,6 +761,147 @@ private struct TXFormalBusinessDetailsPanel: View {
                     }.frame(maxWidth: .infinity)
                 }.disabled(!permitted || saving || version != record.rowVersion)
                 Text("只更正时间、开销、付款人及相应利润；收款、凌晨、客户与库存不变。有相关结算历史的账本仍受限制。")
+                    .font(.caption2).foregroundColor(.secondary)
+                Button { confirm = true } label: {
+                    Text(saving ? "保存中…" : "保存修改").font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                }.buttonStyle(.borderedProminent).disabled(!permitted || saving || target == nil)
+                Button("取消编辑") { editing = false }.disabled(saving).foregroundColor(.red)
+            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
+        }
+        .task(id: scope) { await check() }
+        .confirmationDialog("确认保存营业资料？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("确认保存") { Task { await submit() } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+
+private struct TXFormalBusinessUnifiedPanel: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let record: SyncEvent
+    let bookID: String
+    let date: String
+    @State private var authorizedScope = ""
+    @State private var start = ""
+    @State private var end = ""
+    @State private var expense = ""
+    @State private var collectors: [TXBusinessHistoryCollector] = []
+    @State private var fresh = ""
+    @State private var returning = ""
+    @State private var payer = ""
+    @State private var version: Int64 = 0
+    @State private var editing = false
+    @State private var saving = false
+    @State private var confirm = false
+    @State private var message = ""
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var permitted: Bool {
+        model.selectedBookID == bookID && scope == authorizedScope && model.selectedBook?.role == "OWNER" &&
+            !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
+            !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
+    }
+    private var target: TXBusinessUnifiedV59Target? {
+        guard version == record.rowVersion,
+              let a = TXBusinessManualCountPolicy.count(.string(fresh)),
+              let b = TXBusinessManualCountPolicy.count(.string(returning)) else { return nil }
+        let row = model.snapshot.records["partner|" + payer]
+        if !payer.isEmpty && row == nil { return nil }
+        let value = TXBusinessUnifiedV59Target(record_sync_id: record.syncId, expected_row_version: version,
+            start: start, end: end, expense: expense, payer_sync_id: payer,
+            payer_row_version: row?.rowVersion ?? 0, collectors: collectors, new_customer: a, old_customer: b)
+        return value.valid ? value : nil
+    }
+    private func check() async {
+        let original = scope
+        authorizedScope = ""
+        if await model.v33Capability("business_unified_v59"), !Task.isCancelled,
+           scope == original, model.selectedBookID == bookID { authorizedScope = original }
+    }
+    private func load() {
+        guard let original = TXBusinessHistoryEditor.target(record, snapshot: model.snapshot) else {
+            message = "原始收款明细或成本不完整，不能联合修改"; return
+        }
+        collectors = original.collectors
+        fresh = TXBusinessManualCountPolicy.count(record.payload["new_customer"]).map { String($0) } ?? ""
+        returning = TXBusinessManualCountPolicy.count(record.payload["old_customer"]).map { String($0) } ?? ""
+        start = record.payload["actual_start_time"]?.text ?? ""
+        end = record.payload["actual_end_time"]?.text ?? ""
+        expense = TXFundDataAdapter.number(record.payload["expense"]).map {
+            String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), $0)
+        } ?? ""
+        let matches = model.snapshot.testPartners.filter { p in
+            AndroidNumericIdentity.same(record.payload["expense_payer_id"],
+                model.snapshot.records["partner|" + p.id]?.payload["id"])
+        }
+        payer = matches.count == 1 ? matches[0].id : ""
+        version = record.rowVersion
+        editing = true
+    }
+    private func submit() async {
+        guard permitted, !saving, let target else { return }
+        let original = scope
+        saving = true
+        defer { saving = false }
+        let result = await model.v59SubmitBusinessUnified(target, date: date, expectedScope: original)
+        if scope == original {
+            message = result
+            if !model.v33HasPending && target.readback(model.snapshot, date: date) { editing = false }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !editing {
+                if permitted { Button("联合修改营业", action: load).font(.subheadline) }
+            } else {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading) {
+                        Text("位置").font(.caption2).foregroundColor(.secondary)
+                        Text(record.payload["store_name"]?.text ?? "").font(.subheadline.bold()).lineLimit(1)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack {
+                        Text("开始").font(.caption2).foregroundColor(.secondary)
+                        TXBusinessClockInput(label: "实际开摊时间", value: $start, fallback: "16:00")
+                    }
+                    VStack {
+                        Text("结束").font(.caption2).foregroundColor(.secondary)
+                        TXBusinessClockInput(label: "实际收摊时间", value: $end, fallback: "23:59")
+                    }
+                }.disabled(!permitted || saving || version != record.rowVersion)
+                ForEach($collectors) { $c in
+                    HStack(alignment: .bottom, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("收款人").font(.caption2).foregroundColor(.secondary)
+                            Text(model.snapshot.records["partner|" + c.id]?.payload["name"]?.text ?? "原收款人")
+                                .font(.caption.bold()).lineLimit(1).frame(minHeight: 32)
+                        }.frame(maxWidth: .infinity)
+                        TXReceiptChannelInput(label: "微信", value: $c.wechat, compact: true)
+                        TXReceiptChannelInput(label: "支付宝", value: $c.alipay, compact: true)
+                        TXReceiptChannelInput(label: "现金", value: $c.cash, compact: true)
+                    }.disabled(!permitted || saving || version != record.rowVersion)
+                }
+                HStack(alignment: .bottom, spacing: 5) {
+                    TXReceiptChannelInput(label: "日常开销", value: $expense, compact: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("费用付款人").font(.caption2).foregroundColor(.secondary)
+                        Picker("费用付款人", selection: $payer) {
+                            Text("未指定").tag("")
+                            ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                        }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 34)
+                    }.frame(maxWidth: .infinity)
+                }.disabled(!permitted || saving || version != record.rowVersion)
+                HStack(alignment: .bottom, spacing: 5) {
+                    TXReceiptChannelInput(label: "新客", value: $fresh, compact: true)
+                    TXReceiptChannelInput(label: "老客", value: $returning, compact: true)
+                    VStack(alignment: .leading) {
+                        Text("客户合计").font(.caption2).foregroundColor(.secondary)
+                        Text(target.map { String($0.new_customer + $0.old_customer) } ?? "—").font(.subheadline).frame(minHeight: 32)
+                    }.frame(maxWidth: .infinity)
+                }.disabled(!permitted || saving || version != record.rowVersion)
+                TXCompactMetric(title: "本摊营业额", value: target.map { NSDecimalNumber(decimal: $0.totals.reduce(Decimal.zero,+)).stringValue } ?? "待核对", tint: .green)
+                Text("只允许没有客户同步历史的正式账本联合修改；原收款人身份、库存及凌晨数据保持不变。有结算历史仍受限制。")
                     .font(.caption2).foregroundColor(.secondary)
                 Button { confirm = true } label: {
                     Text(saving ? "保存中…" : "保存修改").font(.headline)

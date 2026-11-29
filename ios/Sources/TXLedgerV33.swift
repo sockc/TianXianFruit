@@ -26,6 +26,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var business_metadata: Bool? = nil
     var business_counts_v57: Bool? = nil
     var business_details_v58: Bool? = nil
+    var business_unified_v59: Bool? = nil
     var business_linked_delete: Bool? = nil
     var business_linked_reentry: Bool? = nil
     let inventory_autosave: Bool?
@@ -34,6 +35,10 @@ struct TXLedgerV33Capabilities: Decodable {
     let authoritative_balance: Bool?
     let cutoff: Bool?
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "business_unified_v59" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_unified_v59 == true
+        }
         if feature == "business_details_v58" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_details_v58 == true
@@ -452,6 +457,56 @@ struct TXBusinessDetailsV58Target: Codable {
     }
 }
 
+struct TXBusinessUnifiedV59Target: Codable {
+    let record_sync_id: String
+    let expected_row_version: Int64
+    let start: String
+    let end: String
+    let expense: String
+    let payer_sync_id: String
+    let payer_row_version: Int64
+    let collectors: [TXBusinessHistoryCollector]
+    let new_customer: Int64
+    let old_customer: Int64
+
+    private var details: TXBusinessDetailsV58Target {
+        .init(record_sync_id: record_sync_id, expected_row_version: expected_row_version,
+              start: start, end: end, expense: expense, payer_sync_id: payer_sync_id,
+              payer_row_version: payer_row_version)
+    }
+    var totals: [Decimal] {
+        collectors.compactMap(\.amounts).reduce([Decimal.zero,0,0]) { a,b in zip(a,b).map { $0.0 + $0.1 } }
+    }
+    var valid: Bool {
+        details.valid && TXBusinessManualCountPolicy.total(new_customer, old_customer) != nil &&
+            !collectors.isEmpty && collectors.count <= 12 && Set(collectors.map(\.id)).count == collectors.count &&
+            collectors.allSatisfy { !$0.id.isEmpty && $0.amounts != nil } && totals.reduce(Decimal.zero,+) <= 1000000
+    }
+    func readback(_ snapshot: ReadOnlySnapshot, date: String) -> Bool {
+        guard valid, details.readback(snapshot, date: date),
+              let row = snapshot.records["store_daily_record|" + record_sync_id],
+              TXBusinessManualCountPolicy.count(row.payload["new_customer"]) == new_customer,
+              TXBusinessManualCountPolicy.count(row.payload["old_customer"]) == old_customer else { return false }
+        func match(_ key: String, _ value: Decimal) -> Bool {
+            guard let actual = TXFundDataAdapter.number(row.payload[key]) else { return false }
+            return abs(actual - NSDecimalNumber(decimal: value).doubleValue) < 0.000001
+        }
+        guard match("revenue",totals.reduce(Decimal.zero,+)),
+              zip(["wechat_income","alipay_income","cash_income"],totals).allSatisfy({match($0.0,$0.1)}) else { return false }
+        let splits = TestBusinessSplitInput.from(row)
+        guard splits.count == collectors.count else { return false }
+        return collectors.allSatisfy { c in
+            guard let person = snapshot.records["partner|" + c.id],
+                  let pid = AndroidNumericIdentity.exact(person.payload["id"]),
+                  let split = splits.first(where: { $0.partnerID == pid }),
+                  split.partnerName == person.payload["name"]?.text,
+                  let amounts = c.amounts else { return false }
+            let actual = [split.wechat,split.alipay,split.cash].compactMap { TXPurchaseHistoryLine.decimal($0, places: 2) }
+            return actual == amounts
+        }
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -480,6 +535,7 @@ struct TXLedgerV33Body: Codable {
     var business_metadata: TXBusinessMetadataTarget? = nil
     var business_counts_v57: TXBusinessCountsV57Target? = nil
     var business_details_v58: TXBusinessDetailsV58Target? = nil
+    var business_unified_v59: TXBusinessUnifiedV59Target? = nil
     var business_linked_reentry: TXBusinessLinkedReentryTarget? = nil
 }
 
@@ -490,6 +546,18 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "business_unified_v59" {
+            return body.business_unified_v59?.valid == true && body.business_details_v58 == nil && body.business_counts_v57 == nil && body.business_metadata == nil &&
+                body.purchase_items == nil && body.purchase_plan_edit == nil &&
+                body.purchase_plan_delete == nil && body.business_linked_reentry == nil &&
+                body.business_linked_delete == nil && body.business_restore == nil &&
+                body.business_history == nil && body.purchase_history == nil && body.basic_edit == nil &&
+                body.basic_delete == nil && body.profit_rules == nil && body.partner_create == nil &&
+                body.rule_set == nil && body.lines == nil && body.allocations == nil &&
+                body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil &&
+                stockDrafts.isEmpty && priceDrafts.isEmpty
+        }
+        guard body.business_unified_v59 == nil else { return false }
         if feature == "business_details_v58" {
             return body.business_details_v58?.valid == true && body.business_counts_v57 == nil && body.business_metadata == nil &&
                 body.purchase_items == nil && body.purchase_plan_edit == nil &&
@@ -636,6 +704,18 @@ struct TXLedgerV33Receipt: Codable {
     var customer_changes: [CustomerChange]? = nil
     var deletion_operation_id: String? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "business_unified_v59" {
+            guard p.matchesFeature, p.feature == feature, let target = p.body.business_unified_v59,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  changes.count == 1, let c = changes.first,
+                  c.table_name == "store_daily_record", c.sync_id == target.record_sync_id,
+                  c.row_version == target.expected_row_version + 1, c.operation == "UPSERT",
+                  customer_cursor == nil, customer_changes == nil else { return false }
+            return true
+        }
         if feature == "business_details_v58" {
             guard p.matchesFeature, p.feature == feature, let target = p.body.business_details_v58,
                   ["committed","already_committed"].contains(status),
@@ -854,6 +934,10 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "business_unified_v59" {
+            guard let target = p.body.business_unified_v59 else { return false }
+            return target.readback(snapshot, date: date)
+        }
         if feature == "business_details_v58" {
             guard let target = p.body.business_details_v58 else { return false }
             return target.readback(snapshot, date: date)

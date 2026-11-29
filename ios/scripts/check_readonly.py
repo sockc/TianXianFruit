@@ -1028,3 +1028,10 @@ assert '"/api/v1/ledger-v33/business/details-formal-v58"' in regular
 assert 'formalDetailsReadbackOnly' in swift["LedgerViewModel.swift"]
 assert 'TXFormalBusinessDetailsPanel(record: record' in swift["BusinessCloudDetailView.swift"]
 print("Build 111 isolated formal business details guard PASS")
+
+# Build 112 independent unified formal sale capability and exact receipt.
+assert 'business_unified_v59 == true' in swift["TXLedgerV33.swift"]
+assert '"/api/v1/ledger-v33/business/unified-formal-v59"' in regular
+assert 'formalUnifiedReadbackOnly' in swift["LedgerViewModel.swift"]
+assert 'TXFormalBusinessUnifiedPanel(record: record' in swift["BusinessCloudDetailView.swift"]
+print("Build 112 isolated unified business save guard PASS")

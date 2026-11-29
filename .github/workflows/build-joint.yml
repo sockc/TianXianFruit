@@ -11,6 +11,7 @@ on:
       - feature/joint-v1.4.7.138-build109-business-detail
       - feature/joint-v1.4.7.138-build110-formal-counts
       - feature/joint-v1.4.7.138-build111-formal-details
+      - feature/joint-v1.4.7.138-build112-unified-business
   workflow_dispatch:
     inputs:
       publish_release:
