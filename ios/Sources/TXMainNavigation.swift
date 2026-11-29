@@ -39,7 +39,8 @@ struct TXMainNavigationBar: View {
                         Image(systemName: tab.symbol)
                             .font(.system(size: 18, weight: selected == tab ? .semibold : .regular))
                         Text(tab.title)
-                            .font(.system(size: 10, weight: selected == tab ? .semibold : .regular))
+                            .font(.caption2.weight(selected == tab ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundColor(selected == tab ? TXTheme.primary : .secondary)
                     .frame(maxWidth: .infinity, minHeight: 52)

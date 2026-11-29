@@ -9,6 +9,8 @@ struct CustomerInsightsView: View {
     @State private var platform = ""
     @State private var storeID: String
     @State private var showHourComparison = false
+    @State private var showFilters = true
+    @State private var customerTab = "概览"
     @State private var showDetails = false
     @State private var hourlyAmounts = false
     @State private var visibleReceipts = 40
@@ -83,7 +85,7 @@ struct CustomerInsightsView: View {
         }
     }
 
-    private var receiptList: some View {
+    private func receiptList(_ rows: [CustomerReceipt]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("有效付款账单").font(.subheadline.bold())
@@ -145,9 +147,41 @@ struct CustomerInsightsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                filterHeader
+        let selectedRows = rows
+        let totals = model.customerSnapshot.summary(selectedRows)
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Button {
+                    showFilters.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(period == "单日" ? endDate : startDate + " 至 " + endDate)
+                                .font(.subheadline.bold()).monospacedDigit()
+                            Text(storeTitle + " · " + (platform == "WECHAT" ? "微信" : platform == "ALIPAY" ? "支付宝" : "合并"))
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Label("筛选", systemImage: showFilters ? "chevron.up" : "chevron.down")
+                            .font(.caption.bold())
+                    }.frame(minHeight: 40).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if showFilters { filterHeader }
+                Picker("客户分析", selection: $customerTab) {
+                    Text("概览").tag("概览")
+                    Text("账单").tag("账单")
+                }.pickerStyle(.segmented)
+            }.padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Color(UIColor.systemGroupedBackground))
+            Divider()
+            ScrollViewReader { proxy in
+            ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                Color.clear.frame(height: 0).id("customer-top")
+                    .background(GeometryReader { geometry in
+                        Color.clear.preference(key: TXCustomerScrollOffset.self,
+                            value: geometry.frame(in: .named("tx-customer-scroll")).minY)
+                    })
                 if !contextNotice.isEmpty {
                     Label(contextNotice, systemImage: "info.circle").font(.caption2).foregroundColor(.secondary)
                 }
@@ -165,11 +199,11 @@ struct CustomerInsightsView: View {
                         TXCompactMetric(title: "付款笔数", value: "\(totals.paymentCount)", tint: .blue)
                         TXCompactMetric(title: "笔均收款", value: money(totals.average), tint: .orange)
                     }
-                    if rows.isEmpty {
+                    if selectedRows.isEmpty {
                         Text("当前日期/位置未观察到有效已导入账单，不能解释成当天没有顾客。")
                             .font(.caption).foregroundColor(.orange)
                     }
-                    let unknown = rows.filter { $0.storeSyncID.isEmpty }.count
+                    let unknown = selectedRows.filter { $0.storeSyncID.isEmpty }.count
                     if unknown > 0 && storeID.isEmpty {
                         Label("本范围 \(unknown) 笔缺少可靠位置归属；不会分摊到某个摊位。", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundColor(.orange)
@@ -181,6 +215,7 @@ struct CustomerInsightsView: View {
                             .font(.caption2).foregroundColor(.secondary)
                     }
 
+                    if customerTab == "概览" {
                     HStack {
                         Text("逐小时付款表现").font(.headline)
                         Spacer()
@@ -189,21 +224,23 @@ struct CustomerInsightsView: View {
                             Text("金额").tag(true)
                         }.pickerStyle(.segmented).frame(width: 120)
                     }
-                    hourly
+                    hourly(selectedRows)
                     if period == "单日" && !storeID.isEmpty && storeID != "__unmatched__" {
                         historicalComparison
                         hourlyWeekdayDetails
                     }
                     HStack {
                         Text("微信").font(.caption.bold())
-                        Text("\(model.customerSnapshot.summary(rows.filter { $0.platform == "WECHAT" }).paymentCount) 笔")
+                        Text("\(model.customerSnapshot.summary(selectedRows.filter { $0.platform == "WECHAT" }).paymentCount) 笔")
                         Spacer()
                         Text("支付宝").font(.caption.bold())
-                        Text("\(model.customerSnapshot.summary(rows.filter { $0.platform == "ALIPAY" }).paymentCount) 笔")
+                        Text("\(model.customerSnapshot.summary(selectedRows.filter { $0.platform == "ALIPAY" }).paymentCount) 笔")
                     }
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    receiptList
+                    } else {
+                        receiptList(selectedRows)
+                    }
                     DisclosureGroup("统计口径与数据说明", isExpanded: $showDetails) {
                         Text("数据依据微信/支付宝二维码账单云端同步，仅统计有效正向交易；排除设置以已同步规则为准。未导入日期未知，不按零客流计算。新老客需要可靠身份或官方数据，此页不伪造身份。")
                             .font(.caption2).foregroundColor(.secondary)
@@ -229,12 +266,22 @@ struct CustomerInsightsView: View {
                 }
             }
             .padding(8)
+            }
+            .coordinateSpace(name: "tx-customer-scroll")
+            .onPreferenceChange(TXCustomerScrollOffset.self) { y in
+                if y < -76 && showFilters { showFilters = false }
+            }
+            .onChange(of: customerTab) { _ in proxy.scrollTo("customer-top", anchor: .top) }
+            }
         }
         .navigationBarTitle("客户分析", displayMode: .inline)
         .sheet(isPresented: $showRangePicker) { rangePicker }
         .onChange(of: selectedDate) { _ in
             if let start = customStart, start > selectedDate { customStart = selectedDate }
             visibleReceipts = 40
+        }
+        .onChange(of: model.selectedBookID) { _ in
+            storeID = ""; visibleReceipts = 40; customerTab = "概览"; showFilters = true
         }
         .onChange(of: period) { _ in visibleReceipts = 40 }
         .onChange(of: platform) { _ in visibleReceipts = 40 }
@@ -246,7 +293,7 @@ struct CustomerInsightsView: View {
         }
     }
 
-    private var hourly: some View {
+    private func hourly(_ rows: [CustomerReceipt]) -> some View {
         let hourly = model.customerSnapshot.hourly(rows)
         let top = max(1.0, hourly.map { hourlyAmounts ? $0.amount : Double($0.paymentCount) }.max() ?? 1)
         return VStack(alignment: .leading, spacing: 9) {
@@ -350,6 +397,11 @@ struct CustomerInsightsView: View {
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12))
     }
+}
+
+private struct TXCustomerScrollOffset: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 struct FinanceReadOnlyView: View {

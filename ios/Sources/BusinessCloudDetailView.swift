@@ -90,13 +90,15 @@ struct BusinessCloudDetailView: View {
         .font(.subheadline)
     }
 
+    @State private var showRecordActions = false
+    @State private var showTechnicalDetails = false
+
     var body: some View {
         Form {
             if let record {
                 Section(header: Text("云端营业记录")) {
                     detailLine("营业日期", value: record.payload["date"]?.text ?? "")
                     detailLine("营业位置", value: record.payload["store_name"]?.text ?? "未命名")
-                    detailLine("云端记录版本", value: String(record.rowVersion))
                     detailLine("营业额", value: amount("revenue"))
                     detailLine("已保存利润", value: amount("profit"))
                 }
@@ -128,6 +130,19 @@ struct BusinessCloudDetailView: View {
                     }
                 }
 
+                Section {
+                    Button { showRecordActions.toggle() } label: {
+                        HStack {
+                            Label("营业记录操作", systemImage: "square.and.pencil")
+                            Spacer()
+                            Image(systemName: showRecordActions ? "chevron.up" : "chevron.down")
+                        }.frame(minHeight: 38)
+                    }
+                    DisclosureGroup("同步与记录信息", isExpanded: $showTechnicalDetails) {
+                        detailLine("云端记录版本", value: String(record.rowVersion))
+                    }.font(.caption)
+                }
+                if showRecordActions {
                 if canReviewHistoryBill || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
                     Section(header: Text("账单补录")) {
                         NavigationLink(destination: TXHistoryBillPreview(recordSyncID: recordSyncID, bookID: bookID)) {
@@ -162,6 +177,7 @@ struct BusinessCloudDetailView: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }
+                }
             } else {
                 Section {
                     Text("云端营业记录已变化、被删除或账本已切换，请刷新营业历史。")
@@ -169,7 +185,7 @@ struct BusinessCloudDetailView: View {
                 }
             }
             if model.selectedBookID == bookID {
-                if let date = linkedDate ?? record?.payload["date"]?.text {
+                if showRecordActions, let date = linkedDate ?? record?.payload["date"]?.text {
                     TXBusinessLinkedDeletePanel(recordID: recordSyncID, date: date, bookID: bookID)
                 }
                 if model.v33HasPending {
@@ -185,7 +201,7 @@ struct BusinessCloudDetailView: View {
             if let date = record?.payload["date"]?.text { linkedDate = date }
             await verifyHistory()
         }
-        .onChange(of: scope) { _ in historySelection = nil; historyScope = ""; historyMessage = "" }
+        .onChange(of: scope) { _ in historySelection = nil; historyScope = ""; historyMessage = ""; showRecordActions = false; showTechnicalDetails = false }
         .sheet(isPresented: Binding(get: { historySelection != nil }, set: { if !$0 { historySelection = nil } })) {
             if let target = historySelection, let date = record?.payload["date"]?.text {
                 TXBusinessHistoryEditor(target: target, date: date, scope: scope, snapshot: model.snapshot) { value, original in

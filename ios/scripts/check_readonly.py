@@ -576,8 +576,8 @@ assert '"同步异常"' in swift['Views.swift']
 assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseChanged(attempt)' in swift['PurchaseWorkspaceView.swift']
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
-assert 'MARKETING_VERSION: "1.0.4"' in project
-assert 'CURRENT_PROJECT_VERSION: "104"' in project
+assert 'MARKETING_VERSION: "1.0.5"' in project
+assert 'CURRENT_PROJECT_VERSION: "105"' in project
 print("V1.0.0 RC1 PASS: routine UI, retained history, honest sync states")
 
 # RC2: directory is read-only except existing book selection.
@@ -627,7 +627,7 @@ assert 'TXPageDateHeader(title: "营业", date: $model.workDate)' in swift["View
 assert 'TXPageDateHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
 assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
-assert 'MARKETING_VERSION: "1.0.4"' in project
+assert 'MARKETING_VERSION: "1.0.5"' in project
 print("V1.0.1 UI parity shared operating date guard PASS")
 
 assert "Button(action: openInlineEditor)" in swift["PurchaseWorkspaceView.swift"]
@@ -960,3 +960,10 @@ assert 'business/metadata-test' in swift['CloudAPI.swift']
 assert 'business_metadata == true' in swift['TXLedgerV33.swift']
 assert 'v54SubmitMetadata' in swift['LedgerViewModel.swift']
 assert 'TXBusinessMetadataPanel(' in swift['BusinessCloudDetailView.swift']
+
+# Build 105 presentation-only customer split and record actions.
+assert 'TXHomeWeekBars' in swift['Views.swift']
+assert 'receiptList(selectedRows)' in swift['ReadOnlyInsightsViews.swift']
+assert 'TXCustomerScrollOffset' in swift['ReadOnlyInsightsViews.swift']
+assert 'showRecordActions' in swift['BusinessCloudDetailView.swift']
+assert 'showRecordActions' in swift['PurchaseCloudDetailView.swift']

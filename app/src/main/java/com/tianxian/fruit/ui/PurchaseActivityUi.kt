@@ -735,11 +735,11 @@ private fun PurchaseActivityCard(
     ) {
         Column(
             Modifier.padding(
-                13.dp
+                9.dp
             ),
             verticalArrangement =
                 Arrangement.spacedBy(
-                    7.dp
+                    5.dp
                 )
         ) {
             Row(
@@ -917,7 +917,7 @@ private fun formatActivityTime(
 private fun activityMoney(
     value: Double
 ): String =
-    "¥" +
+    "" +
         String.format(
             Locale.CHINA,
             "%.2f",

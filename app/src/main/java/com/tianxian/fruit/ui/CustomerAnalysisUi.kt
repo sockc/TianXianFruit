@@ -854,7 +854,7 @@ internal fun CustomerAnalysisContent(
         Modifier
             .fillMaxSize()
             .nestedScroll(chromeConnection)
-            .background(Color(0xFFF7F8F8))
+            .background(MaterialTheme.colorScheme.background)
     ) {
         AnimatedVisibility(
             visible = chromeExpanded.value,
@@ -976,14 +976,14 @@ internal fun CustomerAnalysisContent(
                     CustomerPaymentPlatform.entries.forEach { option ->
                         val selected = selectedPlatform == option
                         Surface(
-                            color = if (selected) Color.White else Color(0xFFE8EFEB),
+                            color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(7.dp),
                             modifier = Modifier.weight(1f).clickable { selectedPlatform = option }
                         ) {
                             Text(option.label,
                                 modifier = Modifier.padding(vertical = 6.dp),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                color = if (selected) Color(0xFF087D4E) else Color.DarkGray,
+                                color = if (selected) Color(0xFF087D4E) else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                 style = MaterialTheme.typography.bodySmall)
                         }
@@ -1043,8 +1043,9 @@ internal fun CustomerAnalysisContent(
                     Text(headerDateLabel, color = Color(0xFF087D4E),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold, softWrap = true)
-                    Text(selectedStoreName, style = MaterialTheme.typography.labelSmall,
-                        color = Color.DarkGray, softWrap = true, maxLines = 2)
+                    Text("$selectedStoreName · $selectedCollectorName · ${selectedPlatform.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, softWrap = true, maxLines = 2)
                 }
                 Text("筛选 ⌄", color = Color(0xFF087D4E),
                     style = MaterialTheme.typography.labelSmall,
@@ -1518,7 +1519,7 @@ private fun CustomerAnalysisSettingsDialog(
                 )
 
                 Text(
-                    "默认 ¥2000。只影响客户分析、排行、客单价、复购和生命周期；原始账单与正式营业额不会删除或修改。",
+                    "默认 2000。只影响客户分析、排行、客单价、复购和生命周期；原始账单与正式营业额不会删除或修改。",
                     style =
                         MaterialTheme
                             .typography
@@ -3537,7 +3538,7 @@ private fun confidenceLabel(value: String): String = when (value) {
     else -> "匿名"
 }
 
-private fun money(value: Double): String = String.format(Locale.CHINA, "¥%.2f", value)
+private fun money(value: Double): String = String.format(Locale.CHINA, "%.2f", value)
 
 private fun signedMoney(value: Double): String =
     if (value >= 0) "+" + money(value) else "-" + money(kotlin.math.abs(value))

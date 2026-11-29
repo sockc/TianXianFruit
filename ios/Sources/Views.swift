@@ -71,6 +71,7 @@ private struct LoginView: View {
 private struct DashboardView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var selectedTab: TXMainTab = .home
+    @State private var showSyncDetails = false
     @State private var keyboardVisible = false
 
     var body: some View {
@@ -141,6 +142,7 @@ private struct DashboardView: View {
                                 in: Capsule())
             }
             Spacer(minLength: 4)
+            Button { showSyncDetails = true } label: {
             HStack(spacing: 4) {
                 Circle().fill(model.isUsingCachedAuthorization || model.errorMessage != nil || model.lastSyncAt == nil ? Color.orange : TXTheme.primary)
                     .frame(width: 6, height: 6)
@@ -150,6 +152,16 @@ private struct DashboardView: View {
                      model.lastSyncAt == nil ? "待同步" : "已同步")
                     .font(.caption2).foregroundColor(.secondary)
             }
+            }.buttonStyle(.plain)
+                .accessibilityLabel("查看同步状态")
+                .popover(isPresented: $showSyncDetails) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("同步状态").font(.headline)
+                        TXCloudSyncStatusBar()
+                        SyncFooter()
+                        Button("关闭") { showSyncDetails = false }
+                    }.padding(16).frame(minWidth: 260)
+                }
             Button {
                 Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await model.refreshCustomer() }
             } label: {
@@ -160,7 +172,7 @@ private struct DashboardView: View {
             .accessibilityLabel("同步账本")
         }
         .padding(.horizontal, 12)
-        .frame(height: 36)
+        .frame(minHeight: 40)
         .background(Color(UIColor.systemGroupedBackground))
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -177,13 +189,13 @@ private struct HomePage: View {
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: symbol)
-                    .font(.system(size: 21, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundColor(TXTheme.primary)
                 Text(name).font(.subheadline.bold()).foregroundColor(.primary)
                 Text(subtitle).font(.system(size: 10))
                     .foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.75)
             }
-            .frame(maxWidth: .infinity, minHeight: 68)
+            .frame(maxWidth: .infinity, minHeight: 60)
             .background(Color(UIColor.secondarySystemGroupedBackground),
                         in: RoundedRectangle(cornerRadius: 12))
             .contentShape(RoundedRectangle(cornerRadius: 12))
@@ -222,55 +234,64 @@ private struct HomePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("天鲜果业").font(.headline.bold())
-                            .foregroundColor(TXTheme.primary)
-                        Text("经营概览").font(.caption2).foregroundColor(.secondary)
-                    }
+                HStack(spacing: 6) {
+                    Text("天鲜果业").font(.headline.bold()).foregroundColor(TXTheme.primary)
                     Spacer(minLength: 4)
                     Text(today == BusinessDates.key(Date()) ? "今日概览" : "历史经营")
-                        .font(.caption2).foregroundColor(.secondary)
+                        .font(.caption).foregroundColor(.secondary)
                 }
                 TXDayBar(date: $model.workDate, label: "经营日期", allowFuture: false)
                 if model.lastSyncAt == nil {
                     EmptyStateView(title: "尚未读取云端账本", icon: "icloud.and.arrow.down",
                                    detail: "点击右上角刷新；首次成功后可离线查看")
                 } else {
-                    Text(today == BusinessDates.key(Date()) ? "今日经营" : "当日经营").font(.headline)
-                    Text(daily.isEmpty ? "无已同步营业位置" : Array(Set(daily.map(\.storeName))).sorted().joined(separator: " · "))
-                        .font(.caption).foregroundColor(.secondary).lineLimit(2)
-                    HStack(spacing: 7) {
-                        TXCompactMetric(title: "营业额", value: money(sum(daily, \.revenue)), tint: .orange)
-                        TXCompactMetric(title: "采购金额", value: money(sum(model.snapshot.purchases.filter { $0.date == today }, \.totalCost)), tint: .blue)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top) {
+                            Text(today == BusinessDates.key(Date()) ? "今日营业额" : "当日营业额")
+                                .font(.subheadline.bold()).foregroundColor(.secondary)
+                            Spacer(minLength: 4)
+                            Text(daily.isEmpty ? "无已同步营业位置" : Array(Set(daily.map(\.storeName))).sorted().joined(separator: " · "))
+                                .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.trailing).lineLimit(2)
+                        }
+                        Text(daily.isEmpty ? "—" : money(sum(daily, \.revenue)))
+                            .font(.system(.largeTitle, design: .rounded).weight(.bold)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                            .foregroundColor(TXTheme.primary)
+                        Divider()
+                        TXAdaptiveHorizontal {
+                            HStack(alignment: .top, spacing: 6) {
+                                TXHomeMetric(title: "采购金额", value: money(sum(model.snapshot.purchases.filter { $0.date == today }, \.totalCost)), tint: .orange)
+                                TXHomeMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .primary)
+                                NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
+                                    TXHomeMetric(title: "预估利润 ›", value: estimate, tint: .primary)
+                                }.buttonStyle(.plain)
+                            }
+                        } stacked: {
+                            VStack(spacing: 6) {
+                                TXHomeMetric(title: "采购金额", value: money(sum(model.snapshot.purchases.filter { $0.date == today }, \.totalCost)), tint: .orange)
+                                TXHomeMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .primary)
+                                NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
+                                    TXHomeMetric(title: "预估利润 ›", value: estimate, tint: .primary)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        if report?.hasLocal == true {
+                            Text("预估含本地草稿 · 未同步").font(.caption2).foregroundColor(.orange)
+                        }
                     }
-                    HStack(spacing: 7) {
-                        TXCompactMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .green)
-                        NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
-                            TXCompactMetric(title: "预估利润", value: estimate, tint: .purple)
-                        }.buttonStyle(.plain)
-                    }
-                    if report?.hasLocal == true {
-                        Text("预估含本地草稿 · 未同步").font(.caption2).foregroundColor(.orange)
-                    }
+                    .padding(10)
+                    .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
                     coreOperations
                     DisclosureGroup("库存与利润明细") {
                         TXInventory096Overview(date: today, compact: true)
                     }.font(.caption)
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("最近7天营业表现").font(.headline)
-                        ForEach(BusinessDates.recentDays(7, from: model.workDate), id: \.self) { day in
-                            let rows = week.filter { $0.date == day }
-                            HStack {
-                                Text(day.dropFirst(5)).font(.caption).frame(width: 46, alignment: .leading)
-                                Text("\(rows.count) 个位置")
-                                    .font(.caption2).foregroundColor(.secondary)
-                                Spacer()
-                                Text(sum(rows, \.revenue).formatted(.number.precision(.fractionLength(2))))
-                                    .font(.subheadline.bold()).minimumScaleFactor(0.75)
-                            }
-                            Divider()
+                        HStack {
+                            Text("最近7天营业表现").font(.headline)
+                            Spacer()
+                            NavigationLink(destination: BusinessStatsView()) { Text("统计 ›").font(.caption) }
                         }
+                        TXHomeWeekBars(days: BusinessDates.recentDays(7, from: model.workDate), records: week, selected: today)
                     }
                     .padding(12)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
@@ -301,6 +322,58 @@ private struct HomePage: View {
             guard model.lastSyncAt != nil else { return }
             profitReport = TXInventory096Readout.report(model, date: today)
             profitReportKey = reportKey
+        }
+    }
+}
+
+private struct TXHomeMetric: View {
+    let title: String
+    let value: String
+    let tint: Color
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption2).foregroundColor(.secondary)
+            Text(value).font(.subheadline.bold()).foregroundColor(tint).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TXHomeWeekBars: View {
+    let days: [String]
+    let records: [StoreDailyRow]
+    let selected: String
+    @Environment(\.sizeCategory) private var sizeCategory
+    var body: some View {
+        let grouped = Dictionary(grouping: records, by: \.date)
+        let values = days.map { day in grouped[day]?.reduce(0.0) { $0 + $1.revenue } }
+        let maximum = max(1, values.compactMap { $0 }.max() ?? 0)
+        if sizeCategory.isAccessibilityCategory {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(days.indices, id: \.self) { i in
+                    HStack {
+                        Text(String(days[i].dropFirst(5)))
+                        Spacer()
+                        Text(values[i].map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—")
+                    }.font(.caption)
+                }
+            }
+        } else {
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(days.indices, id: \.self) { i in
+                    VStack(spacing: 3) {
+                        Text(values[i].map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—")
+                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.5).monospacedDigit()
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(days[i] == selected ? TXTheme.primary : TXTheme.primary.opacity(0.32))
+                            .frame(height: values[i].map { max(2, CGFloat(max(0, $0) / maximum) * 54) } ?? 0)
+                        Text(String(days[i].dropFirst(5))).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
+                    }.frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(days[i] + " 营业额 " + (values[i].map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "无已同步记录"))
+                }
+            }.frame(minHeight: 88, alignment: .bottom)
         }
     }
 }
@@ -735,7 +808,6 @@ private struct BusinessPage: View {
             TXBusinessRestorePanel(date: selectedKey)
             TXBusinessLinkedReentryPanel(date: selectedKey)
             businessInventoryAndHistory
-            SyncFooter()
         }
     }
 
@@ -953,11 +1025,11 @@ private struct MorePage: View {
                 }
                 menuSection("经营资料") {
                     NavigationLink(destination: TXBasicDirectoryView(kind: .partner)) {
-                        menuLine("合伙人管理", "person.2", "查看资料")
+                        menuLine("合伙人管理", "person.2", "合伙人资料")
                     }
                     Divider().padding(.leading, 36)
                     NavigationLink(destination: TXProfitRuleDirectoryView()) {
-                        menuLine("利润分配规则", "chart.pie", "当前比例 · 只读")
+                        menuLine("利润分配规则", "chart.pie", "分配比例与资金中心")
                     }
                     Divider().padding(.leading, 36)
                     NavigationLink(destination: TXBasicDirectoryView(kind: .store)) {

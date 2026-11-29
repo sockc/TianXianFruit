@@ -285,7 +285,7 @@ struct TXInventory094Page: View {
                     Text("尚未同步库存与采购数据").font(.caption).foregroundColor(.secondary)
                 }
                 SyncFooter()
-            }.padding(12)
+            }.txCorePagePadding()
         }
         .task(id: revision) {
             autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
@@ -404,11 +404,11 @@ private struct TXInventory094Card: View {
             tile("采购", row.purchased)
             tile("可售", row.available)
             if editable && !conflict {
-                numberInput("损耗", value: $loss)
                 numberInput("剩余", value: $remaining)
+                numberInput("损耗", value: $loss)
             } else {
-                tile("损耗", row.loss)
                 tile("剩余", row.remaining)
+                tile("损耗", row.loss)
             }
         }
     }

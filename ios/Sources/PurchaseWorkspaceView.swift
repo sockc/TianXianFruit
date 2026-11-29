@@ -231,7 +231,6 @@ struct PurchaseWorkspaceView: View {
                         Text("采购云端写入未授权，本机录入不计入结算。")
                             .font(.caption2).foregroundColor(.orange)
                     }
-                    SyncFooter()
                 }
             }
             .txCorePagePadding()
@@ -477,9 +476,9 @@ struct PurchaseWorkspaceView: View {
                             }
                         }
                     }
-                    .padding(8)
+                    .padding(6)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12))
+                                in: RoundedRectangle(cornerRadius: 8))
                 }
                 Text("按实际数量、单价录入后确认完成。")
                     .font(.caption2).foregroundColor(.secondary)

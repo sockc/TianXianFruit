@@ -15,6 +15,7 @@ struct PurchaseCloudDetailView: View {
     }
     private var order: PurchaseOrderRow { currentOrder ?? originalOrder }
     @State private var historyAllowedScope = ""
+    @State private var showRecordActions = false
     @State private var showHistoryEditor = false
     @State private var historyMessage = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
@@ -38,7 +39,7 @@ struct PurchaseCloudDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 8) {
                 if !correctBook {
                     Label("当前账本已切换，请返回采购列表重新进入", systemImage: "exclamationmark.shield")
                         .foregroundColor(.orange)
@@ -89,6 +90,14 @@ struct PurchaseCloudDetailView: View {
                     .padding(12)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 12))
+                    Button { showRecordActions.toggle() } label: {
+                        HStack {
+                            Label("采购记录操作", systemImage: "square.and.pencil")
+                            Spacer()
+                            Image(systemName: showRecordActions ? "chevron.up" : "chevron.down")
+                        }.font(.subheadline.bold()).frame(minHeight: 40).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if showRecordActions {
                     if historyAllowed, let target = TXPurchaseHistoryEditor.target(order: order, snapshot: model.snapshot) {
                         Button {
                             showHistoryEditor = true
@@ -109,20 +118,17 @@ struct PurchaseCloudDetailView: View {
                     TXPurchaseItemsPanel(order: order, bookID: bookID)
                     TXPurchasePlanEditPanel(order: order, bookID: bookID)
                     TXPurchasePlanDeletePanel(order: order, bookID: bookID)
+                    if model.selectedBook?.name.hasPrefix(TestWritePolicy.prefix) == true {
+                        NavigationLink(destination: PurchaseRemarkEditView(order: order, bookID: bookID)) {
+                            Label("仅修改采购备注", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+                        }.buttonStyle(.bordered)
+                    }
+                    }
                     if model.v33HasPending {
                         Button("核对上次操作") { Task { historyMessage = await model.v33Recover(); await checkHistory() } }
                             .disabled(model.isBusy || model.isLedgerV33Busy)
                     }
                     if !historyMessage.isEmpty { Text(historyMessage).font(.caption).foregroundColor(.secondary) }
-                    if model.selectedBook?.name.hasPrefix(TestWritePolicy.prefix) == true {
-                        NavigationLink(destination: PurchaseRemarkEditView(
-                            order: order, bookID: bookID)) {
-                            Label("修改测试账本采购备注（不改金额）",
-                                  systemImage: "square.and.pencil")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                    }
                     Text("云端商品明细 · \(result.items.count) 条").font(.headline)
                     if result.items.isEmpty {
                         Text("暂无可安全归属的商品明细")
