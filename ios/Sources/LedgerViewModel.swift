@@ -956,7 +956,7 @@ extension LedgerViewModel {
                              expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  (rules != nil ? v34LocalCandidate : TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)),
                   selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
                   (delete != nil) != (rules != nil) else { throw TXSettlementAtomicError.scope }
             var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
@@ -1298,7 +1298,9 @@ extension LedgerViewModel {
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
-        guard stillScoped(), writeAllowed || partnerReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        let formalRuleReadbackOnly = recovering && p.feature == "profit_rules" && cap.scope == "formal" &&
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
@@ -1351,7 +1353,8 @@ extension LedgerViewModel {
                 else { try await TXFormalLedgerAccess.confirmFinance() }
                 guard stillScoped(), currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
             }
-            do { receipt = try await api.v33Commit(token: token, proposal: p) }
+            do { receipt = try await api.v33Commit(token: token, proposal: p,
+                formalRules: p.feature == "profit_rules" && cap.scope == "formal") }
             catch let error as CloudAPIError where [400, 403, 409, 422, 503].contains(error.status) {
                 // A definitive server rejection, followed by a lookup of the
                 // same operation, can unlock; do not unlock on network errors.
