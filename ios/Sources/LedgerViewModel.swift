@@ -26,6 +26,9 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var currentCursor: Int64 = 0
     @Published private(set) var isUsingCachedAuthorization = false
     @Published private(set) var cacheAvailable = true
+    // UI routing only; actual writes still obtain fresh server authorization.
+    @Published private(set) var businessV2EntryAllowed: Bool?
+    private var businessV2EntryGeneration = UUID()
     @Published private(set) var businessCommitCapabilities: BusinessCommitCapabilities?
     @Published private(set) var businessCommitError: String?
     @Published private(set) var isBusinessCommitBusy = false
@@ -132,10 +135,30 @@ final class LedgerViewModel: ObservableObject {
     /// Check every implemented test-write capability when the book changes.
     /// Real POSTs still revalidate online server permission and immutable outbox.
     func refreshAllTestWriteCapabilities() async {
+        await refreshBusinessV2EntryCapability()
         await refreshBusinessCommitCapabilities()
         await refreshPurchaseCommitCapabilities()
         // Production funds remain read-only. Original test-book guard applies.
         await refreshSettlementCapabilities()
+    }
+
+    /// Refresh once on session/book activation or explicit synchronization.
+    /// Never persist this routing hint, and never use it to authorize a POST.
+    func refreshBusinessV2EntryCapability() async {
+        let generation = UUID()
+        businessV2EntryGeneration = generation
+        guard let name = account?.username, let book = selectedBookID,
+              let token = accessToken, !isUsingCachedAuthorization else {
+            businessV2EntryAllowed = false
+            return
+        }
+        let scope = TXBusinessV2EditorScope(account: name, book: book,
+            date: BusinessDates.key(workDate), storeID: "", storeName: "")
+        let allowed = (try? await checkBusinessV2(scope)) ?? false
+        guard !Task.isCancelled, businessV2EntryGeneration == generation,
+              account?.username == name, selectedBookID == book,
+              accessToken == token, !isUsingCachedAuthorization else { return }
+        businessV2EntryAllowed = allowed
     }
 
     private func businessV2Scope(_ scope: TXBusinessV2EditorScope, token: String) -> Bool {
@@ -601,6 +624,8 @@ final class LedgerViewModel: ObservableObject {
         settlementCommitError = nil
         businessCommitCapabilities = nil
         businessCommitError = nil
+        businessV2EntryGeneration = UUID()
+        businessV2EntryAllowed = nil
         weatherOverview = nil
         weatherCheckedAt = nil
         weatherError = nil
@@ -805,6 +830,10 @@ final class LedgerViewModel: ObservableObject {
         isCustomerBusy = false
         businessCommitCapabilities = nil
         businessCommitError = nil
+        businessV2EntryGeneration = UUID()
+        businessV2EntryAllowed = nil
+        purchaseCommitCapabilities = nil
+        purchaseCommitError = nil
         isBusinessCommitBusy = false
         settlementCommitCapabilities = nil
         settlementCommitError = nil
@@ -898,6 +927,17 @@ extension LedgerViewModel {
               self.account?.username == name, selectedBookID == book,
               accessToken == token, v33Authorized else { return false }
         return cap.allows(feature, book: selectedBook)
+    }
+
+    /// One live capability response for the history editor's menu only.
+    /// The existing individual checks in each write path remain unchanged.
+    func v33PresentationFeatures(_ features: [String]) async -> Set<String> {
+        guard v33Authorized, let name = account?.username, let book = selectedBookID,
+              let token = accessToken else { return [] }
+        guard let cap = try? await api.v33Capabilities(token: token, bookID: book),
+              !Task.isCancelled, self.account?.username == name,
+              selectedBookID == book, accessToken == token, v33Authorized else { return [] }
+        return Set(features.filter { cap.allows($0, book: selectedBook) })
     }
     /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
     func v60UnifiedEligibility(date: String, recordID: String, version: Int64) async -> Bool? {
