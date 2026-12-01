@@ -1070,3 +1070,36 @@ assert 'deleteRequested ? "delete" : "edit"' in swift["BusinessCloudDetailView.s
 assert 'deleteRequested: existingDeleteMode' in business_ui85
 assert 'BusinessCorrectionEntryPolicy.allowed' in swift["TXRecentLedgerHistory.swift"]
 print("Build 116 contribution and guarded history actions PASS")
+
+# Build 117: daily UI routing cache only; actual purchase and business writes remain gated.
+daily117_vm = swift["LedgerViewModel.swift"]
+daily117_views = swift["Views.swift"]
+daily117_purchase = swift["PurchaseWorkspaceView.swift"]
+daily117_editor = swift["PurchaseWorkspaceEditorView.swift"]
+daily117_settlement = swift["TXDailySettlement092.swift"]
+assert "businessV2EntryAllowed: Bool?" in daily117_vm
+assert "businessV2EntryGeneration == generation" in daily117_vm
+assert daily117_vm.count("businessV2EntryAllowed = nil") >= 2
+assert "await refreshBusinessV2EntryCapability()" in daily117_vm
+assert ".task(id: v2CapabilityKey)" not in daily117_views
+assert 'Button("刷新操作权限")' in daily117_views
+assert "model.businessV2EntryAllowed == true" in daily117_views
+assert ".onAppear { reload() }" in daily117_purchase
+assert "Task { await model.refreshPurchaseCommitCapabilities() }" not in daily117_purchase
+assert "await model.refreshPurchaseCommitCapabilities()" in daily117_purchase
+assert "submitSavedPurchaseIfReady()" in daily117_purchase
+assert "workspace.attempt(for: draft) == nil" in daily117_purchase
+assert "workspace.reserve(" in daily117_purchase
+assert "PurchaseAtomicReadbackPolicy.confirmed" in daily117_purchase
+assert "await submitPurchase(draft)" in daily117_purchase
+assert "model.inlinePurchaseEditing = true" in daily117_purchase
+assert "v33PresentationFeatures(" in swift["BusinessCloudDetailView.swift"]
+assert "initialImportSource != 1 || !buyerSyncID.isEmpty" in daily117_editor
+assert 'Button("批量采购")' in daily117_purchase
+assert ".task(id: previewKey)" in daily117_settlement
+assert "model.lastSyncAt != nil, !model.isBusy" in daily117_settlement
+assert "resultKey == previewKey" in daily117_settlement
+assert "TXDailySettlement092Policy.evaluate(model.snapshot, date: date)" in daily117_settlement
+assert "UIActivityViewController(activityItems: [text]" in daily117_settlement
+assert "只读预览，不代表已结清或已保存。" in daily117_settlement
+print("Build 117 daily routing, explicit purchase save, scoped preview and share guards PASS")
