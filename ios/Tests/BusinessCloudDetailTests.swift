@@ -130,6 +130,14 @@ final class BusinessCloudDetailTests: XCTestCase {
         XCTAssertNil(TXFormalBusinessWorkspaceMode.initial([], billReservation: true))
     }
 
+    func testOperatingContributionUsesAndroidFormulaWithoutSharedPurchase() {
+        let payload: [String: JSONValue] = ["opening_stock_value": .number(850), "stock_left_value": .number(320)]
+        XCTAssertEqual(TXBusinessContributionPolicy.contribution(revenue: Decimal(1645), expense: "30", payload: payload), "1085")
+        XCTAssertNil(TXBusinessContributionPolicy.contribution(revenue: Decimal(1645), expense: "", payload: payload))
+        XCTAssertNil(TXBusinessContributionPolicy.contribution(revenue: Decimal(1645), expense: "30", payload: [:]))
+        XCTAssertEqual(TXBusinessContributionPolicy.contribution(revenue: Decimal(100), expense: "30", payload: payload), "-460")
+    }
+
     func testCloudInt64PayloadRoundTripIsLossless() throws {
         // Without this, copying an Android row into an iOS edit request
         // could change 79152283000000002 into an adjacent numeric ID.

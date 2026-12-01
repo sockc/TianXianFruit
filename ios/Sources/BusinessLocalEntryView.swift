@@ -491,7 +491,9 @@ struct BusinessLocalEntryView: View {
                                 } else {
                                     Picker("收款人", selection: $line.partnerSyncID) {
                                         Text("请选择").tag("")
-                                        ForEach(model.snapshot.testPartners) { person in
+                                        ForEach(model.snapshot.testPartners.filter { person in
+                                            person.id == line.partnerSyncID || !lines.contains { $0.id != line.id && $0.partnerSyncID == person.id }
+                                        }) { person in
                                             Text(person.name).tag(person.id)
                                         }
                                     }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
@@ -521,11 +523,13 @@ struct BusinessLocalEntryView: View {
                 if line.id != lines.last?.id { Divider() }
             }
             if lines.count < 12 {
+                let unused = model.snapshot.testPartners.filter { p in !lines.contains { $0.partnerSyncID == p.id } }
                 Button {
-                    lines.append(BusinessCollectorDraftLine())
+                    guard let next = unused.first else { return }
+                    lines.append(BusinessCollectorDraftLine(partnerSyncID: next.id))
                 } label: {
                     Label("增加收款人", systemImage: "person.badge.plus")
-                }
+                }.disabled(unused.isEmpty)
             }
             Button {
                 Task { await model.refreshCustomer() }
@@ -554,10 +558,8 @@ struct BusinessLocalEntryView: View {
                     TXFastNumericField(text: $closingStock, label: "收摊库存估值").frame(height: 36)
                 }
             }
-            HStack(spacing: 6) {
-                TXCompactMetric(title: "本摊营业额", value: receiptPreview, tint: .green)
-                TXCompactMetric(title: "利润预览", value: preview.map { $0.profit } ?? "待补齐", tint: .orange)
-            }
+            TXBusinessContributionView(date: dateKey, revenue: receiptPreview,
+                contribution: preview.map { $0.profit } ?? "待补齐")
             if preview == nil {
                 Text("同步前需补齐真实成本，缺失值不能当作零。")
                     .font(.caption2).foregroundColor(.secondary)

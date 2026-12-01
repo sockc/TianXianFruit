@@ -551,7 +551,7 @@ assert 'Text("最近7个营业日")' in recent
 assert '"当天 + 前7个采购日"' in recent
 assert '"最近7个采购日"' in recent
 assert 'hasSelectedDayOrders' in recent
-assert "TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord)" in swift["Views.swift"]
+assert "TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord, onRequestDelete: requestDeleteRecord)" in swift["Views.swift"]
 assert 'if period == "单日"' in swift["Views.swift"]
 assert "TXRecentPurchaseDaysView(selectedDate: day)" in swift["PurchaseWorkspaceView.swift"]
 assert "PurchaseCloudDetailView" in recent and "BusinessCloudDetailView" in recent
@@ -1060,3 +1060,13 @@ assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)
 assert '!model.v33HasPending && !model.isLedgerV33Busy && !model.isBusinessCommitBusy' in historybill
 assert 'if inline {' in historybill and 'Form { content }' in historybill
 print("Build 115 single-editor workspace and reused V4 bill operation PASS")
+
+# Build 116 display-only Android contribution; guarded V44 deletion from history.
+assert 'struct TXBusinessContributionView: View' in swift["AndroidEntryComponents.swift"]
+assert '经营贡献*' in swift["AndroidEntryComponents.swift"]
+assert 'TXBusinessContributionView(date: scope.date' in v2editor
+assert 'excludedPartnerIDs: Set<String>' in v2editor
+assert 'deleteRequested ? "delete" : "edit"' in swift["BusinessCloudDetailView.swift"]
+assert 'deleteRequested: existingDeleteMode' in business_ui85
+assert 'BusinessCorrectionEntryPolicy.allowed' in swift["TXRecentLedgerHistory.swift"]
+print("Build 116 contribution and guarded history actions PASS")

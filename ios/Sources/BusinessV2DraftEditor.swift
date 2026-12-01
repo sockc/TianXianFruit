@@ -509,10 +509,15 @@ struct TXBusinessV2DraftEditor: View {
         } catch { message = error.localizedDescription }
     }
 
+    private var unusedCollectors: [String] {
+        model.snapshot.testPartners.map(\.id).filter { id in !draft.collectors.contains(where: { $0.partner == id }) }
+    }
+
     private var collectorFields: some View {
         ForEach($draft.collectors) { $line in
             TXBusinessV2CollectorEditor(line: $line, date: scope.date, events: events,
                 sourcesReady: sourcesReady, showSubtotal: draft.collectors.count > 1,
+                excludedPartnerIDs: Set(draft.collectors.filter { $0.id != line.id }.map(\.partner)),
                 onRemove: draft.collectors.count > 1 ? {
                     draft.collectors.removeAll { $0.id == line.id }
                 } : nil)
@@ -533,9 +538,13 @@ struct TXBusinessV2DraftEditor: View {
                 }.frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("添加收款人").font(.caption2).foregroundColor(.secondary)
-                    Button { draft.collectors.append(TXBusinessV2CollectorInput()) } label: {
+                    Button {
+                        guard let unused = unusedCollectors.first, draft.collectors.count < 12 else { return }
+                        var line = TXBusinessV2CollectorInput(); line.partner = unused
+                        draft.collectors.append(line)
+                    } label: {
                         Label("添加", systemImage: "plus").font(.caption.bold()).frame(minHeight: 32)
-                    }.buttonStyle(.bordered).disabled(draft.collectors.count >= 12 || billPlan != nil)
+                    }.buttonStyle(.bordered).disabled(draft.collectors.count >= 12 || unusedCollectors.isEmpty || billPlan != nil)
                 }.frame(maxWidth: .infinity)
             }
             DisclosureGroup("库存估值") {
@@ -593,10 +602,8 @@ struct TXBusinessV2DraftEditor: View {
                 }
             } else {
                 let current = sourcesReady ? TXBusinessV2DraftPolicy.preview(draft, date: scope.date, events: events) : nil
-                HStack {
-                    TXCompactMetric(title: "本摊营业额", value: current.map { $0.revenue } ?? "待核对", tint: .green)
-                    TXCompactMetric(title: "利润预览", value: current?.profit.map { $0 } ?? "待补齐", tint: .orange)
-                }
+                TXBusinessContributionView(date: scope.date, revenue: current.map { $0.revenue } ?? "待核对",
+                    contribution: current?.profit.map { $0 } ?? "待补齐")
             }
             if let prepared {
                 DisclosureGroup("请求指纹") {
@@ -711,6 +718,7 @@ private struct TXBusinessV2CollectorEditor: View {
     let events: [CustomerChangeEvent]
     let sourcesReady: Bool
     let showSubtotal: Bool
+    let excludedPartnerIDs: Set<String>
     let onRemove: (() -> Void)?
 
     private var reference: TXBusinessOvernightReferencePolicy.Reference? {
@@ -778,7 +786,7 @@ private struct TXBusinessV2CollectorEditor: View {
                         Text("收款人").font(.caption2).foregroundColor(.secondary)
                         Picker("收款人", selection: $line.partner) {
                             Text("请选择").tag("")
-                            ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                            ForEach(model.snapshot.testPartners.filter { !excludedPartnerIDs.contains($0.id) || $0.id == line.partner }) { Text($0.name).tag($0.id) }
                         }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
                     }.frame(maxWidth: .infinity)
                 }

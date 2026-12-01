@@ -400,6 +400,7 @@ private struct BusinessPage: View {
     @State private var entryRevision = 0
     @State private var v2EditorScope: TXBusinessV2EditorScope?
     @State private var existingRecordID: String?
+    @State private var existingDeleteMode = false
     @State private var v2Ready = false
     @State private var v2Checking = false
     @State private var v2Message: String?
@@ -515,11 +516,21 @@ private struct BusinessPage: View {
         period = "单日"
         position = ""
         searchText = ""
+        existingDeleteMode = false
         existingRecordID = row.id
         model.inlineBusinessEditing = true
     }
 
+    private func requestDeleteRecord(_ row: StoreDailyRow) {
+        guard !model.inlineLedgerEditing, BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+            record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
+            cachedAuthorization: model.isUsingCachedAuthorization) else { return }
+        openExistingRecord(row)
+        if existingRecordID == row.id { existingDeleteMode = true }
+    }
+
     private func closeExistingRecord() {
+        existingDeleteMode = false
         existingRecordID = nil
         model.inlineBusinessEditing = false
         entryRevision += 1
@@ -750,6 +761,11 @@ private struct BusinessPage: View {
                 }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
                     .contextMenu {
                         Button { openExistingRecord(row) } label: { Label("载入营业记录", systemImage: "pencil") }
+                        if BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                            record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
+                            cachedAuthorization: model.isUsingCachedAuthorization) {
+                            Button(role: .destructive) { requestDeleteRecord(row) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
+                        }
                     }
                 TXBusinessCustomerShortcut(recordSyncID: row.id).disabled(model.inlineLedgerEditing)
                 Button { openExistingRecord(row) } label: {
@@ -837,7 +853,7 @@ private struct BusinessPage: View {
             }.font(.caption)
             if period == "单日" {
                 Divider()
-                TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord) {
+                TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord, onRequestDelete: requestDeleteRecord) {
                     period = "全部"
                     showFilters = true
                     visibleDays = 14
@@ -873,7 +889,8 @@ private struct BusinessPage: View {
                 if let recordID = existingRecordID {
                     businessRecordList
                     TXInlineBusinessHistory(recordID: recordID, bookID: model.selectedBookID ?? "",
-                        date: selectedKey, onClose: closeExistingRecord).id(recordID)
+                        date: selectedKey, onClose: closeExistingRecord, deleteRequested: existingDeleteMode)
+                        .id(recordID + "|" + String(existingDeleteMode))
                 } else if showLocalEntry {
                     BusinessLocalEntryView(date: selectedDate, preferredStoreID: preferredStoreID,
                         expectedAccount: entryAccount, expectedBookID: entryBookID,

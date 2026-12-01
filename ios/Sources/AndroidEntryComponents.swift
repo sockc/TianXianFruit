@@ -105,6 +105,59 @@ struct TXBusinessClockInput: View {
     }
 }
 
+/// Android AppUi.kt business contribution: revenue + closing - opening - expense.
+/// Display-only; never used to generate or alter settlements.
+enum TXBusinessContributionPolicy {
+    static func amount(_ value: JSONValue?) -> Decimal? {
+        guard let n = TXFundDataAdapter.number(value), n.isFinite,
+              n >= 0, n <= 1_000_000_000,
+              abs(n * 100 - (n * 100).rounded()) < 0.00001 else { return nil }
+        return Decimal(Int64((n * 100).rounded())) / 100
+    }
+    static func contribution(revenue: Decimal, expense: String,
+                             payload: [String: JSONValue]) -> String? {
+        guard let e = TXPurchaseHistoryLine.decimal(expense, places: 2), e >= 0,
+              let o = amount(payload["opening_stock_value"]), let c = amount(payload["stock_left_value"])
+        else { return nil }
+        return NSDecimalNumber(decimal: revenue + c - o - e).stringValue
+    }
+    static func sharedPurchase(date: String, records: [SyncEvent]) -> Decimal? {
+        var total = Decimal.zero
+        for row in records where row.tableName == "purchase_order" && !row.isDeletion {
+            guard let day = row.payload["date"]?.text, BusinessDates.parse(day) != nil else { return nil }
+            guard day == date else { continue }
+            guard let cost = amount(row.payload["total_cost"]) else { return nil }
+            total += cost
+        }
+        return total
+    }
+}
+
+/// Matches Android's two side-by-side summary cards, without conflating
+/// store contribution with the ledger's final profit after shared purchases.
+struct TXBusinessContributionView: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let date: String
+    let revenue: String
+    let contribution: String
+    private var purchaseLabel: String {
+        guard model.lastSyncAt != nil, !model.isUsingCachedAuthorization, model.errorMessage == nil,
+              let amount = TXBusinessContributionPolicy.sharedPurchase(date: date, records: Array(model.snapshot.records.values))
+        else { return "待同步核对" }
+        return NSDecimalNumber(decimal: amount).doubleValue.formatted(.number.precision(.fractionLength(2)))
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                TXCompactMetric(title: "本摊营业额", value: revenue, tint: .green)
+                TXCompactMetric(title: "经营贡献*", value: contribution, tint: .orange)
+            }
+            Text("*经营贡献尚未扣除共用进货；今日已同步共用进货 " + purchaseLabel + "，最终利润以结算／首页为准。")
+                .font(.caption2).foregroundColor(.secondary)
+        }
+    }
+}
+
 struct TXBusinessReceiptSummaryView: View {
     let lines: [BusinessCollectorDraftLine]
     private var summary: TXBusinessReceiptTotals? {

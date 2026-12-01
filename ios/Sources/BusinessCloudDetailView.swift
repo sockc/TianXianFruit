@@ -388,6 +388,8 @@ struct TXInlineBusinessHistory: View {
     let bookID: String
     let date: String
     let onClose: () -> Void
+    var deleteRequested = false
+    @State private var confirmDelete = false
     @State private var authorizedScope = ""
     @State private var target: TXBusinessHistoryTarget?
     @State private var checking = true
@@ -424,14 +426,18 @@ struct TXInlineBusinessHistory: View {
         target = candidate
     }
     private func submit(_ value: TXBusinessHistoryTarget) async {
-        guard !saving, allowed, value.valid, value.action == "edit",
+        guard !saving, allowed, value.valid, value.action == (deleteRequested ? "delete" : "edit"),
               value.record_sync_id == recordID, value.expected_row_version == target?.expected_row_version
         else { return }
         let original = scope
         saving = true
         defer { saving = false }
         let result = await model.v44SubmitBusinessHistory(value, date: date, expectedScope: original)
-        if scope == original { message = result }
+        if scope == original {
+            message = result
+            if deleteRequested && !model.v33HasPending && model.snapshot.records["store_daily_record|" + recordID] == nil &&
+                model.snapshot.versions["store_daily_record|" + recordID] == value.expected_row_version + 1 { onClose() }
+        }
     }
 
     var body: some View {
@@ -439,6 +445,20 @@ struct TXInlineBusinessHistory: View {
             if checking {
                 ProgressView("核对营业修改权限…").font(.caption)
                 Button("取消编辑", action: onClose)
+            } else if deleteRequested {
+                HStack {
+                    Text("删除营业记录").font(.headline)
+                    Spacer()
+                    Button("取消", action: onClose).disabled(saving)
+                }
+                Text((record?.payload["store_name"]?.text ?? "") + " · " + date).font(.subheadline)
+                if allowed, target != nil {
+                    Text("仅已授权且没有关联来源的独立测试营业可删除。").font(.caption).foregroundColor(.secondary)
+                    Button("确认删除此营业记录", role: .destructive) { confirmDelete = true }
+                        .buttonStyle(.bordered).disabled(saving)
+                } else {
+                    Text("此记录未获得独立删除权限，不能删除。").font(.caption).foregroundColor(.orange)
+                }
             } else if let target {
                 TXInlineBusinessHistoryForm(target: target,
                     storeName: record?.payload["store_name"]?.text ?? "",
@@ -464,7 +484,7 @@ struct TXInlineBusinessHistory: View {
                     Text("营业明细 · 其他操作 ›").font(.caption)
                 }.disabled(model.isBusinessCommitBusy || model.isLedgerV33Busy)
             }
-            if let record, model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
+            if !deleteRequested, let record, model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
                 TXFormalBusinessWorkspace(record: record, bookID: bookID, date: date)
                     .id(bookID + "|" + recordID + "|" + (model.account?.username ?? ""))
             }
@@ -478,6 +498,12 @@ struct TXInlineBusinessHistory: View {
         .padding(10)
         .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
         .task { await verify() }
+        .confirmationDialog("删除此营业记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除营业", role: .destructive) {
+                if allowed, var value = target { value.action = "delete"; Task { await submit(value) } }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { Text("服务器会重新核对版本及关联数据；未获得授权时不会执行。") }
     }
 }
 
@@ -556,10 +582,9 @@ private struct TXInlineBusinessHistoryForm: View {
                     }
                 }.font(.caption)
             }.disabled(!enabled)
-            HStack(spacing: 6) {
-                TXCompactMetric(title: "本摊营业额", value: NSDecimalNumber(decimal: input.revenue).stringValue, tint: .green)
-                TXCompactMetric(title: "利润预览", value: input.profit.map { NSDecimalNumber(decimal: $0).stringValue } ?? "待核对", tint: .orange)
-            }
+            TXBusinessContributionView(date: snapshot.records["store_daily_record|" + original.record_sync_id]?.payload["date"]?.text ?? "",
+                revenue: NSDecimalNumber(decimal: input.revenue).stringValue,
+                contribution: input.profit.map { NSDecimalNumber(decimal: $0).stringValue } ?? "待核对")
             Text("此路径只允许独立测试营业更正；原位置、收款人、费用付款人及客户、凌晨归属不变。")
                 .font(.caption2).foregroundColor(.secondary)
             Button { confirm = true } label: {
@@ -920,7 +945,9 @@ private struct TXFormalBusinessUnifiedPanel: View {
                         Text(target.map { String($0.new_customer + $0.old_customer) } ?? "—").font(.subheadline).frame(minHeight: 32)
                     }.frame(maxWidth: .infinity)
                 }.disabled(!permitted || saving || version != record.rowVersion)
-                TXCompactMetric(title: "本摊营业额", value: target.map { NSDecimalNumber(decimal: $0.totals.reduce(Decimal.zero,+)).stringValue } ?? "待核对", tint: .green)
+                TXBusinessContributionView(date: date,
+                    revenue: target.map { NSDecimalNumber(decimal: $0.totals.reduce(Decimal.zero,+)).stringValue } ?? "待核对",
+                    contribution: target.flatMap { TXBusinessContributionPolicy.contribution(revenue: $0.totals.reduce(Decimal.zero,+), expense: $0.expense, payload: record.payload) } ?? "待核对")
                 Text("保留原收款人身份、库存及凌晨数据。服务端按营业日期及相邻自然日重新核验关联来源，结算历史仍受限制。")
                     .font(.caption2).foregroundColor(.secondary)
                 Button { confirm = true } label: {
@@ -1013,8 +1040,13 @@ private struct TXFormalLinkedBusinessEditPanel: View {
                     TXLinkedEditCollectorRow(line: $line, date: date, events: Array(model.customerSnapshot.events.values))
                         .disabled(!enabled || working || target == nil && preview?.source.expected_row_version != record.rowVersion)
                 }
-                TXCompactMetric(title: "调整后本摊营业额",
-                    value: target.map { NSDecimalNumber(decimal: $0.collectors.compactMap(\.amounts).flatMap { $0 }.reduce(Decimal.zero,+)).stringValue } ?? "待核对", tint: .green)
+                TXBusinessContributionView(date: date,
+                    revenue: target.map { NSDecimalNumber(decimal: $0.collectors.compactMap(\.amounts).flatMap { $0 }.reduce(Decimal.zero,+)).stringValue } ?? "待核对",
+                    contribution: target.flatMap { t in
+                        guard let expense = TXBusinessContributionPolicy.amount(record.payload["expense"]) else { return nil }
+                        return TXBusinessContributionPolicy.contribution(revenue: t.collectors.compactMap(\.amounts).flatMap { $0 }.reduce(Decimal.zero,+),
+                            expense: NSDecimalNumber(decimal: expense).stringValue, payload: record.payload)
+                    } ?? "待核对")
                 Text("原收款人、位置、时间、费用、客户数保持不变。若有关联账单或次日依赖，服务器拒绝覆盖。")
                     .font(.caption2).foregroundColor(.secondary)
                 Button { confirm = true } label: {

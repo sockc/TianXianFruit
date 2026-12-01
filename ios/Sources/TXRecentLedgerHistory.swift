@@ -38,6 +38,7 @@ struct TXRecentBusinessDaysView: View {
     @EnvironmentObject private var model: LedgerViewModel
     let selectedDate: String
     var onSelectRecord: ((StoreDailyRow) -> Void)? = nil
+    var onRequestDelete: ((StoreDailyRow) -> Void)? = nil
     let onOpenFullHistory: () -> Void
 
     private var groups: [TXRecentHistoryDay<StoreDailyRow>] {
@@ -82,6 +83,14 @@ struct TXRecentBusinessDaysView: View {
                                         Button { onSelectRecord(record) } label: {
                                             Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
                                         }.buttonStyle(.plain)
+                                            .contextMenu {
+                                                Button { onSelectRecord(record) } label: { Label("载入营业记录", systemImage: "pencil") }
+                                                if let onRequestDelete, BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                                                    record: model.snapshot.records["store_daily_record|" + record.id], events: Array(model.snapshot.records.values),
+                                                    cachedAuthorization: model.isUsingCachedAuthorization) {
+                                                    Button(role: .destructive) { onRequestDelete(record) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
+                                                }
+                                            }
                                     } else {
                                         NavigationLink(destination: BusinessCloudDetailView(
                                             recordSyncID: record.id, bookID: model.selectedBookID ?? "")) {
