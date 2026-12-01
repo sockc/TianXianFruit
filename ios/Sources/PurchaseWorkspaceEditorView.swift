@@ -134,6 +134,10 @@ struct PurchaseWorkspaceEditorView: View {
                 .frame(maxWidth: 140)
             }
             .disabled(hasPlanSource)
+            if initialImportSource == 1 && !openedInitialImport && buyerSyncID.isEmpty {
+                Text("先选择采购人，再批量导入待采购商品。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             if hasPlanSource {
                 Label("已关联待采购计划 · 日期、采购人锁定",
                       systemImage: "link.circle")
@@ -154,6 +158,7 @@ struct PurchaseWorkspaceEditorView: View {
                     Label("导入计划", systemImage: "list.bullet.clipboard")
                         .frame(maxWidth: .infinity, minHeight: 24)
                 }
+                .disabled(buyerSyncID.isEmpty)
             }
             .font(.caption)
             .buttonStyle(.bordered)
@@ -250,12 +255,9 @@ struct PurchaseWorkspaceEditorView: View {
                model.snapshot.testPartners.count == 1 {
                 buyerSyncID = model.snapshot.testPartners[0].id
             }
-            if !openedInitialImport, let initialImportSource, canEdit, !hasPlanSource {
-                openedInitialImport = true
-                importSource = initialImportSource
-                showImportPicker = true
-            }
+            openInitialImportIfReady()
         }
+        .onChange(of: buyerSyncID) { _ in openInitialImportIfReady() }
         .interactiveDismissDisabled(hasUnsavedInput)
         .confirmationDialog("采购内容尚未保存",
                             isPresented: $showDiscardConfirmation,
@@ -283,6 +285,14 @@ struct PurchaseWorkspaceEditorView: View {
                         " 种。采购单价需要实际核实。"
                 }
         }
+    }
+
+    private func openInitialImportIfReady() {
+        guard !openedInitialImport, let initialImportSource, canEdit, !hasPlanSource,
+              initialImportSource != 1 || !buyerSyncID.isEmpty else { return }
+        openedInitialImport = true
+        importSource = initialImportSource
+        showImportPicker = true
     }
 
     private func save() {
