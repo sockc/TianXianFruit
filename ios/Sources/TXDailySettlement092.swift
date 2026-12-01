@@ -341,8 +341,8 @@ struct TXDailySettlement092Panel: View {
         resultKey = previewKey
     }
 
-    private func sharePreview(_ report: TXDailySettlement092Policy.Report) {
-        guard report.blocker == nil, currentResult != nil else { return }
+    private func sharePreview() {
+        guard let report = currentResult, report.blocker == nil else { return }
         func money(_ value: Double) -> String {
             value.formatted(.number.precision(.fractionLength(2)))
         }
@@ -407,7 +407,7 @@ struct TXDailySettlement092Panel: View {
                         .font(.caption2).foregroundColor(.secondary)
                 }
                 if let report = currentResult, report.blocker == nil {
-                    Button { sharePreview(report) } label: {
+                    Button { sharePreview() } label: {
                         Image(systemName: "square.and.arrow.up")
                             .font(.subheadline)
                     }
