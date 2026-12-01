@@ -25,6 +25,7 @@ struct PurchaseImportPickerView: View {
         if source == 0 {
             return PurchaseImportPolicy.inventory(events, on: date)
         }
+        guard !buyerSyncID.isEmpty else { return [] }
         return PurchaseImportPolicy.pendingPlan(
             events, on: date, buyerSyncID: buyerSyncID)
     }
@@ -46,7 +47,9 @@ struct PurchaseImportPickerView: View {
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 12)
                 } else {
-                    Text("仅显示所选采购人或未分配采购人的待采购计划。导入保留计划数量、规格和来源，但单价默认为 0；完成采购须由正式云端事务确认。")
+                    Text(buyerSyncID.isEmpty
+                         ? "请返回选择采购人，再导入待采购计划。"
+                         : "仅显示该采购人及未分配计划。导入后请核实实际数量与单价。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 12)
