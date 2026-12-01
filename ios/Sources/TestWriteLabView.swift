@@ -76,6 +76,7 @@ private struct PurchaseEditRequest: Identifiable {
 }
 
 /// Local-only, isolated form rehearsal. Never sends any network mutation.
+#if DEBUG
 struct TestWriteLabView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @StateObject private var draftManager = TestDraftManager()
@@ -480,3 +481,5 @@ struct TestWriteLabView: View {
                             book: model.selectedBookID)
     }
 }
+
+#endif

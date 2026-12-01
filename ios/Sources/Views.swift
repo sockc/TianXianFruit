@@ -401,9 +401,7 @@ private struct BusinessPage: View {
     @State private var v2EditorScope: TXBusinessV2EditorScope?
     @State private var existingRecordID: String?
     @State private var existingDeleteMode = false
-    @State private var v2Ready = false
-    @State private var v2Checking = false
-    @State private var v2Message: String?
+    private var v2Ready: Bool { model.businessV2PresentationAllowed }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
     private var startingKey: String {
@@ -536,27 +534,6 @@ private struct BusinessPage: View {
         entryRevision += 1
     }
 
-    private var v2CapabilityKey: String {
-        (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "")
-    }
-    private func checkV2() async {
-        let key = v2CapabilityKey
-        v2Ready = false; v2Message = nil; v2Checking = false
-        guard canEnterBusiness, let account = model.account?.username,
-              let book = model.selectedBookID else { return }
-        v2Checking = true
-        defer { if key == v2CapabilityKey { v2Checking = false } }
-        do {
-            let scope = TXBusinessV2EditorScope(account: account, book: book, date: selectedKey, storeID: "", storeName: "")
-            let allowed = try await model.checkBusinessV2(scope)
-            guard !Task.isCancelled, key == v2CapabilityKey else { return }
-            v2Ready = allowed
-        } catch {
-            guard !Task.isCancelled, key == v2CapabilityKey else { return }
-            v2Message = "部分营业功能未授权，可使用原录入方式"
-        }
-    }
-
     private func openV2(storeID: String, name: String) {
         guard canEnterBusiness, !model.inlineLedgerEditing, let account = model.account?.username,
               let book = model.selectedBookID else { return }
@@ -646,21 +623,10 @@ private struct BusinessPage: View {
                         .frame(maxWidth: .infinity, minHeight: 42)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canEnterBusiness || v2Checking)
+                .disabled(!canEnterBusiness)
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder private var businessPermissionNotice: some View {
-        if canEnterBusiness && !v2Ready {
-            HStack {
-                if v2Checking { Text("正在核对营业权限…").font(.caption2) }
-                else if let v2Message { Text(v2Message).font(.caption2).foregroundColor(.secondary) }
-                Spacer()
-                Button("刷新营业权限") { Task { await checkV2() } }.font(.caption2).disabled(v2Checking)
-            }
-        }
     }
 
     @ViewBuilder private var businessRecoverySection: some View {
@@ -867,7 +833,6 @@ private struct BusinessPage: View {
             if period != "单日" { businessFilters; businessSummary }
             businessRecordList
             if period == "单日" { businessPositionBar }
-            businessPermissionNotice
             businessRecoverySection
             businessDraftSection
             businessInventoryAndHistory
@@ -906,7 +871,6 @@ private struct BusinessPage: View {
             .txCorePagePadding()
         }
         .txCoreKeyboardDismiss()
-        .task(id: v2CapabilityKey) { await checkV2() }
         .onChange(of: selectedDate) { _ in visibleDays = 14 }
         .onChange(of: model.selectedBookID) { _ in
             if showLocalEntry { closeBusinessEditor(selectedDate) }

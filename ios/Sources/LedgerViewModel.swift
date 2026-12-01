@@ -53,6 +53,40 @@ final class LedgerViewModel: ObservableObject {
     private var cache: LocalLedgerCache?
     private var accessToken: String?
     private var restoring = false
+    // Memory-only presentation permissions; live write checks remain mandatory.
+    @Published private(set) var permissionRevision = 0
+    @Published private(set) var businessV2Permission: TXBusinessV2Capabilities?
+    @Published private(set) var billV3Permission: TXBillV3Capabilities?
+    @Published private(set) var historyBillPermission: TXHistoryBillV4Capabilities?
+    @Published private(set) var ledgerPermission: TXLedgerV33Capabilities?
+    private var permissionEpoch = UUID()
+    private var permissionRefreshID: UUID?
+    private var recordEligibility: [String: Bool] = [:]
+
+    private func clearSessionPermissions() {
+        permissionEpoch = UUID()
+        permissionRefreshID = nil
+        businessV2Permission = nil; billV3Permission = nil
+        historyBillPermission = nil; ledgerPermission = nil
+        businessCommitCapabilities = nil; purchaseCommitCapabilities = nil
+        settlementCommitCapabilities = nil
+        recordEligibility.removeAll()
+        permissionRevision += 1
+    }
+    var businessV2PresentationAllowed: Bool {
+        guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization else { return false }
+        return businessV2Permission?.allows(book: book) == true
+    }
+    var billV3PresentationAllowed: Bool {
+        guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization,
+              book.name.hasPrefix("iOS_TEST_") else { return false }
+        return billV3Permission?.allows(book: book) == true
+    }
+    func cachedHistoryBillAuthorization(bookID: String) -> TXHistoryBillV4Capabilities? {
+        guard let book = selectedBook, book.id == bookID, account != nil, accessToken != nil,
+              !isUsingCachedAuthorization, let cap = historyBillPermission, cap.allows(book: book) else { return nil }
+        return cap
+    }
 
     init() {
         do { cache = try LocalLedgerCache() }
@@ -132,10 +166,36 @@ final class LedgerViewModel: ObservableObject {
     /// Check every implemented test-write capability when the book changes.
     /// Real POSTs still revalidate online server permission and immutable outbox.
     func refreshAllTestWriteCapabilities() async {
+        guard let token = accessToken, let book = selectedBookID, let username = account?.username,
+              !isUsingCachedAuthorization, permissionRefreshID == nil else { return }
+        let epoch = permissionEpoch, request = UUID()
+        permissionRefreshID = request
+        defer { if permissionRefreshID == request { permissionRefreshID = nil } }
+        func sameScope() -> Bool {
+            permissionEpoch == epoch && accessToken == token && selectedBookID == book &&
+                account?.username == username && !isUsingCachedAuthorization
+        }
+        let v2 = try? await api.businessV2Capabilities(token: token, bookID: book)
+        guard sameScope() else { return }
+        let v33 = try? await api.v33Capabilities(token: token, bookID: book)
+        guard sameScope() else { return }
+        let v4 = try? await api.historyBillV4Capabilities(token: token, bookID: book)
+        guard sameScope() else { return }
+        var v3: TXBillV3Capabilities?
+        if selectedBook?.name.hasPrefix("iOS_TEST_") == true {
+            v3 = try? await api.billV3Capabilities(token: token, bookID: book)
+        }
+        guard sameScope() else { return }
+        businessV2Permission = v2; ledgerPermission = v33
+        historyBillPermission = v4; billV3Permission = v3
+        recordEligibility.removeAll()
         await refreshBusinessCommitCapabilities()
+        guard sameScope() else { return }
         await refreshPurchaseCommitCapabilities()
-        // Production funds remain read-only. Original test-book guard applies.
+        guard sameScope() else { return }
         await refreshSettlementCapabilities()
+        guard sameScope() else { return }
+        permissionRevision += 1
     }
 
     private func businessV2Scope(_ scope: TXBusinessV2EditorScope, token: String) -> Bool {
@@ -584,6 +644,7 @@ final class LedgerViewModel: ObservableObject {
 
     private func activateBook(_ bookID: String) {
         guard books.contains(where: { $0.id == bookID }), let account else { return }
+        clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         selectedBookID = bookID
         snapshot = ReadOnlySnapshot()
@@ -700,7 +761,7 @@ final class LedgerViewModel: ObservableObject {
 
     func selectBook(_ bookID: String) {
         guard !inlineLedgerEditing else { return }
-        guard books.contains(where: { $0.id == bookID }) else { return }
+        guard books.contains(where: { $0.id == bookID }), selectedBookID != bookID else { return }
         errorMessage = nil
         activateBook(bookID)
         // If an earlier refresh is in progress the user may press refresh
@@ -784,6 +845,8 @@ final class LedgerViewModel: ObservableObject {
     }
 
     private func reset() {
+        clearSessionPermissions()
+        purchaseCommitError = nil
         inlinePurchaseEditing = false
         inlineBusinessEditing = false
         workDate = Date()
@@ -892,11 +955,8 @@ extension LedgerViewModel {
         catch { return true }
     }
     func v33Capability(_ feature: String) async -> Bool {
-        guard v33Authorized, let name = account?.username, let book = selectedBookID,
-              let token = accessToken else { return false }
-        guard let cap = try? await api.v33Capabilities(token: token, bookID: book),
-              self.account?.username == name, selectedBookID == book,
-              accessToken == token, v33Authorized else { return false }
+        guard v33Authorized, accessToken != nil, selectedBookID != nil,
+              let cap = ledgerPermission else { return false }
         return cap.allows(feature, book: selectedBook)
     }
     /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
@@ -904,7 +964,7 @@ extension LedgerViewModel {
         guard v33Authorized, !isUsingCachedAuthorization, let name = account?.username,
               let book = selectedBookID, let token = accessToken, lastSyncAt != nil,
               snapshot.records["store_daily_record|" + recordID]?.rowVersion == version else { return nil }
-        guard let cap = try? await api.v33Capabilities(token: token, bookID: book),
+        guard let cap = ledgerPermission,
               cap.allows("business_unified_v59", book: selectedBook),
               self.account?.username == name, selectedBookID == book, accessToken == token,
               v33Authorized else { return nil }
@@ -912,12 +972,18 @@ extension LedgerViewModel {
             // V59 retains its original whole-book no-customer-history gate.
             return true
         }
+        let epoch = permissionEpoch, ledgerCursor = currentCursor, sourceCursor = customerCursor
+        let key = [date, recordID, String(version), String(ledgerCursor), String(sourceCursor)].joined(separator: "|")
+        if let result = recordEligibility[key] { return result }
         guard let result = try? await api.v60UnifiedEligibility(token: token, bookID: book,
                 date: date, recordID: recordID, version: version),
               !Task.isCancelled, self.account?.username == name, selectedBookID == book,
               accessToken == token, v33Authorized, !isUsingCachedAuthorization,
               result.record_sync_id == recordID, result.row_version == version,
+              permissionEpoch == epoch, currentCursor == ledgerCursor, customerCursor == sourceCursor,
               snapshot.records["store_daily_record|" + recordID]?.rowVersion == version else { return nil }
+        if recordEligibility.count >= 128 { recordEligibility.removeAll() }
+        recordEligibility[key] = result.receipt_editable
         return result.receipt_editable
     }
 

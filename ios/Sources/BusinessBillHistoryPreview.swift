@@ -230,7 +230,8 @@ struct TXHistoryBillPreview: View {
         guard model.selectedBookID == bookID, model.account?.username == user else { return }
         await model.refreshCustomer(forceFull:true)
         guard model.selectedBookID == bookID, model.account?.username == user else { return }
-        authorization = try? await model.historyBillV4Authorization(bookID:bookID)
+        await model.refreshAllTestWriteCapabilities()
+        authorization = model.cachedHistoryBillAuthorization(bookID: bookID)
         if partner.isEmpty && partners.count == 1, let only = partners.first { partner = only }
     }
     private func send() async {
@@ -343,11 +344,13 @@ struct TXHistoryBillPreview: View {
                     line("营业额",plan.oldRevenue,plan.newRevenue)
                     line("利润",plan.oldProfit,plan.newProfit)
                     Text("原营业版本 \(plan.rowVersion)，自然日来源版本 \(plan.naturalRevision)。仅预览，不提交。").font(.caption).foregroundColor(.orange)
+                    #if DEBUG
                     if let prepared {
                         DisclosureGroup("V4 请求指纹（未发送）") {
                             Text(prepared.hash).font(.caption2).textSelection(.enabled)
                         }.font(.caption2)
                     }
+                    #endif
                 }
             }
             operationSection
@@ -361,7 +364,11 @@ struct TXHistoryBillPreview: View {
                 Form { content }.navigationTitle("历史账单补录")
             }
         }
-        .task { loadReservation();await refreshOnline() }
+        .task(id: model.permissionRevision) {
+            loadReservation()
+            authorization = model.cachedHistoryBillAuthorization(bookID: bookID)
+            if partner.isEmpty && partners.count == 1, let only = partners.first { partner = only }
+        }
         .alert("确认覆盖当前账本原营业？",isPresented:$showSend) {
             Button("确认联合保存") { Task { await send() } }
             Button("取消",role:.cancel) {}

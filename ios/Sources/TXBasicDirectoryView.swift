@@ -278,7 +278,7 @@ struct TXBasicDirectoryView: View {
             .searchable(text: $query, prompt: "搜索名称")
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: accessKey) { await verifyAccess() }
+            .task(id: accessKey + "|" + String(model.permissionRevision)) { await verifyAccess() }
             .onChange(of: scope) { _ in
                 selected = nil; deleteSelection = nil; addingPartner = false; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
             }

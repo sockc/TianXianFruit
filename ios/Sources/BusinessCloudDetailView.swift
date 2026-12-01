@@ -443,7 +443,7 @@ struct TXInlineBusinessHistory: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if checking {
-                ProgressView("核对营业修改权限…").font(.caption)
+                EmptyView()
                 Button("取消编辑", action: onClose)
             } else if deleteRequested {
                 HStack {
@@ -497,7 +497,7 @@ struct TXInlineBusinessHistory: View {
         }
         .padding(10)
         .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
-        .task { await verify() }
+        .task(id: scope + "|" + String(model.permissionRevision)) { await verify() }
         .confirmationDialog("删除此营业记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除营业", role: .destructive) {
                 if allowed, var value = target { value.action = "delete"; Task { await submit(value) } }
@@ -687,7 +687,7 @@ private struct TXFormalBusinessCountsPanel: View {
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope) { await check() }
+        .task(id: scope + "|" + String(model.permissionRevision)) { await check() }
         .confirmationDialog("确认修改客户数？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
@@ -797,7 +797,7 @@ private struct TXFormalBusinessDetailsPanel: View {
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope) { await check() }
+        .task(id: scope + "|" + String(model.permissionRevision)) { await check() }
         .confirmationDialog("确认保存营业资料？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
@@ -958,7 +958,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope + "|" + String(record.rowVersion)) { await check() }
+        .task(id: scope + "|" + String(record.rowVersion) + "|" + String(model.permissionRevision)) { await check() }
         .confirmationDialog("确认保存营业资料？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
@@ -1057,7 +1057,7 @@ private struct TXFormalLinkedBusinessEditPanel: View {
             if working { ProgressView().font(.caption) }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope) { authorized = await model.v33Capability("business_linked_edit_v61") }
+        .task(id: scope + "|" + String(model.permissionRevision)) { authorized = await model.v33Capability("business_linked_edit_v61") }
         .confirmationDialog("确认保存自然日及凌晨收款？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
@@ -1201,7 +1201,7 @@ private struct TXFormalBusinessWorkspace: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if checking && active == nil {
-                ProgressView("核对可用营业操作…").font(.caption)
+                EmptyView()
             }
             if let active {
                 HStack {
@@ -1234,7 +1234,7 @@ private struct TXFormalBusinessWorkspace: View {
                 }
             }
         }
-        .task(id: scope) { await inspect() }
+        .task(id: scope + "|" + String(model.permissionRevision)) { await inspect() }
         .confirmationDialog("切换营业操作？", isPresented: $confirmReturn, titleVisibility: .visible) {
             Button("放弃未提交的修改并返回", role: .destructive) { if !busy { active = nil } }
             Button("继续编辑", role: .cancel) {}

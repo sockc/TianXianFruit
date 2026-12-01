@@ -4,7 +4,7 @@
 
 当前 Android 源码版本：**V1.4.7.138**，versionCode **176**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.6 Build 116**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
+当前 iOS 源码版本：**V1.0.7 Build 117**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
 
 ## 经营口径
 
@@ -41,3 +41,5 @@ PR 执行业务边界单元测试、SQLite 同步回归测试、Android Lint 和
 ## 代码范围
 
 此仓库包含 Android、iOS 客户端和 TXB 服务器管理脚本，不包含完整同步服务器及 Web 客户端。服务器脚本复用现有 TXB 工具链，不改变备份格式。
+
+Build 117 iOS 正式使用清理候选：账号/账本会话内能力缓存，普通采购、营业打开不发起权限或来源刷新。保存与删除仍经过实时校验；已关联记录首次修改仍需专项预检。测试工作台及实验室仅 Debug，正式授权范围仍受 V61 限制；Android V1.4.7.138 与线上服务端不变。

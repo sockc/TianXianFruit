@@ -265,12 +265,12 @@ struct TXBusinessV2DraftEditor: View {
     @State private var prepared: TXBusinessV2DraftPolicy.Prepared?
     @State private var showClose = false
     @State private var reserved: TXBusinessV2Immutable?
-    @State private var serverAllowed = false
+    private var serverAllowed: Bool { model.businessV2PresentationAllowed }
     @State private var working = false
     @State private var showSend = false
     @State private var billPlan: TXBillLocalPlan?
     @State private var discardBill = false
-    @State private var billAllowed = false
+    private var billAllowed: Bool { model.billV3PresentationAllowed }
     @State private var billReserved: TXBillV3Prepared?
     @State private var billPrepared: TXBillV3Prepared?
     @State private var billVerified = false
@@ -359,19 +359,12 @@ struct TXBusinessV2DraftEditor: View {
 
     private func refreshSources() async {
         guard !working, permitted else { return }
-        serverAllowed = false
-        billAllowed = false
         await model.refresh()
         guard permitted else { return }
         await model.refreshCustomer()
         guard permitted else { return }
-        do {
-            serverAllowed = try await model.checkBusinessV2(scope)
-            if !serverAllowed { message = "当前账本未获得 V2 写入授权；草稿仍可保存" }
-        } catch { message = "V2 接口未开放：" + error.localizedDescription }
+        await model.refreshAllTestWriteCapabilities()
         bindInitialSources()
-        guard permitted, isTest else { return }
-        billAllowed = (try? await model.checkBillV3(scope)) == true
     }
 
     private func stageBillPlan(_ plan: TXBillLocalPlan) throws {
@@ -582,7 +575,7 @@ struct TXBusinessV2DraftEditor: View {
             }.disabled(editorLocked)
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
             HStack {
-                Text(serverAllowed ? "可同步" : "待核对同步权限")
+                Text(serverAllowed ? "可保存" : "当前账本暂不可保存")
                     .font(.caption2).foregroundColor(serverAllowed ? .green : .orange)
                 Spacer()
                 Button { Task { await refreshSources() } } label: {
@@ -606,9 +599,11 @@ struct TXBusinessV2DraftEditor: View {
                     contribution: current?.profit.map { $0 } ?? "待补齐")
             }
             if let prepared {
+                #if DEBUG
                 DisclosureGroup("请求指纹") {
                     Text(prepared.hash).font(.caption2).textSelection(.enabled)
                 }.font(.caption2)
+                #endif
                 Text("尚未发送，不能当作云端营业或结算结果。").font(.caption2).foregroundColor(.orange)
             }
             if reserved == nil {
@@ -655,7 +650,6 @@ struct TXBusinessV2DraftEditor: View {
     private var observedContent: some View {
         editorContent
             .onAppear(perform: load)
-            .task { await refreshSources() }
             .onChange(of: draft) { _ in prepared = nil; billPrepared = nil; message = "" }
             .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
             .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil; bindInitialSources() }

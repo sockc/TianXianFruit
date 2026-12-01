@@ -306,7 +306,6 @@ struct PurchaseWorkspaceView: View {
         }
         .onAppear {
             reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
         }
         .onChange(of: model.selectedBookID) { _ in
             initialImportSource = nil
@@ -316,7 +315,6 @@ struct PurchaseWorkspaceView: View {
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
         }
         .onChange(of: model.account?.username) { _ in
             initialImportSource = nil
@@ -326,7 +324,6 @@ struct PurchaseWorkspaceView: View {
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
         }
     }
 
@@ -549,8 +546,8 @@ struct PurchaseWorkspaceView: View {
                     Text("当前账本尚未获得云端采购写入授权")
                         .font(.caption).foregroundColor(.secondary)
                     Spacer()
-                    Button("刷新权限") {
-                        Task { await model.refreshPurchaseCommitCapabilities() }
+                    Button("同步") {
+                        Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() }
                     }
                     .font(.caption)
                 }

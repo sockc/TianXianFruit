@@ -813,7 +813,7 @@ assert 'admissionScope:test ? nil : "formal"' in historywire
 assert 'book?.name.hasPrefix("iOS_TEST_") == true' in swift["BusinessCloudDetailView.swift"]
 assert 'BusinessCorrectionEntryPolicy.historyBillEligible' in v4vm
 assert 'caps.allows(book:book)' in v4vm and 'capabilities:caps' in v4vm
-assert 'historyBillV4Authorization' in historybill
+assert 'cachedHistoryBillAuthorization' in historybill
 print("Build 83 formal history scope, preserved legacy gate and fresh capability PASS")
 
 # Build 84: compact purchase presentation; retain existing safe save/confirm and source policy.
@@ -1070,3 +1070,19 @@ assert 'deleteRequested ? "delete" : "edit"' in swift["BusinessCloudDetailView.s
 assert 'deleteRequested: existingDeleteMode' in business_ui85
 assert 'BusinessCorrectionEntryPolicy.allowed' in swift["TXRecentLedgerHistory.swift"]
 print("Build 116 contribution and guarded history actions PASS")
+
+# Build 117 production presentation: no network permission check on tab appearance.
+vm117 = swift["LedgerViewModel.swift"]
+assert 'let cap = ledgerPermission' in vm117
+assert 'private func clearSessionPermissions()' in vm117
+assert 'permissionEpoch == epoch' in vm117
+assert 'recordEligibility[key]' in vm117
+assert 'api.v33Capabilities' not in vm117.split('func v33Capability(_ feature:')[1].split('func v60UnifiedEligibility')[0]
+assert 'api.v33Capabilities' in vm117.split('private func v33Run(')[1]
+assert 'await checkV2()' not in swift["Views.swift"]
+assert 'businessV2PresentationAllowed' in swift["Views.swift"]
+assert 'Task { await model.refreshPurchaseCommitCapabilities() }' not in swift["PurchaseWorkspaceView.swift"]
+assert '.task { await refreshSources() }' not in v2editor
+assert '#if DEBUG\nstruct TXTestWorkbenchView' in swift["AndroidStyleShell.swift"]
+assert '#if DEBUG\nstruct TestWriteLabView' in swift["TestWriteLabView.swift"]
+print("Build 117 scoped presentation cache; fresh write guards retained PASS")

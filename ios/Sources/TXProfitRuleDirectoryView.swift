@@ -137,7 +137,7 @@ struct TXProfitRuleDirectoryView: View {
         .navigationTitle("利润分配规则")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh(); await verify() }
-        .task(id: accessKey) { await verify() }
+        .task(id: accessKey + "|" + String(model.permissionRevision)) { await verify() }
         .onChange(of: scope) { _ in editing = false; lifecycleEditing = false; authorizedScope = ""; lifecycleScope = ""; message = "" }
         .sheet(isPresented: $lifecycleEditing) {
             TXProfitRuleLifecycleEditor(scope: scope, snapshot: model.snapshot) { values, original in

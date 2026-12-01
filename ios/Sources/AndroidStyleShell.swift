@@ -393,6 +393,7 @@ struct TXReservedFeatureView: View {
     }
 }
 
+#if DEBUG
 struct TXTestWorkbenchView: View {
     @EnvironmentObject private var model: LedgerViewModel
     private var allowed: Bool {
@@ -492,3 +493,5 @@ struct TXTestWorkbenchView: View {
         }
     }
 }
+
+#endif
