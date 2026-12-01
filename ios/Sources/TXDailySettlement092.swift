@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Independent, read-only daily settlement preview. Android generateCashSettlement
 /// uses saved allocated profits (not effective cumulative-balance profit shares).
@@ -313,6 +314,7 @@ struct TXDailySettlement092Panel: View {
     @State private var showCostDetails = false
     @State private var showTransfers = true
     @State private var showPreviewNotes = false
+    @State private var sharePayload: TXDailyPreviewSharePayload?
 
     private var previewKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", date,
@@ -337,6 +339,29 @@ struct TXDailySettlement092Panel: View {
               !model.isUsingCachedAuthorization, model.errorMessage == nil else { return }
         result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)
         resultKey = previewKey
+    }
+
+    private func sharePreview(_ report: TXDailySettlement092Policy.Report) {
+        guard report.blocker == nil, currentResult != nil else { return }
+        func money(_ value: Double) -> String {
+            value.formatted(.number.precision(.fractionLength(2)))
+        }
+        var lines = [
+            "天鲜账本 · 当日结算预览",
+            "营业日：" + report.date,
+            "营业额：" + money(report.revenue),
+            "采购金额：" + money(report.purchase),
+            "当日利润：" + money(report.profit),
+            "利润分配（已保存份额）"
+        ]
+        lines += report.rows.map { $0.name + "：" + money($0.profit) }
+        lines.append("资金轧差")
+        lines += report.rows.map { $0.name + "：" + money($0.balance) }
+        lines.append("最少转账方案")
+        if report.transfers.isEmpty { lines.append("当前预览无资金中心转账需求") }
+        lines += report.transfers.map { $0.from + " → " + $0.to + "：" + money($0.amount) }
+        lines.append("只读预览，不代表已结清或已保存。")
+        sharePayload = TXDailyPreviewSharePayload(text: lines.joined(separator: "\n"))
     }
 
     private func amount(_ name: String, _ value: Double) -> some View {
@@ -380,6 +405,13 @@ struct TXDailySettlement092Panel: View {
                 } else {
                     Text(currentResult == nil ? "待同步" : "自动预览")
                         .font(.caption2).foregroundColor(.secondary)
+                }
+                if let report = currentResult, report.blocker == nil {
+                    Button { sharePreview(report) } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.subheadline)
+                    }
+                    .accessibilityLabel("分享结算预览")
                 }
             }
             Text("只读计算 · 不写入结算记录")
@@ -491,6 +523,9 @@ struct TXDailySettlement092Panel: View {
             showRowDetails = false
             recalculatePreview()
         }
+        .sheet(item: $sharePayload) { payload in
+            TXDailyPreviewActivityView(text: payload.text)
+        }
     }
 
     private func tile(_ label: String, _ value: Double) -> some View {
@@ -500,4 +535,18 @@ struct TXDailySettlement092Panel: View {
                 .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.6)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+private struct TXDailyPreviewSharePayload: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+// Native share sheet supports the existing iOS 15 deployment target.
+private struct TXDailyPreviewActivityView: UIViewControllerRepresentable {
+    let text: String
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
