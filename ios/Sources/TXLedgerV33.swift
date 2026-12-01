@@ -23,6 +23,8 @@ struct TXLedgerV33Capabilities: Decodable {
     var formal_purchase_plan_edit_v62: Bool? = nil
     var formal_purchase_plan_delete_v62: Bool? = nil
     var formal_basic_v62: Bool? = nil
+    var formal_basic_create_v62: Bool? = nil
+    var formal_partner_create_v62: Bool? = nil
     var formal_basic_partner_v62: Bool? = nil
     var formal_basic_delete_v62: Bool? = nil
     var formal_profit_rules_v62: Bool? = nil
@@ -49,6 +51,13 @@ struct TXLedgerV33Capabilities: Decodable {
         book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
     }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if ["basic_create", "partner_create"].contains(feature), scope == "formal" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup &&
+                (feature == "basic_create"
+                 ? ((book?.role == "OWNER" || book?.role == "EDITOR") && formal_basic_create_v62 == true)
+                 : (book?.role == "OWNER" && formal_partner_create_v62 == true))
+        }
         if ["basic_partner", "basic_delete"].contains(feature), scope == "formal" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && book?.role == "OWNER" &&

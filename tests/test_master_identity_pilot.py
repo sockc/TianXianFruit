@@ -42,9 +42,12 @@ class MasterIdentityPilotTest(unittest.TestCase):
         finally:
             a.close(); b.close()
 
-    def test_database_source_preserves_formal_path_and_existing_identity(self):
+    def test_database_source_uses_explicit_new_ids_and_preserves_existing_identity(self):
         s = (ROOT / "app/src/main/java/com/tianxian/fruit/data/AppDatabase.kt").read_text()
-        self.assertIn("if (!MasterRecordIdentity.pilotEnabled(ledgerName)) return insert()", s)
+        self.assertNotIn("MasterRecordIdentity.pilotEnabled(ledgerName)", s)
+        self.assertIn("MasterRecordIdentity.exactWireId(payload.opt(\"id\"))", s)
+        self.assertIn('requireRemoteMasterIdentity(db, tableName, syncId, existingState?.first, operation, payload)', s)
+        self.assertIn('insertNewMasterRow(db, "profit_rule", values)', s)
         self.assertIn('SELECT 1 FROM $table WHERE id=? OR sync_id=? LIMIT 1', s)
         self.assertIn('return insertNewMasterRow(writableDatabase, "fruit"', s)
         self.assertIn('return insertNewMasterRow(writableDatabase, "partner"', s)

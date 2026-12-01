@@ -2,9 +2,9 @@
 
 用于水果经营的 Android / iOS 账本：采购、库存盘点、营业收款、合伙人资金结算、统计、天气和云同步。
 
-当前 Android 源码版本：**V1.4.7.138**，versionCode **176**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
+当前 Android 源码版本：**V1.4.7.139**，versionCode **177**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 120**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
+当前 iOS 源码版本：**V1.0.7 Build 121**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
 
 ## 经营口径
 
@@ -49,3 +49,5 @@ Build 118：新增 V62 正式权限响应适配，已在服务端白名单的 OW
 Build 119：V62 RC2 增加已完成计划采购的实购修正及删除恢复待采购；正式权限独立声明，关联记录预检仅在明确操作时执行。候选未上线；Android、当日结算不变。
 
 Build 120：V62 RC3 将既有商品/位置编辑纳入统一正式成员权限。合伙人改名、无关联删除和既有默认规则整组编辑仅允许无业务或客户历史的 OWNER 账本；正式新增 ID 仍关闭。候选未部署，Android 与结算算法不变。
+
+Build 121 / Android V1.4.7.139 候选：新商品、位置、合伙人和默认规则的安卓用户新增编号独立于 SQLite 自增；现有编号不迁移，远端身份冲突拒绝并保留原数据。V62 RC4 正式新增须单独按账本准入、所有已注册安卓成员设备更新及云端资料审计通过。先完成双端核对再开启；线上 V61 不变，旧正式历史可能暴露编号冲突，禁止自动修复。结算算法不变。

@@ -4801,6 +4801,14 @@ class AppDatabase(
                 }
             }
 
+        // Even a replay of an equal/older version must not silently hide a
+        // different numeric identity in the local master tables.
+        if (tableName in MasterRecordIdentity.tables &&
+            (operation != "DELETE" || payload.length() > 0 || existingState != null)
+        ) {
+            requireRemoteMasterIdentity(db, tableName, syncId, existingState?.first, operation, payload)
+        }
+
         if (
             !force &&
             existingState != null &&
@@ -4873,23 +4881,13 @@ class AppDatabase(
             val recordDate =
                 values.getAsString("date") ?: ""
 
-            // Pilot only: master and default-profit rule IDs are referenced
-            // by other tables. Never silently apply a remote identity to a
-            // different numeric row or allocate an unrelated local ID.
-            if (MasterRecordIdentity.pilotEnabled(ledgerName) &&
-                tableName in MasterRecordIdentity.tables &&
-                (operation != "DELETE" || payload.length() > 0)
+            // Revalidate within the write transaction. Never remap master
+            // identity or its dependent foreign keys on either platform.
+            if (tableName in MasterRecordIdentity.tables &&
+                (operation != "DELETE" || payload.length() > 0 || existingId != null)
             ) {
-                val identity = if (operation == "DELETE" && !payload.has("id")) {
-                    existingId ?: remoteNumericId
-                } else remoteNumericId
-                val occupiedByOther = db.rawQuery(
-                    "SELECT 1 FROM $tableName WHERE id=? AND sync_id<>? LIMIT 1",
-                    arrayOf(identity.toString(), syncId)
-                ).use { it.moveToFirst() }
-                check(MasterRecordIdentity.remoteIdentityValid(identity, existingId, occupiedByOther)) {
-                    "云端基础资料编号冲突：$tableName / $syncId；保留原记录，请核对"
-                }
+                val identity = requireRemoteMasterIdentity(db, tableName, syncId, existingId, operation, payload)
+                values.put("id", identity)
             }
 
             if (tableName == "store_daily_record") {
@@ -5246,6 +5244,27 @@ class AppDatabase(
             }
             db.endTransaction()
         }
+    }
+
+    private fun requireRemoteMasterIdentity(
+        db: SQLiteDatabase, table: String, syncId: String, existingId: Long?,
+        operation: String, payload: JSONObject
+    ): Long {
+        require(table in MasterRecordIdentity.tables)
+        val current = db.rawQuery(
+            "SELECT id FROM $table WHERE sync_id=? LIMIT 1", arrayOf(syncId)
+        ).use { c -> if (c.moveToFirst()) c.long("id") else null }
+        val id = if (operation == "DELETE" && !payload.has("id")) current
+                 else MasterRecordIdentity.exactWireId(payload.opt("id"))
+        val occupied = id != null && db.rawQuery(
+            "SELECT 1 FROM $table WHERE id=? AND sync_id<>? LIMIT 1",
+            arrayOf(id.toString(), syncId)
+        ).use { it.moveToFirst() }
+        check(id != null && current == existingId &&
+            MasterRecordIdentity.remoteIdentityValid(id, current, occupied)) {
+            "云端基础资料编号冲突：$table / $syncId；保留原记录，请核对"
+        }
+        return id
     }
 
     private fun resolveLocalWeatherStoreId(
@@ -14814,14 +14833,9 @@ class AppDatabase(
                     )
                     put("deleted", 0)
                 }
-                if (MasterRecordIdentity.pilotEnabled(ledgerName)) {
-                    // Preserve old rule tombstones; allocate each new rule in
-                    // the Android namespace. An insertion failure rolls back
-                    // the whole replacement transaction, including deletions.
-                    if (insertNewMasterRow(db, "profit_rule", values) < 0L) return false
-                } else {
-                    db.insert("profit_rule", null, values)
-                }
+                // The calculation and whole-rule replacement are unchanged.
+                // New identities use a disjoint namespace; failure rolls back.
+                if (insertNewMasterRow(db, "profit_rule", values) < 0L) return false
             }
             db.setTransactionSuccessful()
             return true
@@ -17010,8 +17024,8 @@ class AppDatabase(
         c.str("actual_start_time"), c.str("actual_end_time")
     )
 
-    // Test-book pilot only. Existing rows, restore paths and seed identities
-    // remain unchanged. Never renumber a row or translate its foreign keys.
+    // Explicit new master IDs in every ledger, independent of SQLite's
+    // AUTOINCREMENT sequence. Existing rows and seed identities stay intact.
     private fun insertNewMasterRow(
         db: SQLiteDatabase,
         table: String,
@@ -17022,8 +17036,6 @@ class AppDatabase(
         fun insert(): Long =
             if (conflictAlgorithm == SQLiteDatabase.CONFLICT_NONE) db.insert(table, null, values)
             else db.insertWithOnConflict(table, null, values, conflictAlgorithm)
-
-        if (!MasterRecordIdentity.pilotEnabled(ledgerName)) return insert()
 
         db.beginTransaction()
         try {

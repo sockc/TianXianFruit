@@ -135,6 +135,24 @@ final class TXFormalLedgerAccessTests: XCTestCase {
         XCTAssertFalse(cap.allows("basic", book: viewer))
         XCTAssertFalse(cap.allows("basic_delete", book: viewer))
     }
+    func testV62FormalCreationNeedsIndependentReadinessFlags() throws {
+        let raw = """
+        {"version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"basic_create":false,"partner_create":false,"formal_basic_create_v62":true,"formal_partner_create_v62":true}
+        """
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.utf8))
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        XCTAssertTrue(cap.allows("basic_create", book: formal))
+        XCTAssertTrue(cap.allows("basic_create", book: owner))
+        XCTAssertTrue(cap.allows("partner_create", book: owner))
+        XCTAssertFalse(cap.allows("partner_create", book: formal))
+        XCTAssertFalse(cap.allows("rule_set", book: owner))
+        XCTAssertFalse(cap.allows("basic_create", book: nil))
+        XCTAssertFalse(cap.allows("basic_create", book: test))
+        let viewer = CloudBook(id: formal.id, name: formal.name, role: "VIEWER", deleted: false, purged: false)
+        XCTAssertFalse(cap.allows("basic_create", book: viewer))
+        let closed = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_basic_create_v62\":true", with: "\"formal_basic_create_v62\":false").utf8))
+        XCTAssertFalse(closed.allows("basic_create", book: owner))
+    }
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}

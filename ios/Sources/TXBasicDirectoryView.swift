@@ -149,8 +149,15 @@ struct TXBasicDirectoryView: View {
         let create = await model.v33Capability("basic_create")
         if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; createScope = create ? original : "" }
     }
+    private var canCreateMaster: Bool {
+        kind != .partner && model.cachedV33Allows("basic_create") &&
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: createScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+    }
     private var canCreatePartner: Bool {
-        kind == .partner && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: partnerCreateScope,
+        kind == .partner && model.cachedV33Allows("partner_create") && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: partnerCreateScope,
             localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
             cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
@@ -171,8 +178,11 @@ struct TXBasicDirectoryView: View {
 
     private var statusText: String {
         if model.isUsingCachedAuthorization || model.errorMessage != nil { return "同步恢复后可重新核验编辑权限。" }
-        if kind == .partner { return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。" }
-        if createScope == scope && !scope.isEmpty { return "测试账本：新增资料为兼容性实验，请勿用于正式经营。" }
+        if kind == .partner {
+            if canCreatePartner { return "可新增合伙人；原姓名及历史利润规则保持不变。" }
+            return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。"
+        }
+        if canCreateMaster { return "可新增资料，编号由服务端分配；已有记录保持不变。" }
         if editable { return canDelete ? "支持修改现有资料；未使用资料可删除。新增请在安卓端操作。" : "支持修改现有资料；新增及有关联资料的删除请在安卓端操作。" }
         return "当前仅查看，服务端基础资料写入未授权。"
     }
@@ -200,8 +210,8 @@ struct TXBasicDirectoryView: View {
                     Label("利润分配规则", systemImage: "chart.pie")
                 }
             }
-            if kind != .partner && editable && createScope == scope && TXTestBookAccess.isCandidate(model.selectedBook, account: model.account, offline: model.isUsingCachedAuthorization) {
-                Button(kind == .fruit ? "新增测试商品" : "新增测试位置") {
+            if canCreateMaster {
+                Button(kind == .fruit ? "新增商品" : "新增位置") {
                     let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(), rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
                     selected = TXBasicEditorSelection(event: event, scope: scope)
                 }
@@ -305,7 +315,7 @@ struct TXBasicDirectoryView: View {
                                 if original == scope { message = result; await verifyAccess() }
                             }
                         }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner)
-                    }.navigationTitle("新增测试合伙人")
+                    }.navigationTitle("新增合伙人")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
                 }.navigationViewStyle(.stack)
             }

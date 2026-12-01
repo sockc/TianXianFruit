@@ -1,10 +1,11 @@
 package com.tianxian.fruit.data
 
 import java.util.UUID
+import java.math.BigDecimal
 
 /**
- * The Android test namespace [2^48, 2^49) is disjoint from the server
- * test namespace [2^50, 2^51). Both fit lossless JSON/JS integer encoding.
+ * The Android new-record namespace [2^48, 2^49) is disjoint from the server
+ * new-record namespace [2^50, 2^51). Both fit lossless JSON/JS integer encoding.
  * Random IDs reduce independent-device collisions; they are not a proof
  * of global uniqueness. The server must reject a conflicting identity.
  */
@@ -22,8 +23,14 @@ internal object MasterRecordIdentity {
     const val SERVER_MIN: Long = 1L shl 50
     const val SERVER_MAX_EXCLUSIVE: Long = 1L shl 51
 
-    fun pilotEnabled(ledgerName: String): Boolean =
-        ledgerName.startsWith("iOS_TEST_")
+    // Parse the wire value before ContentValues conversions can truncate it.
+    fun exactWireId(raw: Any?): Long? {
+        if (raw !is Number && raw !is String) return null
+        val text = raw.toString()
+        if (text.length > 32 || (raw is String && !text.matches(Regex("[0-9]+(?:\\.0+)?")))) return null
+        val value = runCatching { BigDecimal(text).longValueExact() }.getOrNull()
+        return value?.takeIf { it in 1L..MAX_EXACT_WIRE_ID }
+    }
 
     fun androidId(uuid: UUID): Long =
         ANDROID_MIN or (uuid.leastSignificantBits and (ANDROID_MIN - 1L))

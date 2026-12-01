@@ -15,11 +15,13 @@ class MasterRecordIdentityTest {
             assertEquals(id, MasterRecordIdentity.androidId(uuid))
         }
     }
-    @Test fun pilotIsLimitedToTestLedgerNames() {
-        assertTrue(MasterRecordIdentity.pilotEnabled("iOS_TEST_主资料"))
-        assertFalse(MasterRecordIdentity.pilotEnabled("子琳"))
-        assertFalse(MasterRecordIdentity.pilotEnabled("not_iOS_TEST_"))
-        assertFalse(MasterRecordIdentity.pilotEnabled("iOS_TEST"))
+    @Test fun wireIdentityRejectsTruncationAndOutOfRange() {
+        assertEquals(1L, MasterRecordIdentity.exactWireId(1))
+        assertEquals(1125899906842624L, MasterRecordIdentity.exactWireId(1125899906842624.0))
+        assertEquals(17L, MasterRecordIdentity.exactWireId("17.000"))
+        for (raw in listOf(null, true, -1, 0, 1.25, "1.25", "1e2", Double.NaN, 1L shl 53)) {
+            assertNull(MasterRecordIdentity.exactWireId(raw))
+        }
     }
     @Test fun ruleIdsUseTheSamePilotNamespace() {
         assertTrue("profit_rule" in MasterRecordIdentity.tables)

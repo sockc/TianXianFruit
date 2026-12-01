@@ -1113,3 +1113,11 @@ assert 'formal_profit_rules_v62 == true' in swift["TXLedgerV33.swift"]
 assert 'cachedV33Allows(rules != nil ? "profit_rules" : "basic_delete")' in vm117
 assert '["profit_rules","basic_delete","basic_partner"].contains(p.feature)' in vm117
 print("Build 120 formal existing-identity management and protected recovery PASS")
+
+# Build 121: new identity admission separately confirmed by server.
+assert 'formal_basic_create_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formal_partner_create_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formalMasterCreateReadbackOnly' in vm117
+assert 'private var canCreateMaster' in swift["TXBasicDirectoryView.swift"]
+assert '新增测试商品' not in swift["TXBasicDirectoryView.swift"]
+print("Build 121 formal master creation explicit scope and readback PASS")
