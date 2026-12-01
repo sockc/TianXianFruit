@@ -222,7 +222,7 @@ struct PurchaseWorkspaceEditorView: View {
             .disabled(!canEdit || model.isBusy)
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
-                        ? "保存后确认同步，云端核对成功才算完成。"
+                        ? "保存后同步，异常时在待同步采购中核对。"
                         : "未授权云端写入，本机录入不计入结算。"
                  } ?? "请先选择账本")
                 .font(.caption2).foregroundColor(.secondary)
