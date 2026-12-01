@@ -406,6 +406,7 @@ final class LedgerViewModel: ObservableObject {
     }
 
     func refreshBusinessCommitCapabilities() async {
+        let epoch = permissionEpoch
         businessCommitCapabilities = nil
         businessCommitError = nil
         guard let user = account, let token = accessToken,
@@ -415,7 +416,7 @@ final class LedgerViewModel: ObservableObject {
         }
         do {
             let caps = try await api.businessCapabilities(token: token, bookID: book)
-            guard self.account?.username == user.username,
+            guard self.permissionEpoch == epoch, self.account?.username == user.username,
                   self.accessToken == token, self.selectedBookID == book else { return }
             guard let selected = selectedBook else { return }
             if caps.allows(book: selected) {
@@ -424,7 +425,7 @@ final class LedgerViewModel: ObservableObject {
                 businessCommitError = "此账本尚未获得服务端营业写入授权；本机草稿不受影响"
             }
         } catch {
-            guard self.account?.username == user.username, self.accessToken == token, self.selectedBookID == book else { return }
+            guard self.permissionEpoch == epoch, self.account?.username == user.username, self.accessToken == token, self.selectedBookID == book else { return }
             businessCommitError = "服务器未提供正式营业事务能力；本机草稿不受影响"
         }
     }
@@ -476,6 +477,7 @@ final class LedgerViewModel: ObservableObject {
 
     /// Capability checked online for the current test ledger and rechecked per POST.
     func refreshSettlementCapabilities() async {
+        let epoch = permissionEpoch
         settlementCommitCapabilities = nil
         settlementCommitError = nil
         guard let user = account, let token = accessToken,
@@ -488,12 +490,12 @@ final class LedgerViewModel: ObservableObject {
         do {
             let capabilities = try await api.settlementCapabilities(
                 token: token, bookID: book.id)
-            guard self.account?.username == user.username,
+            guard self.permissionEpoch == epoch, self.account?.username == user.username,
                   self.accessToken == token, self.selectedBookID == book.id else { return }
             if capabilities.allows(book: book) { settlementCommitCapabilities = capabilities }
             else { settlementCommitError = "此账本尚未获得服务端结算权限" }
         } catch {
-            guard self.account?.username == user.username, self.accessToken == token, self.selectedBookID == book.id else { return }
+            guard self.permissionEpoch == epoch, self.account?.username == user.username, self.accessToken == token, self.selectedBookID == book.id else { return }
             settlementCommitError = "无法确认服务端结算原子事务能力"
         }
     }
@@ -549,6 +551,7 @@ final class LedgerViewModel: ObservableObject {
     /// Never infer production-write capability from an Android/older server.
     /// Missing routes, offline access, or cached authorization all mean off.
     func refreshPurchaseCommitCapabilities() async {
+        let epoch = permissionEpoch
         purchaseCommitCapabilities = nil
         purchaseCommitError = nil
         guard let account, let token = accessToken,
@@ -556,7 +559,7 @@ final class LedgerViewModel: ObservableObject {
               !isUsingCachedAuthorization else { return }
         do {
             let caps = try await api.purchaseCapabilities(token: token, bookID: book)
-            guard self.account?.username == account.username,
+            guard self.permissionEpoch == epoch, self.account?.username == account.username,
                   self.accessToken == token,
                   self.selectedBookID == book else { return }
             guard let selected = selectedBook else { return }
@@ -566,7 +569,7 @@ final class LedgerViewModel: ObservableObject {
                 purchaseCommitError = "此账本尚未获得服务端采购写入授权；本机草稿不受影响"
             }
         } catch {
-            guard self.account?.username == account.username, self.accessToken == token, self.selectedBookID == book else { return }
+            guard self.permissionEpoch == epoch, self.account?.username == account.username, self.accessToken == token, self.selectedBookID == book else { return }
             purchaseCommitError = "采购云端写入未启用；本机录入仍可使用"
         }
     }
