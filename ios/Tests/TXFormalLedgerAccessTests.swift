@@ -77,6 +77,27 @@ final class TXFormalLedgerAccessTests: XCTestCase {
         let disabled = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_profit_rules_v56\":true", with: "\"formal_profit_rules_v56\":false").utf8))
         XCTAssertFalse(disabled.allows("profit_rules", book: owner))
     }
+    func testV62FormalOperationsRequireExplicitRoleAndActionFlags() throws {
+        let raw = """
+        {"version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"formal_operations_v62":true,"business_counts_v57":true,"business_details_v58":true,"business_unified_v59":true,"business_linked_edit_v61":true,"purchase_history":true,"formal_purchase_history_v62":true,"formal_purchase_delete_v62":false}
+        """
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.utf8))
+        for feature in ["business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61","purchase_history"] {
+            XCTAssertTrue(cap.allows(feature, book: formal))
+            XCTAssertFalse(cap.allows(feature, book: test))
+            XCTAssertFalse(cap.allows(feature, book: nil))
+            let viewer = CloudBook(id: formal.id, name: formal.name, role: "VIEWER", deleted: false, purged: false)
+            XCTAssertFalse(cap.allows(feature, book: viewer))
+        }
+        XCTAssertFalse(cap.allows("purchase_history_delete", book: formal))
+        let deletion = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_purchase_delete_v62\":false", with: "\"formal_purchase_delete_v62\":true").utf8))
+        XCTAssertTrue(deletion.allows("purchase_history_delete", book: formal))
+        let old = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_operations_v62\":true", with: "\"formal_operations_v62\":false").utf8))
+        XCTAssertFalse(old.allows("business_counts_v57", book: formal))
+        for feature in ["business_history","purchase_plan_delete","basic_delete","profit_rules"] {
+            XCTAssertFalse(cap.allows(feature, book: formal))
+        }
+    }
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}

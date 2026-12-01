@@ -17,6 +17,9 @@ struct TXLedgerV33Capabilities: Decodable {
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var purchase_history: Bool? = nil
+    var formal_operations_v62: Bool? = nil
+    var formal_purchase_history_v62: Bool? = nil
+    var formal_purchase_delete_v62: Bool? = nil
     var business_history: Bool? = nil
     var business_restore: Bool? = nil
     var purchase_plan_delete: Bool? = nil
@@ -36,22 +39,33 @@ struct TXLedgerV33Capabilities: Decodable {
     let profit_save: Bool?
     let authoritative_balance: Bool?
     let cutoff: Bool?
+    private func formalBusinessRoleAllowed(_ book: CloudBook?) -> Bool {
+        book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
+    }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if ["purchase_history", "purchase_history_delete"].contains(feature), scope == "formal" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup &&
+                (book?.role == "OWNER" || book?.role == "EDITOR") &&
+                formal_purchase_history_v62 == true && purchase_history == true &&
+                (feature != "purchase_history_delete" || formal_purchase_delete_v62 == true)
+        }
+        if feature == "purchase_history_delete" { return allows("purchase_history", book: book) }
         if feature == "business_linked_edit_v61" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_linked_edit_v61 == true
+                atomic && idempotency && operation_lookup && formalBusinessRoleAllowed(book) && business_linked_edit_v61 == true
         }
         if feature == "business_unified_v59" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_unified_v59 == true
+                atomic && idempotency && operation_lookup && formalBusinessRoleAllowed(book) && business_unified_v59 == true
         }
         if feature == "business_details_v58" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_details_v58 == true
+                atomic && idempotency && operation_lookup && formalBusinessRoleAllowed(book) && business_details_v58 == true
         }
         if feature == "business_counts_v57" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && business_counts_v57 == true
+                atomic && idempotency && operation_lookup && formalBusinessRoleAllowed(book) && business_counts_v57 == true
         }
         if feature == "profit_rules", scope == "formal" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&

@@ -19,9 +19,10 @@ struct PurchaseCloudDetailView: View {
     @State private var showHistoryEditor = false
     @State private var historyMessage = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
-    private var historyKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
+    private var historyKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) + "|" + String(model.permissionRevision) }
+    private var historyDeleteAllowed: Bool { historyAllowed && model.cachedV33Allows("purchase_history_delete") }
     private var historyAllowed: Bool {
-        correctBook && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: historyAllowedScope,
+        correctBook && model.cachedV33Allows("purchase_history") && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: historyAllowedScope,
             localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
             cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
@@ -62,7 +63,7 @@ struct PurchaseCloudDetailView: View {
                             Text("采购备注：" + remark)
                                 .font(.subheadline).foregroundColor(.secondary)
                         }
-                        Text(historyAllowed ? "独立临时采购测试操作" : "云端记录只读")
+                        Text(historyAllowed ? "采购记录可申请修改" : "云端记录只读")
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,12 +103,12 @@ struct PurchaseCloudDetailView: View {
                         Button {
                             showHistoryEditor = true
                         } label: {
-                            Label("修改／删除采购", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+                            Label(historyDeleteAllowed ? "修改／删除采购" : "修改采购", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent)
                         .sheet(isPresented: $showHistoryEditor) {
-                            TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot) { value, original in
+                            TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot, allowDelete: historyDeleteAllowed) { value, original in
                                 showHistoryEditor = false
-                                guard historyAllowed, original == scope else { return }
+                                guard historyAllowed, original == scope, value.action != "delete" || historyDeleteAllowed else { return }
                                 Task {
                                     let result = await model.v43SubmitPurchaseHistory(value, date: order.date, expectedScope: original)
                                     if original == scope { historyMessage = result; await checkHistory() }
@@ -200,14 +201,15 @@ private struct TXPurchaseHistoryEditor: View {
     let orderDate: String
     let scope: String
     let snapshot: ReadOnlySnapshot
+    let allowDelete: Bool
     let onSave: (TXPurchaseHistoryTarget,String) -> Void
     @State private var confirm = false
     @State private var deleting = false
 
     init(target: TXPurchaseHistoryTarget, orderDate: String, scope: String, snapshot: ReadOnlySnapshot,
-         onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
+         allowDelete: Bool, onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
         _input = State(initialValue: target)
-        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.onSave = onSave
+        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.allowDelete = allowDelete; self.onSave = onSave
     }
     static func target(order: PurchaseOrderRow, snapshot: ReadOnlySnapshot) -> TXPurchaseHistoryTarget? {
         let detail = CloudPurchaseDetail(order: order, snapshot: snapshot)
@@ -269,15 +271,17 @@ private struct TXPurchaseHistoryEditor: View {
                     }
                 }
                 Text("合计 " + NSDecimalNumber(decimal: input.total).stringValue).bold()
-                Text("仅测试账本独立临时采购。日期、商品身份及明细数量保持不变，关联库存或计划的账本不允许写入。").font(.caption)
+                Text("仅独立临时采购。日期、商品身份及明细行数不变；存在当日或后续库存、营业、结算及计划关联时，服务器会拒绝修改。").font(.caption)
                 Button("保存修改") { deleting = false; confirm = true }.disabled(!input.valid)
-                Button("删除整单", role: .destructive) { deleting = true; confirm = true }.disabled(!input.valid)
+                if allowDelete {
+                    Button("删除整单", role: .destructive) { deleting = true; confirm = true }.disabled(!input.valid)
+                }
             }
             .navigationTitle("采购历史修改")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .confirmationDialog(deleting ? "确认删除整单及全部商品？" : "确认保存采购修改？", isPresented: $confirm, titleVisibility: .visible) {
                 Button(deleting ? "确认删除" : "确认保存", role: deleting ? .destructive : nil) {
-                    guard input.valid else { return }
+                    guard input.valid, !deleting || allowDelete else { return }
                     var value = input; value.action = deleting ? "delete" : "edit"
                     onSave(value, scope)
                 }

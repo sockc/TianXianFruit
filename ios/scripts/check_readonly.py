@@ -1077,7 +1077,7 @@ assert 'let cap = ledgerPermission' in vm117
 assert 'private func clearSessionPermissions()' in vm117
 assert 'permissionEpoch == epoch' in vm117
 assert 'recordEligibility[key]' in vm117
-assert 'api.v33Capabilities' not in vm117.split('func v33Capability(_ feature:')[1].split('func v60UnifiedEligibility')[0]
+assert 'api.v33Capabilities' not in vm117.split('func cachedV33Allows(_ feature:')[1].split('func v60UnifiedEligibility')[0]
 assert 'api.v33Capabilities' in vm117.split('private func v33Run(')[1]
 assert 'await checkV2()' not in swift["Views.swift"]
 assert 'businessV2PresentationAllowed' in swift["Views.swift"]
@@ -1086,3 +1086,13 @@ assert '.task { await refreshSources() }' not in v2editor
 assert '#if DEBUG\nstruct TXTestWorkbenchView' in swift["AndroidStyleShell.swift"]
 assert '#if DEBUG\nstruct TestWriteLabView' in swift["TestWriteLabView.swift"]
 print("Build 117 scoped presentation cache; fresh write guards retained PASS")
+
+# Build 118: opt-in formal purchase and member permissions, no generic write.
+assert 'formal_purchase_history_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formal_purchase_delete_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formalOperations' not in swift["CloudAPI.swift"]
+assert 'formalPurchaseReadbackOnly' in vm117
+assert 'cap.allows("purchase_history_delete", book: selectedBook)' in vm117
+assert 'historyDeleteAllowed' in swift["PurchaseCloudDetailView.swift"]
+assert 'model.cachedV33Allows("business_linked_edit_v61")' in swift["BusinessCloudDetailView.swift"]
+print("Build 118 formal role and independent purchase deletion guards PASS")

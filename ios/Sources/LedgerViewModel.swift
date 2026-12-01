@@ -957,11 +957,12 @@ extension LedgerViewModel {
         do { return try TXLedgerV33Store.load(name, book) != nil }
         catch { return true }
     }
-    func v33Capability(_ feature: String) async -> Bool {
+    func cachedV33Allows(_ feature: String) -> Bool {
         guard v33Authorized, accessToken != nil, selectedBookID != nil,
               let cap = ledgerPermission else { return false }
         return cap.allows(feature, book: selectedBook)
     }
+    func v33Capability(_ feature: String) async -> Bool { cachedV33Allows(feature) }
     /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
     func v60UnifiedEligibility(date: String, recordID: String, version: Int64) async -> Bool? {
         guard v33Authorized, !isUsingCachedAuthorization, let name = account?.username,
@@ -1100,8 +1101,8 @@ extension LedgerViewModel {
                                  expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  cachedV33Allows(target.action == "delete" ? "purchase_history_delete" : "purchase_history"),
+                  errorMessage == nil, !isBusy, !v33HasPending,
                   target.valid else { throw TXSettlementAtomicError.scope }
             guard snapshot.records["purchase_order|" + target.order_sync_id]?.rowVersion == target.expected_row_version,
                   snapshot.records["purchase_activity|" + target.activity_sync_id]?.rowVersion == target.activity_row_version,
@@ -1116,7 +1117,7 @@ extension LedgerViewModel {
 
     func v61LinkedEditPreview(date: String, recordID: String, expectedScope: String) async throws -> TXBusinessLinkedEditV61Preview {
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-              v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+              v33Authorized, cachedV33Allows("business_linked_edit_v61"), !isUsingCachedAuthorization,
               !isBusy, !isCustomerBusy, !isLedgerV33Busy, !v33HasPending,
               let token = accessToken, let book = selectedBookID,
               await v33Capability("business_linked_edit_v61"), token == accessToken,
@@ -1139,7 +1140,7 @@ extension LedgerViewModel {
     func v61SubmitLinkedEdit(_ target: TXBusinessLinkedEditV61Target, date: String, expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  v33Authorized, cachedV33Allows("business_linked_edit_v61"), !isUsingCachedAuthorization,
                   errorMessage == nil, customerError == nil, customerOvernightCovered, customerAPIAvailable,
                   !isBusy, !isCustomerBusy, !v33HasPending, target.valid,
                   target.source.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
@@ -1155,7 +1156,7 @@ extension LedgerViewModel {
                                  expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  v33Authorized, cachedV33Allows("business_unified_v59"), !isUsingCachedAuthorization,
                   errorMessage == nil, !isBusy, !v33HasPending, target.valid,
                   let row = snapshot.records["store_daily_record|" + target.record_sync_id],
                   row.rowVersion == target.expected_row_version, row.payload["date"]?.text == date
@@ -1171,7 +1172,7 @@ extension LedgerViewModel {
                                  expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  v33Authorized, cachedV33Allows("business_details_v58"), !isUsingCachedAuthorization,
                   errorMessage == nil, !isBusy, !v33HasPending, target.valid,
                   let row = snapshot.records["store_daily_record|" + target.record_sync_id],
                   row.rowVersion == target.expected_row_version, row.payload["date"]?.text == date
@@ -1187,7 +1188,7 @@ extension LedgerViewModel {
                                  expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  v33Authorized, selectedBook?.role == "OWNER", !isUsingCachedAuthorization,
+                  v33Authorized, cachedV33Allows("business_counts_v57"), !isUsingCachedAuthorization,
                   errorMessage == nil, !isBusy, !v33HasPending, target.valid,
                   let row = snapshot.records["store_daily_record|" + target.record_sync_id],
                   row.rowVersion == target.expected_row_version, row.payload["date"]?.text == date
@@ -1470,26 +1471,30 @@ extension LedgerViewModel {
                 self.account?.username == name && self.v33Authorized
         }
         let cap = try await api.v33Capabilities(token: token, bookID: book)
-        let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook)
+        let writeAllowed = cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook) &&
+            (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook))
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
         let formalRuleReadbackOnly = recovering && p.feature == "profit_rules" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let formalCountsReadbackOnly = recovering && p.feature == "business_counts_v57" && cap.scope == "formal" &&
-            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalDetailsReadbackOnly = recovering && p.feature == "business_details_v58" && cap.scope == "formal" &&
-            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalUnifiedReadbackOnly = recovering && p.feature == "business_unified_v59" && cap.scope == "formal" &&
-            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalLinkedEditReadbackOnly = recovering && p.feature == "business_linked_edit_v61" && cap.scope == "formal" &&
-            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
-        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
+        let formalPurchaseReadbackOnly = recovering && p.feature == "purchase_history" && cap.scope == "formal" &&
+            TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
+            (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
+        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature) {
+            if receipt == nil && (formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {

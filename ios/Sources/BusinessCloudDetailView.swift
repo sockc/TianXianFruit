@@ -621,7 +621,7 @@ private struct TXFormalBusinessCountsPanel: View {
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var permitted: Bool {
-        model.selectedBookID == bookID && scope == authorizedScope && model.selectedBook?.role == "OWNER" &&
+        model.selectedBookID == bookID && scope == authorizedScope && model.cachedV33Allows("business_counts_v57") &&
             !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
             !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
     }
@@ -714,7 +714,7 @@ private struct TXFormalBusinessDetailsPanel: View {
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var permitted: Bool {
-        model.selectedBookID == bookID && scope == authorizedScope && model.selectedBook?.role == "OWNER" &&
+        model.selectedBookID == bookID && scope == authorizedScope && model.cachedV33Allows("business_details_v58") &&
             !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
             !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
     }
@@ -830,7 +830,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var permitted: Bool {
-        model.selectedBookID == bookID && scope == authorizedScope && verifiedVersion == record.rowVersion && model.selectedBook?.role == "OWNER" &&
+        model.selectedBookID == bookID && scope == authorizedScope && verifiedVersion == record.rowVersion && model.cachedV33Allows("business_unified_v59") &&
             !model.isUsingCachedAuthorization && model.lastSyncAt != nil && model.errorMessage == nil &&
             !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
     }
@@ -982,7 +982,7 @@ private struct TXFormalLinkedBusinessEditPanel: View {
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var enabled: Bool {
-        authorized && model.selectedBookID == bookID && model.selectedBook?.role == "OWNER" &&
+        authorized && model.selectedBookID == bookID && model.cachedV33Allows("business_linked_edit_v61") &&
         !model.isUsingCachedAuthorization && !model.isBusy && !model.isCustomerBusy &&
         !model.isLedgerV33Busy && !model.v33HasPending && model.customerError == nil
     }
