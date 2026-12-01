@@ -233,6 +233,9 @@ struct PurchaseWorkspaceView: View {
                     }
                 }
             }
+            // The automatic submit owns the existing global edit lock until
+            // its single attempt/readback finishes. Prevent edits/date changes meanwhile.
+            .disabled(model.inlinePurchaseEditing && !inlineEntry)
             .txCorePagePadding()
         }
         .txCoreKeyboardDismiss()
@@ -735,6 +738,8 @@ struct PurchaseWorkspaceView: View {
     }
 
     private func beginPlanEntry(_ item: PurchasePlanningRow) {
+        guard !model.inlineLedgerEditing, submittingID == nil, !model.isBusy,
+              request == nil, !showConfirm else { return }
         guard canEdit else {
             workspace.message = "当前账号没有录入采购权限"
             return
