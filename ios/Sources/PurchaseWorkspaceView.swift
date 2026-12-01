@@ -128,7 +128,7 @@ struct PurchaseWorkspaceView: View {
     @State private var initialImportSource: Int?
     @State private var showDrafts = true
     @State private var showConfirmedDrafts = false
-    @State private var showPlanDetails = true
+    @State private var showPlanDetails = false
     @State private var showInventoryEstimate = false
     @State private var reconcilingID: String?
     @State private var reviewedID: String?
@@ -198,7 +198,7 @@ struct PurchaseWorkspaceView: View {
                     metrics
                     purchaseActions
                     // Pending operations remain visible ahead of normal history.
-                    if !localDrafts.isEmpty || (canEdit && !canCommitCloud) {
+                    if !visibleDrafts.isEmpty || (canEdit && !canCommitCloud && model.purchaseCommitError != nil) {
                         localDraftSection
                     }
                     pendingSection
@@ -227,8 +227,8 @@ struct PurchaseWorkspaceView: View {
                         Label(message, systemImage: "info.circle")
                             .font(.caption).foregroundColor(.secondary)
                     }
-                    if !canCommitCloud {
-                        Text("采购云端写入未授权，本机录入不计入结算。")
+                    if canEdit && !canCommitCloud && visibleDrafts.isEmpty && model.isUsingCachedAuthorization {
+                        Text("离线采购暂存本机，联网后同步。")
                             .font(.caption2).foregroundColor(.orange)
                     }
                 }
@@ -238,16 +238,7 @@ struct PurchaseWorkspaceView: View {
         .txCoreKeyboardDismiss()
         .navigationBarBackButtonHidden(inlineEntry)
         .sheet(item: $request, onDismiss: {
-            // Offer the cloud confirmation only AFTER the editor has closed.
-            // Cancel means saved locally only; no HTTP write occurs.
-            if let id = savedPurchaseToConfirmID,
-               let draft = workspace.drafts.first(where: { $0.id == id }),
-               canCommitCloud {
-                date = BusinessDates.parse(draft.date) ?? date
-                pendingCommitID = id
-                showConfirm = true
-            }
-            savedPurchaseToConfirmID = nil
+            submitSavedPurchaseIfReady()
         }) { edit in
             if let bookID = model.selectedBookID,
                let account = model.account?.username {
@@ -304,10 +295,7 @@ struct PurchaseWorkspaceView: View {
         } message: {
             Text("提交成功后服务器一次性保存采购订单和商品明细，关联的待采购计划同步变为已完成。网络异常仅查询原操作，不重复新增。")
         }
-        .onAppear {
-            reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
-        }
+        .onAppear { reload() }
         .onChange(of: model.selectedBookID) { _ in
             initialImportSource = nil
             inlineEntry = false
@@ -316,7 +304,6 @@ struct PurchaseWorkspaceView: View {
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
         }
         .onChange(of: model.account?.username) { _ in
             initialImportSource = nil
@@ -326,7 +313,6 @@ struct PurchaseWorkspaceView: View {
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
-            Task { await model.refreshPurchaseCommitCapabilities() }
         }
     }
 
@@ -349,16 +335,28 @@ struct PurchaseWorkspaceView: View {
         initialImportSource = nil
         inlineEntry = false
         model.inlinePurchaseEditing = false
-        // The exact persisted draft is offered for confirmation only after closing.
-        // No HTTP request is made until the existing confirm action is tapped.
-        if let id = savedPurchaseToConfirmID,
-           let draft = workspace.drafts.first(where: { $0.id == id }),
-           canCommitCloud {
-            date = BusinessDates.parse(draft.date) ?? date
-            pendingCommitID = id
-            showConfirm = true
-        }
+        submitSavedPurchaseIfReady()
+    }
+
+    // The user's Save action is explicit consent for this exact persisted draft.
+    // No automatic retry: failure leaves the draft/outbox in the recovery list.
+    private func submitSavedPurchaseIfReady() {
+        guard let id = savedPurchaseToConfirmID else { return }
         savedPurchaseToConfirmID = nil
+        guard let draft = workspace.drafts.first(where: { $0.id == id }),
+              canCommitCloud, workspace.attempt(for: draft) == nil,
+              model.account?.username.lowercased() == draft.account.lowercased(),
+              model.selectedBookID == draft.bookID else { return }
+        date = BusinessDates.parse(draft.date) ?? date
+        guard !model.isBusy, submittingID == nil, !model.inlineLedgerEditing else {
+            workspace.message = "采购已暂存，请在待同步采购中继续保存。"
+            return
+        }
+        model.inlinePurchaseEditing = true
+        Task {
+            defer { model.inlinePurchaseEditing = false }
+            await submitPurchase(draft)
+        }
     }
 
     @ViewBuilder private var inlineEditor: some View {
@@ -392,7 +390,7 @@ struct PurchaseWorkspaceView: View {
         HStack(spacing: 6) {
             TXPageDateHeader(title: "采购", date: $model.workDate, allowFuture: true)
             Button {
-                Task { await model.refresh() }
+                Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() }
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -442,6 +440,11 @@ struct PurchaseWorkspaceView: View {
                 Spacer()
                 Text(String(planning.pending.count) + " 种")
                     .font(.caption.bold()).foregroundColor(.green)
+                if canEdit && !planning.pending.isEmpty {
+                    Button("批量采购") { openInlineImport(1) }
+                        .font(.caption.bold())
+                        .disabled(submittingID != nil || showConfirm || model.inlineLedgerEditing)
+                }
             }
             if !planning.hasPlan {
                 notice("这一天还没有同步到采购计划。")
@@ -537,7 +540,7 @@ struct PurchaseWorkspaceView: View {
                 showDrafts.toggle()
             } label: {
                 HStack {
-                    Text("本机采购 · " + String(visibleDrafts.count))
+                    Text("待同步采购 · " + String(visibleDrafts.count))
                         .font(.headline)
                     Spacer()
                     Image(systemName: showDrafts ? "chevron.up" : "chevron.down")
@@ -549,10 +552,7 @@ struct PurchaseWorkspaceView: View {
                     Text("当前账本尚未获得云端采购写入授权")
                         .font(.caption).foregroundColor(.secondary)
                     Spacer()
-                    Button("刷新权限") {
-                        Task { await model.refreshPurchaseCommitCapabilities() }
-                    }
-                    .font(.caption)
+                    Text("更多 · 同步修复").font(.caption2).foregroundColor(.secondary)
                 }
             }
             if showDrafts {
