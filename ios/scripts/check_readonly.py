@@ -601,7 +601,7 @@ print("V1.0.0 RC2 PASS: scoped read-only directory and existing book selection")
 assert 'basic/commit' in swift['CloudAPI.swift']
 assert 'v36SubmitBasic' in swift['LedgerViewModel.swift']
 assert 'edit.expected_row_version' in swift['TXLedgerV33.swift']
-assert 'kind != .partner && editable' in swift['TXBasicDirectoryView.swift']
+assert 'kind != .partner && model.cachedV33Allows("basic_create")' in swift['TXBasicDirectoryView.swift']
 assert '"/api/v1/sync/push"' not in swift['TXBasicRecordEditor.swift']
 assert (root.parent / 'Tests' / 'TXBasicEditTests.swift').exists()
 print("V1.0.0 RC3 PASS: existing master-data editing only")
@@ -617,7 +617,7 @@ print("V1.0.0 RC4 PASS: split directory view and read-only book membership")
 assert 'basic/create-test' in swift['CloudAPI.swift']
 assert 'scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true' in swift['TXLedgerV33.swift']
 assert 'snapshot.versions[key] == nil' in swift['LedgerViewModel.swift']
-assert '新增测试商品' in swift['TXBasicDirectoryView.swift']
+assert 'Button(kind == .fruit ? "新增商品" : "新增位置")' in swift['TXBasicDirectoryView.swift']
 assert (root.parent / 'Tests' / 'TXBasicCreateTests.swift').exists()
 print("V1.0.0 RC5 PASS: dedicated test-only master creation")
 
