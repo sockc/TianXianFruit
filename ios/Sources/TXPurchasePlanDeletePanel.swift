@@ -42,7 +42,7 @@ struct TXPurchasePlanDeletePanel: View {
         Task {
             let result = await model.v47SubmitPurchasePlanDelete(target, date: order.date, expectedScope: original)
             working = false
-            if original == scope { message = result; target = nil; authorizedKey = ""; confirm = false }
+            if original == scope { message = result; self.target = nil; authorizedKey = ""; confirm = false }
         }
     }
     var body: some View {
