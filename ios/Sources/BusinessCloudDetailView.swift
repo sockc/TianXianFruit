@@ -1173,11 +1173,14 @@ private struct TXFormalBusinessWorkspace: View {
             book: model.selectedBook, record: row, events: Array(model.snapshot.records.values),
             cachedAuthorization: model.isUsingCachedAuthorization)
         var result: [TXFormalBusinessWorkspaceMode] = []
-        if await model.v33Capability("business_unified_v59") { result.append(.unified) }
-        if await model.v33Capability("business_linked_edit_v61") { result.append(.linked) }
+        let available = await model.v33PresentationFeatures([
+            "business_unified_v59", "business_linked_edit_v61",
+            "business_details_v58", "business_counts_v57"])
+        if available.contains("business_unified_v59") { result.append(.unified) }
+        if available.contains("business_linked_edit_v61") { result.append(.linked) }
         if reserved || billEligible { result.append(.bill) }
-        if await model.v33Capability("business_details_v58") { result.append(.details) }
-        if await model.v33Capability("business_counts_v57") { result.append(.counts) }
+        if available.contains("business_details_v58") { result.append(.details) }
+        if available.contains("business_counts_v57") { result.append(.counts) }
         guard !Task.isCancelled, scope == original, model.selectedBookID == bookID else { return }
         modes = result; billReservation = reserved
         if active == nil && !model.v33HasPending {
