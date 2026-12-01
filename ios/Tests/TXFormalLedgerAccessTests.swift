@@ -98,6 +98,22 @@ final class TXFormalLedgerAccessTests: XCTestCase {
             XCTAssertFalse(cap.allows(feature, book: formal))
         }
     }
+    func testV62PlannedPurchaseRequiresIndependentExplicitFlags() throws {
+        let raw = """
+        {"version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"purchase_plan_edit":true,"purchase_plan_delete":true,"formal_purchase_plan_edit_v62":true,"formal_purchase_plan_delete_v62":false}
+        """
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.utf8))
+        XCTAssertTrue(cap.allows("purchase_plan_edit", book: formal))
+        XCTAssertFalse(cap.allows("purchase_plan_delete", book: formal))
+        XCTAssertFalse(cap.allows("purchase_plan_edit", book: test))
+        XCTAssertFalse(cap.allows("purchase_plan_edit", book: nil))
+        let viewer = CloudBook(id: formal.id, name: formal.name, role: "VIEWER", deleted: false, purged: false)
+        XCTAssertFalse(cap.allows("purchase_plan_edit", book: viewer))
+        let both = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_purchase_plan_delete_v62\":false", with: "\"formal_purchase_plan_delete_v62\":true").utf8))
+        XCTAssertTrue(both.allows("purchase_plan_delete", book: formal))
+        let legacy = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_purchase_plan_edit_v62\":true", with: "\"formal_purchase_plan_edit_v62\":false").utf8))
+        XCTAssertFalse(legacy.allows("purchase_plan_edit", book: formal))
+    }
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}

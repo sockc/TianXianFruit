@@ -87,10 +87,9 @@ struct TXPurchasePlanEditPanel: View {
     @State private var working = false
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
-    private var key: String { scope + "|" + order.id + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
+    private var key: String { scope + "|" + order.id + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) + "|" + String(model.permissionRevision) }
     private var eligible: Bool {
-        model.selectedBookID == bookID && TXTestBookAccess.isCandidate(model.selectedBook, account:model.account, offline:model.isUsingCachedAuthorization) &&
-            model.selectedBook?.role.uppercased() == "OWNER" &&
+        model.selectedBookID == bookID && model.cachedV33Allows("purchase_plan_edit") &&
             model.snapshot.records.values.contains { $0.tableName == "purchase_activity" &&
                 $0.payload["order_sync_id"]?.text == order.id && $0.payload["purchase_type"]?.text == "PLANNED" }
     }
@@ -175,7 +174,7 @@ private struct TXPurchasePlanEditForm: View {
                 }
                 TextField("备注",text:$target.remark)
                 Text("采购合计 " + (target.valid ? NSDecimalNumber(decimal:target.total).stringValue : "待核对")).bold()
-                Text("仅独立测试账本；保留商品、单位、采购人、原计划状态及分配，不重算库存或结算。").font(.caption)
+                Text("保留商品、单位、采购人、原计划状态及分配；存在下游库存、营业或结算关联时不可修改。").font(.caption)
                 Button("保存修改") { confirm = true }.disabled(!target.valid)
             }
             .navigationTitle("计划采购历史修改")

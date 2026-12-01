@@ -1252,8 +1252,7 @@ extension LedgerViewModel {
 
     func v47PurchasePlanDeletePreview(date: String, orderID: String, expectedScope: String) async throws -> TXPurchasePlanDeleteTarget {
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-              selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
+              cachedV33Allows("purchase_plan_delete"), errorMessage == nil, lastSyncAt != nil,
               let token = accessToken, let book = selectedBookID,
               await v33Capability("purchase_plan_delete"),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
@@ -1268,8 +1267,7 @@ extension LedgerViewModel {
     func v47SubmitPurchasePlanDelete(_ target: TXPurchasePlanDeleteTarget, date: String, expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  cachedV33Allows("purchase_plan_delete"), errorMessage == nil, !isBusy, !v33HasPending,
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_delete = target
@@ -1356,8 +1354,7 @@ extension LedgerViewModel {
 
     func v51PlanEditPreview(date: String, orderID: String, expectedScope: String) async throws -> TXPurchasePlanEditTarget {
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-              selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
+              cachedV33Allows("purchase_plan_edit"), errorMessage == nil, lastSyncAt != nil,
               !isBusy, !isLedgerV33Busy, !v33HasPending,
               let token = accessToken, let book = selectedBookID,
               await v33Capability("purchase_plan_edit"),
@@ -1373,8 +1370,7 @@ extension LedgerViewModel {
     func v51SubmitPlanEdit(_ target: TXPurchasePlanEditTarget, date: String, expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  cachedV33Allows("purchase_plan_edit"), errorMessage == nil, !isBusy, !v33HasPending,
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_edit = target
@@ -1486,7 +1482,7 @@ extension LedgerViewModel {
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalLinkedEditReadbackOnly = recovering && p.feature == "business_linked_edit_v61" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        let formalPurchaseReadbackOnly = recovering && p.feature == "purchase_history" && cap.scope == "formal" &&
+        let formalPurchaseReadbackOnly = recovering && ["purchase_history", "purchase_plan_edit", "purchase_plan_delete"].contains(p.feature) && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly else { throw TXSettlementAtomicError.unavailable }

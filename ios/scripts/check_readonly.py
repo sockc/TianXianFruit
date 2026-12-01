@@ -1096,3 +1096,12 @@ assert 'cap.allows("purchase_history_delete", book: selectedBook)' in vm117
 assert 'historyDeleteAllowed' in swift["PurchaseCloudDetailView.swift"]
 assert 'model.cachedV33Allows("business_linked_edit_v61")' in swift["BusinessCloudDetailView.swift"]
 print("Build 118 formal role and independent purchase deletion guards PASS")
+
+# Build 119: explicit V62 RC2 plan edit and rollback permission, previews on deliberate action.
+assert 'formal_purchase_plan_edit_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formal_purchase_plan_delete_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'model.cachedV33Allows("purchase_plan_edit")' in swift["TXPurchasePlanEditPanel.swift"]
+assert 'model.cachedV33Allows("purchase_plan_delete")' in swift["TXPurchasePlanDeletePanel.swift"]
+assert '.task(id: key) { await load() }' not in swift["TXPurchasePlanDeletePanel.swift"]
+assert '["purchase_history", "purchase_plan_edit", "purchase_plan_delete"].contains(p.feature)' in vm117
+print("Build 119 scoped plan correction, explicit deletion preview and recovery PASS")

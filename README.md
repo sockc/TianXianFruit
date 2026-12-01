@@ -4,7 +4,7 @@
 
 当前 Android 源码版本：**V1.4.7.138**，versionCode **176**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 118**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
+当前 iOS 源码版本：**V1.0.7 Build 119**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
 
 ## 经营口径
 
@@ -45,3 +45,5 @@ PR 执行业务边界单元测试、SQLite 同步回归测试、Android Lint 和
 Build 117 iOS 正式使用清理候选：账号/账本会话内能力缓存，普通采购、营业打开不发起权限或来源刷新。保存与删除仍经过实时校验；已关联记录首次修改仍需专项预检。测试工作台及实验室仅 Debug，正式授权范围仍受 V61 限制；Android V1.4.7.138 与线上服务端不变。
 
 Build 118：新增 V62 正式权限响应适配，已在服务端白名单的 OWNER/EDITOR 按实际成员权限使用营业更正；独立临时采购修改和删除分别授权。未移除历史关联保护，不改变结算算法。线上仍为 V61，V62 默认关闭候选待验收。
+
+Build 119：V62 RC2 增加已完成计划采购的实购修正及删除恢复待采购；正式权限独立声明，关联记录预检仅在明确操作时执行。候选未上线；Android、当日结算不变。

@@ -18,6 +18,7 @@ on:
       - feature/joint-v1.4.7.138-build116-business-polish
       - feature/ios-v1.0.7-build117-production
       - feature/ios-v1.0.7-build118-formal-operations
+      - feature/ios-v1.0.7-build119-formal-plan
   workflow_dispatch:
     inputs:
       publish_release:

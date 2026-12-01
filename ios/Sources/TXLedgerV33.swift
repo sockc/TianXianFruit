@@ -20,6 +20,8 @@ struct TXLedgerV33Capabilities: Decodable {
     var formal_operations_v62: Bool? = nil
     var formal_purchase_history_v62: Bool? = nil
     var formal_purchase_delete_v62: Bool? = nil
+    var formal_purchase_plan_edit_v62: Bool? = nil
+    var formal_purchase_plan_delete_v62: Bool? = nil
     var business_history: Bool? = nil
     var business_restore: Bool? = nil
     var purchase_plan_delete: Bool? = nil
@@ -43,6 +45,14 @@ struct TXLedgerV33Capabilities: Decodable {
         book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
     }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if ["purchase_plan_edit", "purchase_plan_delete"].contains(feature), scope == "formal" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup &&
+                (book?.role == "OWNER" || book?.role == "EDITOR") &&
+                (feature == "purchase_plan_edit"
+                 ? (formal_purchase_plan_edit_v62 == true && purchase_plan_edit == true)
+                 : (formal_purchase_plan_delete_v62 == true && purchase_plan_delete == true))
+        }
         if ["purchase_history", "purchase_history_delete"].contains(feature), scope == "formal" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup &&
