@@ -1031,9 +1031,8 @@ extension LedgerViewModel {
                   edit.valid, errorMessage == nil, !isUsingCachedAuthorization, !isBusy,
                   !isLedgerV33Busy, !v33HasPending else { throw TXSettlementAtomicError.stale }
             let key = edit.table + "|" + edit.sync_id
-            if edit.table == "partner" {
-                guard TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization) else { throw TXSettlementAtomicError.scope }
-            }
+            let feature = edit.table == "partner" ? "basic_partner" : (edit.isCreation ? "basic_create" : "basic")
+            guard cachedV33Allows(feature) else { throw TXSettlementAtomicError.scope }
             if edit.isCreation {
                 guard TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization), snapshot.versions[key] == nil else { throw TXSettlementAtomicError.scope }
             } else {
@@ -1048,7 +1047,7 @@ extension LedgerViewModel {
                              expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  (rules != nil ? v34LocalCandidate : TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)),
+                  cachedV33Allows(rules != nil ? "profit_rules" : "basic_delete"),
                   selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
                   (delete != nil) != (rules != nil) else { throw TXSettlementAtomicError.scope }
             var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
@@ -1472,7 +1471,7 @@ extension LedgerViewModel {
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
-        let formalRuleReadbackOnly = recovering && p.feature == "profit_rules" && cap.scope == "formal" &&
+        let formalRuleReadbackOnly = recovering && ["profit_rules","basic_delete","basic_partner"].contains(p.feature) && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let formalCountsReadbackOnly = recovering && p.feature == "business_counts_v57" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
@@ -1490,7 +1489,7 @@ extension LedgerViewModel {
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {

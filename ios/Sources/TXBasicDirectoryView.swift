@@ -171,9 +171,9 @@ struct TXBasicDirectoryView: View {
 
     private var statusText: String {
         if model.isUsingCachedAuthorization || model.errorMessage != nil { return "同步恢复后可重新核验编辑权限。" }
-        if kind == .partner { return editable ? "空白测试账本可改名；利润规则仅查看。" : "合伙人历史姓名受保护，利润规则仅查看。" }
+        if kind == .partner { return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。" }
         if createScope == scope && !scope.isEmpty { return "测试账本：新增资料为兼容性实验，请勿用于正式经营。" }
-        if editable { return "支持修改现有资料；新增和删除请在安卓端操作。" }
+        if editable { return canDelete ? "支持修改现有资料；未使用资料可删除。新增请在安卓端操作。" : "支持修改现有资料；新增及有关联资料的删除请在安卓端操作。" }
         return "当前仅查看，服务端基础资料写入未授权。"
     }
 
@@ -189,7 +189,7 @@ struct TXBasicDirectoryView: View {
             }
             Text(statusText).font(.caption).foregroundColor(.secondary)
             if canDelete {
-                Text("测试账本可删除未使用的基础资料，关联利润规则或历史记录的资料受保护。")
+                Text("可删除无历史关联的基础资料；服务端再次验证利润规则及业务历史。")
                     .font(.caption2).foregroundColor(.secondary)
             }
             if kind == .partner {
@@ -287,7 +287,7 @@ struct TXBasicDirectoryView: View {
                 Button("确认删除", role: .destructive) { deleteSelection = nil; delete(item) }
                 Button("取消", role: .cancel) { deleteSelection = nil }
             } message: { item in
-                Text((item.event.payload["name"]?.text ?? "") + " · 仅测试账本未使用资料；删除不可直接撤回。")
+                Text((item.event.payload["name"]?.text ?? "") + " · 仅允许无关联资料；删除不可直接撤回。")
             }
             .sheet(isPresented: $addingPartner) {
                 NavigationView {
@@ -315,7 +315,7 @@ struct TXBasicDirectoryView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await model.refresh(); await verifyAccess() }
+                        Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await verifyAccess() }
                     } label: { Image(systemName: "arrow.clockwise") }
                     .disabled(model.isBusy)
                 }

@@ -114,6 +114,27 @@ final class TXFormalLedgerAccessTests: XCTestCase {
         let legacy = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_purchase_plan_edit_v62\":true", with: "\"formal_purchase_plan_edit_v62\":false").utf8))
         XCTAssertFalse(legacy.allows("purchase_plan_edit", book: formal))
     }
+    func testV62FormalMasterEditsKeepIdentityCreationClosed() throws {
+        let raw = """
+        {"version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"basic":true,"basic_create":true,"basic_partner":true,"basic_delete":true,"partner_create":true,"rule_set":true,"formal_basic_v62":true,"formal_basic_partner_v62":true,"formal_basic_delete_v62":true,"formal_profit_rules_v62":true}
+        """
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.utf8))
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        XCTAssertTrue(cap.allows("basic", book: formal))
+        XCTAssertTrue(cap.allows("basic", book: owner))
+        for feature in ["basic_partner","basic_delete","profit_rules"] {
+            XCTAssertTrue(cap.allows(feature, book: owner))
+            XCTAssertFalse(cap.allows(feature, book: formal))
+            XCTAssertFalse(cap.allows(feature, book: test))
+            XCTAssertFalse(cap.allows(feature, book: nil))
+        }
+        for feature in ["basic_create","partner_create","rule_set"] {
+            XCTAssertFalse(cap.allows(feature, book: owner))
+        }
+        let viewer = CloudBook(id: formal.id, name: formal.name, role: "VIEWER", deleted: false, purged: false)
+        XCTAssertFalse(cap.allows("basic", book: viewer))
+        XCTAssertFalse(cap.allows("basic_delete", book: viewer))
+    }
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}

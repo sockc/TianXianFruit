@@ -136,7 +136,7 @@ struct TXProfitRuleDirectoryView: View {
         }
         .navigationTitle("利润分配规则")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await model.refresh(); await verify() }
+        .refreshable { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await verify() }
         .task(id: accessKey + "|" + String(model.permissionRevision)) { await verify() }
         .onChange(of: scope) { _ in editing = false; lifecycleEditing = false; authorizedScope = ""; lifecycleScope = ""; message = "" }
         .sheet(isPresented: $lifecycleEditing) {

@@ -19,6 +19,7 @@ on:
       - feature/ios-v1.0.7-build117-production
       - feature/ios-v1.0.7-build118-formal-operations
       - feature/ios-v1.0.7-build119-formal-plan
+      - feature/ios-v1.0.7-build120-formal-master
   workflow_dispatch:
     inputs:
       publish_release:

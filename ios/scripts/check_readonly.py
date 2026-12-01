@@ -1105,3 +1105,11 @@ assert 'model.cachedV33Allows("purchase_plan_delete")' in swift["TXPurchasePlanD
 assert '.task(id: key) { await load() }' not in swift["TXPurchasePlanDeletePanel.swift"]
 assert '["purchase_history", "purchase_plan_edit", "purchase_plan_delete"].contains(p.feature)' in vm117
 print("Build 119 scoped plan correction, explicit deletion preview and recovery PASS")
+
+# Build 120: existing-ID master data editing, pristine-only owner operations.
+assert 'formal_basic_partner_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formal_basic_delete_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'formal_profit_rules_v62 == true' in swift["TXLedgerV33.swift"]
+assert 'cachedV33Allows(rules != nil ? "profit_rules" : "basic_delete")' in vm117
+assert '["profit_rules","basic_delete","basic_partner"].contains(p.feature)' in vm117
+print("Build 120 formal existing-identity management and protected recovery PASS")
