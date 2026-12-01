@@ -317,13 +317,26 @@ struct TXDailySettlement092Panel: View {
     private var previewKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", date,
          String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
-         String(model.isUsingCachedAuthorization), String(model.errorMessage != nil)].joined(separator: "|")
+         String(model.isUsingCachedAuthorization), String(model.errorMessage != nil),
+         String(model.isBusy)].joined(separator: "|")
     }
 
     private var currentResult: TXDailySettlement092Policy.Report? {
         guard resultKey == previewKey, !model.isUsingCachedAuthorization,
               model.errorMessage == nil, !model.isBusy else { return nil }
         return result
+    }
+
+    // Read-only calculation against the current synchronized snapshot.
+    // Never generates or saves a settlement, nor changes the accounting policy.
+    private func recalculatePreview() {
+        result = nil
+        resultKey = ""
+        guard model.account != nil, model.selectedBookID != nil,
+              model.lastSyncAt != nil, !model.isBusy,
+              !model.isUsingCachedAuthorization, model.errorMessage == nil else { return }
+        result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)
+        resultKey = previewKey
     }
 
     private func amount(_ name: String, _ value: Double) -> some View {
@@ -362,13 +375,12 @@ struct TXDailySettlement092Panel: View {
             HStack(spacing: 5) {
                 Text("当日结算预览").font(.subheadline.bold())
                 Spacer()
-                Button("计算预览") {
-                    result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)
-                    resultKey = previewKey
+                if model.isBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(currentResult == nil ? "待同步" : "自动预览")
+                        .font(.caption2).foregroundColor(.secondary)
                 }
-                .font(.caption.bold())
-                .buttonStyle(.bordered)
-                .disabled(model.isBusy || model.lastSyncAt == nil || model.isUsingCachedAuthorization || model.errorMessage != nil)
             }
             Text("只读计算 · 不写入结算记录")
                 .font(.caption2).foregroundColor(.secondary)
@@ -474,7 +486,11 @@ struct TXDailySettlement092Panel: View {
         .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 8))
-        .onChange(of: previewKey) { _ in result = nil; resultKey = ""; showRowDetails = false }
+        .task(id: previewKey) {
+            guard !Task.isCancelled else { return }
+            showRowDetails = false
+            recalculatePreview()
+        }
     }
 
     private func tile(_ label: String, _ value: Double) -> some View {
