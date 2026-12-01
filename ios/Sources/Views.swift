@@ -401,9 +401,8 @@ private struct BusinessPage: View {
     @State private var v2EditorScope: TXBusinessV2EditorScope?
     @State private var existingRecordID: String?
     @State private var existingDeleteMode = false
-    @State private var v2Ready = false
-    @State private var v2Checking = false
-    @State private var v2Message: String?
+    private var v2Ready: Bool { model.businessV2EntryAllowed == true && !model.isUsingCachedAuthorization }
+    private var v2Checking: Bool { model.businessV2EntryAllowed == nil && !model.isUsingCachedAuthorization }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
     private var startingKey: String {
@@ -536,27 +535,6 @@ private struct BusinessPage: View {
         entryRevision += 1
     }
 
-    private var v2CapabilityKey: String {
-        (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "")
-    }
-    private func checkV2() async {
-        let key = v2CapabilityKey
-        v2Ready = false; v2Message = nil; v2Checking = false
-        guard canEnterBusiness, let account = model.account?.username,
-              let book = model.selectedBookID else { return }
-        v2Checking = true
-        defer { if key == v2CapabilityKey { v2Checking = false } }
-        do {
-            let scope = TXBusinessV2EditorScope(account: account, book: book, date: selectedKey, storeID: "", storeName: "")
-            let allowed = try await model.checkBusinessV2(scope)
-            guard !Task.isCancelled, key == v2CapabilityKey else { return }
-            v2Ready = allowed
-        } catch {
-            guard !Task.isCancelled, key == v2CapabilityKey else { return }
-            v2Message = "部分营业功能未授权，可使用原录入方式"
-        }
-    }
-
     private func openV2(storeID: String, name: String) {
         guard canEnterBusiness, !model.inlineLedgerEditing, let account = model.account?.username,
               let book = model.selectedBookID else { return }
@@ -650,17 +628,6 @@ private struct BusinessPage: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder private var businessPermissionNotice: some View {
-        if canEnterBusiness && !v2Ready {
-            HStack {
-                if v2Checking { Text("正在核对营业权限…").font(.caption2) }
-                else if let v2Message { Text(v2Message).font(.caption2).foregroundColor(.secondary) }
-                Spacer()
-                Button("刷新营业权限") { Task { await checkV2() } }.font(.caption2).disabled(v2Checking)
-            }
-        }
     }
 
     @ViewBuilder private var businessRecoverySection: some View {
@@ -867,13 +834,14 @@ private struct BusinessPage: View {
             if period != "单日" { businessFilters; businessSummary }
             businessRecordList
             if period == "单日" { businessPositionBar }
-            businessPermissionNotice
             businessRecoverySection
             businessDraftSection
             businessInventoryAndHistory
             if period == "单日" { businessFilters }
-            TXBusinessRestorePanel(date: selectedKey)
-            TXBusinessLinkedReentryPanel(date: selectedKey)
+            if model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
+                TXBusinessRestorePanel(date: selectedKey)
+                TXBusinessLinkedReentryPanel(date: selectedKey)
+            }
         }
     }
 
@@ -883,7 +851,9 @@ private struct BusinessPage: View {
                 if !showLocalEntry && v2EditorScope == nil {
                     TXPageDateHeader(title: "营业", date: $model.workDate)
                         .disabled(existingRecordID != nil)
-                    TXCloudSyncStatusBar().disabled(existingRecordID != nil)
+                    if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
+                        TXCloudSyncStatusBar().disabled(existingRecordID != nil)
+                    }
                     businessWeatherStrip
                 } else if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
                 if let recordID = existingRecordID {
@@ -906,7 +876,6 @@ private struct BusinessPage: View {
             .txCorePagePadding()
         }
         .txCoreKeyboardDismiss()
-        .task(id: v2CapabilityKey) { await checkV2() }
         .onChange(of: selectedDate) { _ in visibleDays = 14 }
         .onChange(of: model.selectedBookID) { _ in
             if showLocalEntry { closeBusinessEditor(selectedDate) }
@@ -1148,7 +1117,9 @@ private struct MorePage: View {
                         Button("立即同步") { Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() } }
                             .disabled(model.isBusy)
                         DisclosureGroup("同步修复", isExpanded: $showSyncRecovery) {
-                            Button("完整同步") { Task { await model.refresh(forceFull: true) } }
+                            Button("刷新操作权限") { Task { await model.refreshAllTestWriteCapabilities() } }
+                                .disabled(model.isBusy)
+                            Button("完整同步") { Task { await model.refresh(forceFull: true); await model.refreshAllTestWriteCapabilities() } }
                                 .disabled(model.isBusy)
                         }
                         Button(role: .destructive) { model.signOut() } label: {
