@@ -25,6 +25,7 @@ on:
       - feature/joint-v1.4.7.139-build123-formal-purchase-items
       - feature/joint-v1.4.7.139-build124-formal-rules-history
       - feature/joint-v1.4.7.139-build125-master-lifecycle
+      - feature/joint-v1.4.7.140-build126-sync-recovery
   workflow_dispatch:
     inputs:
       publish_release:

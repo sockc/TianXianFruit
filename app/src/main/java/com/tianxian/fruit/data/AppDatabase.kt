@@ -4575,7 +4575,7 @@ class AppDatabase(
             }.getOrDefault(JSONObject()))
         })
         writableDatabase.execSQL(
-            "UPDATE sync_conflict SET manual_required=? WHERE server_deleted=1",
+            "UPDATE sync_conflict SET manual_required=CASE WHEN table_name IN ('fruit','store','partner') THEN 1 ELSE ? END WHERE server_deleted=1",
             arrayOf<Any>(if (manual) 1 else 0)
         )
     }

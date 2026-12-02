@@ -1607,7 +1607,7 @@ class CloudSyncManager(
                 )
             }
 
-        val response =
+        val response = try {
             requestJson(
                 baseUrl =
                     current.baseUrl,
@@ -1635,6 +1635,12 @@ class CloudSyncManager(
                     },
                 token = current.token
             ) as JSONObject
+        } catch (error: CloudApiException) {
+            val protected = lifecycleConflict(error, listOf(snapshot.change.copy(rowVersion = nextVersion))) ?: throw error
+            db.saveSyncConflict(protected.tableName, protected.syncId, protected.incomingVersion,
+                protected.serverVersion, protected.serverDeleted, protected.serverPayload, manualRequired = true)
+            throw CloudApiException(409, "该资料的删除或启停受云端保护，请核对后选择使用云端资料；本机未上传修改仍保留")
+        }
 
         val conflicts =
             response.getJSONArray(
@@ -2116,7 +2122,7 @@ class CloudSyncManager(
                                 conflict.serverDeleted,
                             serverPayload =
                                 conflict.serverPayload,
-                            manualRequired = false
+                            manualRequired = conflict.manualRequired
                         )
                     }
 
@@ -2957,8 +2963,28 @@ class CloudSyncManager(
         val incomingVersion: Long,
         val serverVersion: Long,
         val serverDeleted: Boolean,
-        val serverPayload: JSONObject
+        val serverPayload: JSONObject,
+        val manualRequired: Boolean = false
     )
+
+    // Only an exact, same-identity protected-master 409 may enter the existing
+    // conflict review. No fake cloud row for alias or new downstream changes.
+    private fun lifecycleConflict(error: CloudApiException, sent: List<SyncChangeRecord>): ServerConflictInfo? {
+        if (error.statusCode != 409) return null
+        return runCatching {
+            val d = JSONObject(error.message.orEmpty())
+            val table = d.getString("table_name")
+            val id = d.getString("sync_id")
+            val incoming = d.getLong("incoming_version")
+            val server = d.getLong("server_version")
+            if (!MasterLifecycleConflictPolicy.matches(d.optString("code"), table, id, incoming, server,
+                    sent.any { it.tableName == table && it.recordSyncId == id && it.rowVersion == incoming })) {
+                return@runCatching null
+            }
+            ServerConflictInfo(table, id, incoming, server, d.getBoolean("server_deleted"),
+                d.getJSONObject("server_payload"), manualRequired = true)
+        }.getOrNull()
+    }
 
     private data class PushBatchResult(
         val acceptedLocalIds:
@@ -3011,7 +3037,7 @@ class CloudSyncManager(
             )
         }
 
-        val response =
+        val response = try {
             requestJson(
                 baseUrl =
                     session.baseUrl,
@@ -3037,6 +3063,11 @@ class CloudSyncManager(
                     },
                 token = session.token
             ) as JSONObject
+        } catch (error: CloudApiException) {
+            val protected = lifecycleConflict(error, snapshots.map { it.change }) ?: throw error
+            // HTTP 409 rolls back the entire server batch. Acknowledge NONE.
+            return PushBatchResult(emptyList(), listOf(protected))
+        }
 
         val acceptedArray =
             response.getJSONArray(
