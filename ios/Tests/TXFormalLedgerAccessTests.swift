@@ -223,6 +223,25 @@ final class TXFormalLedgerAccessTests: XCTestCase {
         let closed = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: Data(raw.replacingOccurrences(of: "\"formal_basic_create_v62\":true", with: "\"formal_basic_create_v62\":false").utf8))
         XCTAssertFalse(closed.allows("basic_create", book: owner))
     }
+    func testV63PartnerExitKeepsRulePrecisionCompatible() {
+        for (number, text) in [(0.0, "0.000"), (33.333, "33.333"), (100.0, "100.000")] {
+            XCTAssertEqual(TXPartnerExitSourceV63.percentText(number), text)
+            let row = TXManagementRuleChange(sync_id: "rule", expected_row_version: 1,
+                partner_sync_id: "partner", percent: text, center: false, remove: true)
+            XCTAssertNotNil(row.value)
+        }
+        for number in [33.3333, -1.0, 100.001, Double.nan, Double.infinity] {
+            XCTAssertNil(TXPartnerExitSourceV63.percentText(number))
+        }
+        let rows = [
+            TXManagementRuleChange(sync_id: "exit", expected_row_version: 1, partner_sync_id: "p1",
+                percent: "33.333", center: false, remove: true),
+            TXManagementRuleChange(sync_id: "keep", expected_row_version: 1, partner_sync_id: "p2",
+                percent: "100.000", center: true, remove: false)
+        ]
+        XCTAssertTrue(TXManagementRuleChange.valid(rows))
+    }
+
     func testFormalTransferRequiresMatchingExplicitCapability() throws {
         let raw = """
         {"version":1,"scope":"formal","feature":"settlement_transfer_atomic_v1","enabled":true,"atomic":true,"idempotency":true,"operation_lookup":true,"actions":["PARTIAL","FULL","RESET"]}
