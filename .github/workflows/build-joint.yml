@@ -31,6 +31,7 @@ on:
       - feature/joint-v1.4.7.140-build129-core-entry
       - feature/joint-v1.4.7.140-build130-inventory-master-ui
       - feature/joint-v1.4.7.140-build131-insights-calendar
+      - feature/joint-v1.4.7.140-build132-pending-purchase
   workflow_dispatch:
     inputs:
       publish_release:

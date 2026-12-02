@@ -295,7 +295,7 @@ struct PurchaseWorkspaceEditorView: View {
                 showImportPicker = true
             }
         }
-        .interactiveDismissDisabled(hasUnsavedInput)
+        .interactiveDismissDisabled(hasUnsavedInput || savingPlan)
         .confirmationDialog("采购内容尚未保存",
                             isPresented: $showDiscardConfirmation,
                             titleVisibility: .visible) {
@@ -331,19 +331,19 @@ struct PurchaseWorkspaceEditorView: View {
         guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit,
               let cursor = initialCursor else { return }
         do {
-            let buyer = try resolvedBuyer()
+            let buyer = buyerSyncID.isEmpty ? nil : try resolvedBuyer()
             let now = Date()
             let draft = PurchaseWorkspaceDraft(id: UUID().uuidString, account: account, bookID: bookID,
-                date: BusinessDates.key(date), buyerSyncID: buyer.id, buyerName: buyer.name,
+                date: BusinessDates.key(date), buyerSyncID: buyer?.id ?? "", buyerName: buyer?.name ?? "",
                 purchaseType: "PLANNED", remark: remark, lines: lines, createdAt: now, updatedAt: now)
-            try PurchaseWorkspaceDraftPolicy.validate(draft, buyers: model.snapshot.testPartners, fruits: model.snapshot.testFruits)
+            _ = try PurchaseDraftPolicy.total(draft.lines)
             savingPlan = true
             Task {
                 let result = await model.v63SavePurchasePlan(draft, expectedCursor: cursor)
                 savingPlan = false
                 guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
                 if result == "服务端提交成功，已同步核对全部变更记录" {
-                    UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)
+                    if let buyer { UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey) }
                     closeEditor()
                 } else { errorText = result }
             }

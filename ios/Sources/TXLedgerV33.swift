@@ -19,6 +19,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
     var formal_purchase_pending_v63: Bool? = nil
+    var formal_purchase_pending_delete_v63: Bool? = nil
     var formal_master_creation_reason_v63: String? = nil
     var formal_purchase_history_v62: Bool? = nil
     var formal_purchase_delete_v62: Bool? = nil
@@ -59,6 +60,9 @@ struct TXLedgerV33Capabilities: Decodable {
         book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
     }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "purchase_pending_delete_v63" {
+            return allows("purchase_pending_v63", book: book) && formal_purchase_pending_delete_v63 == true
+        }
         if feature == "purchase_pending_v63" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && formal_purchase_pending_v63 == true &&
@@ -693,7 +697,7 @@ struct TXBusinessLinkedEditV61Target: Codable {
 }
 
 struct TXPendingPlanLineV63: Codable {
-    let action: String
+    var action: String
     var item_sync_id: String? = nil
     var item_version: Int64 = 0
     var collaboration_sync_id: String? = nil

@@ -140,6 +140,7 @@ struct PurchaseWorkspaceView: View {
     @State private var selectedPendingPlan: PurchasePlanningRow?
     @State private var showPlanBuyerChooser = false
     @State private var showBatchBuyerChooser = false
+    @State private var pendingEdit: TXPendingPlanEditSourceV63?
 
     private var day: String { BusinessDates.key(date) }
     private var planning: PurchasePlanningDay {
@@ -290,6 +291,9 @@ struct PurchaseWorkspaceView: View {
                 Text("请先登录并选择账本")
             }
         }
+        .sheet(item: $pendingEdit) { source in
+            TXPendingPlanEditorV63(source: source).environmentObject(model)
+        }
         .confirmationDialog("选择本次采购人",
                             isPresented: $showPlanBuyerChooser,
                             titleVisibility: .visible) {
@@ -330,6 +334,7 @@ struct PurchaseWorkspaceView: View {
             inlineEntry = false
             model.inlinePurchaseEditing = false
             request = nil
+            pendingEdit = nil
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
@@ -339,6 +344,7 @@ struct PurchaseWorkspaceView: View {
             inlineEntry = false
             model.inlinePurchaseEditing = false
             request = nil
+            pendingEdit = nil
             savedPurchaseToConfirmID = nil
             clearReview()
             reload()
@@ -479,6 +485,13 @@ struct PurchaseWorkspaceView: View {
                         }) { row in
                             HStack(alignment: .center, spacing: 4) {
                                 PurchaseWorkspacePlanRow(item: row)
+                                if model.cachedV33Allows("purchase_pending_v63") {
+                                    Button {
+                                        beginPendingEdit(row)
+                                    } label: { Image(systemName: "pencil").frame(minWidth: 28, minHeight: 30) }
+                                    .buttonStyle(.plain).disabled(model.isBusy || model.isLedgerV33Busy || model.v33HasPending)
+                                    .accessibilityLabel("修改待采购 " + row.name)
+                                }
                                 if canEdit {
                                     Button {
                                         beginPlanEntry(row)
@@ -720,6 +733,17 @@ struct PurchaseWorkspaceView: View {
     private func money(_ value: Double?) -> String {
         guard let value else { return "未核对" }
         return value.formatted(.number.precision(.fractionLength(2)))
+    }
+
+    private func beginPendingEdit(_ row: PurchasePlanningRow) {
+        guard model.cachedV33Allows("purchase_pending_v63"), !model.v33HasPending,
+              PurchasePlanCompletionPolicy.existingDraft(for: row.id, drafts: workspace.drafts) == nil else {
+            workspace.message = "此计划存在待核对的本机操作，请先处理"; return
+        }
+        guard let source = TXPendingPlanEditSourceV63.make(row, model: model, date: day) else {
+            workspace.message = "待采购来源不完整，请同步后核对"; return
+        }
+        pendingEdit = source
     }
 
     private func openBatchEntry(_ buyer: TestLookup) {
@@ -1040,5 +1064,139 @@ private struct PurchaseWorkspacePlanRow: View {
         .padding(5)
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+
+/// Capture the exact pending item, parent, collaboration and session cursor
+/// before opening the plan editor. No completed order can enter this editor.
+struct TXPendingPlanEditSourceV63: Identifiable {
+    let id: String
+    let name: String
+    let scope: String
+    let date: String
+    let cursor: Int64
+    let planID: String
+    let planVersion: Int64
+    let line: TXPendingPlanLineV63
+
+    @MainActor static func make(_ row: PurchasePlanningRow, model: LedgerViewModel, date: String) -> Self? {
+        let snapshot = model.snapshot
+        guard !row.isCompleted, let account = model.account?.username, let book = model.selectedBookID,
+              let item = snapshot.records["purchase_plan_item|" + row.id],
+              TXFundDataAdapter.number(item.payload["status"]) == 0,
+              let pid = AndroidNumericIdentity.exact(item.payload["plan_id"]),
+              let fid = AndroidNumericIdentity.exact(item.payload["fruit_id"]) else { return nil }
+        let plans = snapshot.records.values.filter {
+            $0.tableName == "purchase_plan" && AndroidNumericIdentity.exact($0.payload["id"]) == pid
+        }
+        let collabs = snapshot.records.values.filter {
+            $0.tableName == "purchase_collaboration" && $0.payload["plan_item_sync_id"]?.text == row.id
+        }
+        let fruits = snapshot.records.values.filter {
+            $0.tableName == "fruit" && AndroidNumericIdentity.exact($0.payload["id"]) == fid
+        }
+        guard plans.count == 1, let plan = plans.first, plan.payload["plan_date"]?.text == date,
+              collabs.count == 1, let collab = collabs.first,
+              collab.payload["purchase_order_sync_id"]?.text == "",
+              fruits.count == 1, let fruit = fruits.first,
+              let quantity = TXFundDataAdapter.number(item.payload["quantity"]),
+              let weight = TXFundDataAdapter.number(item.payload["unit_weight_jin"]),
+              let estimate = TXFundDataAdapter.number(collab.payload["estimated_amount"]),
+              let unit = item.payload["unit"]?.text, !unit.isEmpty else { return nil }
+        var buyer: SyncEvent?
+        if TXFundDataAdapter.number(collab.payload["buyer_id"]) != 0 {
+            guard let bid = AndroidNumericIdentity.exact(collab.payload["buyer_id"]) else { return nil }
+            let people = snapshot.records.values.filter { $0.tableName == "partner" && AndroidNumericIdentity.exact($0.payload["id"]) == bid }
+            guard people.count == 1, people.first?.payload["name"]?.text == collab.payload["buyer_name"]?.text else { return nil }
+            buyer = people.first
+        }
+        let line = TXPendingPlanLineV63(action: "edit", item_sync_id: item.syncId, item_version: item.rowVersion,
+            collaboration_sync_id: collab.syncId, collaboration_version: collab.rowVersion,
+            fruit_sync_id: fruit.syncId, fruit_version: fruit.rowVersion, buyer_sync_id: buyer?.syncId, buyer_version: buyer?.rowVersion ?? 0,
+            quantity: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), quantity), unit: unit,
+            unit_weight_jin: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), weight),
+            estimated_amount: String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), estimate), remark: row.remark)
+        return .init(id: item.syncId, name: row.name, scope: account + "|" + book,
+            date: date, cursor: model.currentCursor, planID: plan.syncId, planVersion: plan.rowVersion, line: line)
+    }
+}
+
+private struct TXPendingPlanEditorV63: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    @Environment(\.dismiss) private var dismiss
+    let source: TXPendingPlanEditSourceV63
+    @State private var line: TXPendingPlanLineV63
+    @State private var busy = false
+    @State private var showDelete = false
+    @State private var message = ""
+    init(source: TXPendingPlanEditSourceV63) {
+        self.source = source
+        _line = State(initialValue: source.line)
+    }
+    private var buyer: Binding<String> {
+        Binding(get: { line.buyer_sync_id ?? "" }, set: { value in
+            line.buyer_sync_id = value.isEmpty ? nil : value
+            line.buyer_version = model.snapshot.records["partner|" + value]?.rowVersion ?? 0
+        })
+    }
+    private var fruit: Binding<String> {
+        Binding(get: { line.fruit_sync_id ?? "" }, set: { value in
+            line.fruit_sync_id = value
+            line.fruit_version = model.snapshot.records["fruit|" + value]?.rowVersion ?? 0
+        })
+    }
+    private var permitted: Bool {
+        !busy && !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending &&
+        model.cachedV33Allows("purchase_pending_v63") && source.cursor == model.currentCursor &&
+        source.scope == (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "")
+    }
+    private func submit(delete: Bool) {
+        guard permitted else { return }
+        var value = line
+        value.action = delete ? "delete" : "edit"
+        guard value.valid else { message = "请核对数量、金额及采购人"; return }
+        busy = true
+        Task {
+            let result = await model.v63EditPendingPlan(source, line: value)
+            busy = false
+            if result == "服务端提交成功，已同步核对全部变更记录" { dismiss() }
+            else { message = result }
+        }
+    }
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("待采购 · " + source.date) {
+                    Picker("商品", selection: fruit) {
+                        ForEach(model.snapshot.testFruits) { product in Text(product.name).tag(product.id) }
+                    }
+                    Picker("采购人", selection: buyer) {
+                        Text("未分配").tag("")
+                        ForEach(model.snapshot.testPartners) { person in Text(person.name).tag(person.id) }
+                    }
+                    TextField("单位", text: $line.unit)
+                    TXFastAmountInput(title: "计划数量", value: $line.quantity, enabled: !busy)
+                    TXFastAmountInput(title: "每件重量（斤）", value: $line.unit_weight_jin, enabled: !busy)
+                    TXFastAmountInput(title: "预计总金额", value: $line.estimated_amount, enabled: !busy)
+                    TextField("备注", text: $line.remark)
+                    Text("只修改待采购计划，不计入实际采购或结算。").font(.caption).foregroundColor(.secondary)
+                }.disabled(busy)
+                Section {
+                    Button("保存计划") { submit(delete: false) }.disabled(!permitted || !line.valid)
+                    if model.cachedV33Allows("purchase_pending_delete_v63") {
+                        Button("删除待采购", role: .destructive) { showDelete = true }.disabled(!permitted)
+                    }
+                    if busy { ProgressView("正在核对云端计划") }
+                    if !message.isEmpty { Text(message).font(.caption).foregroundColor(.orange) }
+                }
+            }
+            .navigationTitle("修改待采购").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
+            .alert("删除该待采购商品？", isPresented: $showDelete) {
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive) { submit(delete: true) }
+            } message: { Text("不删除任何已完成采购订单。") }
+        }.navigationViewStyle(.stack).interactiveDismissDisabled(busy)
     }
 }

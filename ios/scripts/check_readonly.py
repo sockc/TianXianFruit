@@ -1238,3 +1238,18 @@ assert 'struct TXCompactPurchaseItemRow: View' in history128
 assert 'TXCompactPurchaseItemRow(item: item)' in history128
 assert 'detail.status != .matched' in history128
 print("Build 131 split purchase card and retained cloud detail guards PASS")
+
+# Build 132: real pending-plan write is distinct from completed purchases.
+plan132 = swift["TXLedgerV33.swift"]
+purchase132 = swift["PurchaseWorkspaceView.swift"]
+assert 'formal_purchase_pending_v63 == true' in plan132
+assert 'body.pending_lines == nil else { return false }' in plan132
+assert 'changes.count == 1 + 2 * rows.count' in plan132
+assert 'collab.payload["purchase_order_sync_id"]?.text == ""' in plan132
+assert '"/api/v1/ledger-v33/purchase/pending-formal-v63"' in regular
+assert 'func v63SavePurchasePlan(' in vm117 and 'func v63EditPendingPlan(' in vm117
+assert 'Button("计划采购")' in purchase_editor_ui
+assert 'Button("一键完成采购")' in purchase132
+assert 'lines[i].unitPrice = ""' in purchase132
+assert 'TXPendingPlanEditorV63' in purchase132
+print("Build 132 distinct pending-plan transport and scoped grouped completion PASS")

@@ -973,9 +973,11 @@ extension LedgerViewModel {
                   !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
                   account?.username.lowercased() == draft.account.lowercased(), selectedBookID == draft.bookID,
                   draft.lines.allSatisfy({ $0.sourcePlanItemSyncID == nil }) else { throw TXSettlementAtomicError.stale }
-            try PurchaseWorkspaceDraftPolicy.validate(draft, buyers: snapshot.testPartners, fruits: snapshot.testFruits)
+            _ = try PurchaseDraftPolicy.total(draft.lines)
             let existing = snapshot.records.values.filter { $0.tableName == "purchase_plan" && $0.payload["plan_date"]?.text == draft.date }
-            guard existing.count <= 1, let buyer = snapshot.records["partner|" + draft.buyerSyncID] else { throw TXSettlementAtomicError.stale }
+            let buyer = snapshot.records["partner|" + draft.buyerSyncID]
+            guard existing.count <= 1, draft.buyerSyncID.isEmpty ||
+                  buyer?.payload["name"]?.text == draft.buyerName else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: draft.date, lines: nil, allocations: nil)
             body.plan_sync_id = existing.first?.syncId
             body.plan_version = existing.first?.rowVersion ?? 0
@@ -983,11 +985,27 @@ extension LedgerViewModel {
                 guard let fruit = snapshot.records["fruit|" + line.fruitSyncID],
                       fruit.payload["name"]?.text == line.fruitName else { throw TXSettlementAtomicError.stale }
                 return TXPendingPlanLineV63(action: "create", fruit_sync_id: fruit.syncId, fruit_version: fruit.rowVersion,
-                    buyer_sync_id: buyer.syncId, buyer_version: buyer.rowVersion,
+                    buyer_sync_id: buyer?.syncId, buyer_version: buyer?.rowVersion ?? 0,
                     quantity: NSDecimalNumber(decimal: try PurchaseDraftPolicy.quantity(line.quantity)).stringValue,
                     unit: line.unit, unit_weight_jin: NSDecimalNumber(decimal: try PurchaseDraftPolicy.unitWeight(line.unitWeightJin)).stringValue,
                     estimated_amount: PurchaseDraftPolicy.display(try PurchaseDraftPolicy.subtotal(line)), remark: draft.remark)
             }
+            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+    func v63EditPendingPlan(_ source: TXPendingPlanEditSourceV63, line: TXPendingPlanLineV63) async -> String {
+        do {
+            guard source.scope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  source.cursor == currentCursor, !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
+                  cachedV33Allows("purchase_pending_v63"), line.valid, ["edit","delete"].contains(line.action),
+                  line.item_sync_id == source.line.item_sync_id, line.item_version == source.line.item_version,
+                  line.collaboration_sync_id == source.line.collaboration_sync_id,
+                  line.collaboration_version == source.line.collaboration_version,
+                  line.action != "delete" || cachedV33Allows("purchase_pending_delete_v63") else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: source.date, lines: nil, allocations: nil)
+            body.plan_sync_id = source.planID
+            body.plan_version = source.planVersion
+            body.pending_lines = [line]
             return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
@@ -1505,7 +1523,8 @@ extension LedgerViewModel {
         let storeStatus = p.feature == "basic" && p.body.basic_edit?.table == "store" && p.body.basic_edit?.enabled != nil
         let writeAllowed = (cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook) || unusedDelete) &&
             (!storeStatus || cap.allows("store_status_v62", book: selectedBook)) &&
-            (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook))
+            (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook)) &&
+            (p.body.pending_lines?.contains(where: { $0.action == "delete" }) != true || cap.allows("purchase_pending_delete_v63", book: selectedBook))
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
