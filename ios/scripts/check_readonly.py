@@ -1117,7 +1117,8 @@ assert 'formal_basic_partner_v62 == true' in swift["TXLedgerV33.swift"]
 assert 'formal_basic_delete_v62 == true' in swift["TXLedgerV33.swift"]
 assert 'formal_profit_rules_v62 == true' in swift["TXLedgerV33.swift"]
 assert 'cachedV33Allows(rules != nil ? "profit_rules" : "basic_delete")' in vm117
-assert '["profit_rules","basic_delete","basic_partner"].contains(p.feature)' in vm117
+assert '["profit_rules","basic_delete","basic_partner","rule_set"].contains(p.feature)' in vm117
+assert 'formalRuleReadbackOnly' in vm117
 print("Build 120 formal existing-identity management and protected recovery PASS")
 
 # Build 121: new identity admission separately confirmed by server.
@@ -1253,3 +1254,10 @@ assert 'Button("一键完成采购")' in purchase132
 assert 'lines[i].unitPrice = ""' in purchase132
 assert 'TXPendingPlanEditorV63' in purchase132
 print("Build 132 distinct pending-plan transport and scoped grouped completion PASS")
+
+assert 'TXHistoricalPartnerNames.index(all)' in swift["TXFundDataAdapter.swift"]
+assert 'TXHistoricalPartnerNames.index(all)' in swift["TXDailySettlement092.swift"]
+assert 'historicalNames[id]?.contains(name) != true' in swift["TXFundDataAdapter.swift"]
+assert 'historicalNames[id]?.contains(name) != true' in swift["TXDailySettlement092.swift"]
+assert 'isDisjoint(with: historical)' in swift["CloudModels.swift"]
+print("V63 historical label validation retains numeric identity checks PASS")
