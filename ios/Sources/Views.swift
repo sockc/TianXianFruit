@@ -234,6 +234,29 @@ private struct HomePage: View {
     private func money(_ n: Double) -> String { n.formatted(.number.precision(.fractionLength(2))) }
     private var daily: [StoreDailyRow] { model.snapshot.sales(since: today, until: today) }
 
+    private var homeCustomerSummary: some View {
+        let receipts = model.customerSnapshot.selected(dateStart: today, dateEnd: today)
+        let summary = model.customerSnapshot.summary(receipts)
+        let observed = model.customerSyncedAt != nil && !receipts.isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("客户收款").font(.headline)
+                Spacer()
+                NavigationLink(destination: CustomerInsightsView(initialDate: today)) { Text("客户分析 ›").font(.caption) }
+            }
+            HStack(spacing: 5) {
+                TXCompactMetric(title: "付款笔数", value: observed ? String(summary.paymentCount) : "—", tint: .blue)
+                TXCompactMetric(title: "电子收款", value: observed ? money(summary.amount) : "—", tint: .green)
+                TXCompactMetric(title: "笔均收款", value: observed ? money(summary.average) : "—", tint: .orange)
+            }
+            if !observed {
+                Text("尚无本日有效已导入账单").font(.caption2).foregroundColor(.secondary)
+            } else if model.customerError != nil || !model.customerAPIAvailable || model.isUsingCachedAuthorization {
+                Text("显示上次同步账单").font(.caption2).foregroundColor(.orange)
+            }
+        }.padding(9).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -285,6 +308,7 @@ private struct HomePage: View {
                     .padding(10)
                     .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
                     coreOperations
+                    homeCustomerSummary
                     DisclosureGroup("库存与利润明细") {
                         TXInventory096Overview(date: today, compact: true)
                     }.font(.caption)
@@ -307,11 +331,11 @@ private struct HomePage: View {
                 }
                 WeatherHomeSummary()
                 HStack(spacing: 8) {
-                    NavigationLink(destination: CustomerInsightsView()) {
-                        Label("客户分析", systemImage: "person.2").frame(maxWidth: .infinity)
+                    NavigationLink(destination: CustomerInsightsView(initialDate: today, initialTab: "位置")) {
+                        Label("位置分析", systemImage: "mappin").frame(maxWidth: .infinity)
                     }
-                    NavigationLink(destination: BusinessStatsView()) {
-                        Label("经营统计", systemImage: "chart.bar.xaxis").frame(maxWidth: .infinity)
+                    NavigationLink(destination: BusinessStatsView(initialDate: model.workDate)) {
+                        Label("经营日历", systemImage: "calendar").frame(maxWidth: .infinity)
                     }
                 }.font(.subheadline).buttonStyle(.bordered)
                 SyncFooter()
@@ -1070,6 +1094,10 @@ private struct MorePage: View {
                     Divider().padding(.leading, 36)
                     NavigationLink(destination: CustomerInsightsView()) {
                         menuLine("客户分析", "person.2", "客流 · 账单")
+                    }
+                    Divider().padding(.leading, 36)
+                    NavigationLink(destination: CustomerInsightsView(initialTab: "位置")) {
+                        menuLine("位置分析", "mappin", "历史与自定义日期对比")
                     }
                     Divider().padding(.leading, 36)
                     NavigationLink(destination: OperatingReportView()) {

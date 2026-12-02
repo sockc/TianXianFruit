@@ -37,15 +37,15 @@ struct TXMainNavigationBar: View {
                 Button { selected = tab } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 18, weight: selected == tab ? .semibold : .regular))
+                            .font(.system(size: 20, weight: selected == tab ? .semibold : .regular))
+                            .frame(maxWidth: 48, minHeight: 28)
+                            .background(selected == tab ? TXTheme.primary.opacity(0.13) : Color.clear, in: Capsule())
                         Text(tab.title)
-                            .font(.caption2.weight(selected == tab ? .semibold : .regular))
+                            .font(.caption.weight(selected == tab ? .semibold : .regular))
                             .lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundColor(selected == tab ? TXTheme.primary : .secondary)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(selected == tab ? TXTheme.primary.opacity(0.10) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

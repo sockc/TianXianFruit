@@ -71,6 +71,19 @@ enum TXInventory096Analysis {
         return result.isFinite ? result : nil
     }
 
+    static func recordedDailyProfit(events: [SyncEvent], orders: [SyncEvent]) -> Double? {
+        func sum(_ key: String) -> Double? {
+            guard !events.isEmpty else { return nil }
+            let values = events.compactMap { TXFundDataAdapter.number($0.payload[key]) }
+            return values.count == events.count ? TXFundAccumulator.roundMoney(values.reduce(0,+)) : nil
+        }
+        let orderAmounts = orders.compactMap { TXFundDataAdapter.number($0.payload["total_cost"]) }
+        guard let revenue = sum("revenue"), let expense = sum("expense"),
+              let opening = sum("opening_stock_value"), let closing = sum("stock_left_value"),
+              orderAmounts.count == orders.count else { return nil }
+        return TXFundAccumulator.roundMoney(revenue + closing - opening - orderAmounts.reduce(0,+) - expense)
+    }
+
     static func evaluate(_ snapshot: ReadOnlySnapshot, date: String,
                          drafts: [TXInventory094Draft] = [],
                          prices: [TXInventory095PriceDraft] = [],
@@ -105,16 +118,9 @@ enum TXInventory096Analysis {
         let orders = snapshot.records.values.filter {
             $0.tableName == "purchase_order" && $0.payload["date"]?.text == date
         }
-        let orderAmounts = orders.compactMap { TXFundDataAdapter.number($0.payload["total_cost"]) }
         // Formal daily summary uses purchase orders, not product-level cost
         // estimates or the editable inventory drafts.
-        let actual: Double?
-        if let revenue = sum("revenue"), let expense = sum("expense"),
-           let opening = sum("opening_stock_value"), let closing = sum("stock_left_value"),
-           orderAmounts.count == orders.count {
-            actual = TXFundAccumulator.roundMoney(revenue + closing - opening -
-                orderAmounts.reduce(0,+) - expense)
-        } else { actual = nil }
+        let actual = recordedDailyProfit(events: events, orders: orders)
         return Report(date: date, items: items, issues: inventory.issues + extraIssues,
                       revenue: sum("revenue"), expense: sum("expense"),
                       recordedProfit: actual, previousDayAligned: aligned)

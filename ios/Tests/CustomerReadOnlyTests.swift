@@ -120,6 +120,23 @@ final class CustomerReadOnlyTests: XCTestCase {
         XCTAssertEqual(comparison.hours[17].previousDailyCount, 0)
     }
 
+    func testCustomDatesRequireObservedSameLocationAndChannel() throws {
+        var snapshot = CustomerReadSnapshot()
+        snapshot.apply([
+            receipt("current", date: "2026-11-18", amount: 25, location: "stall-a"),
+            receipt("previous", date: "2026-11-11", amount: 10, location: "stall-a"),
+            receipt("other", date: "2026-11-11", amount: 90, location: "stall-b")
+        ])
+        let result = try XCTUnwrap(snapshot.compareObservedDates(current: "2026-11-18",
+            previous: "2026-11-11", platform: "WECHAT", store: "stall-a"))
+        XCTAssertEqual(result.current.amount, 25)
+        XCTAssertEqual(result.previous.amount, 10)
+        XCTAssertEqual(result.hours[18].amountDifference, 15)
+        XCTAssertNil(snapshot.compareObservedDates(current: "2026-11-18", previous: "2026-11-12", platform: "", store: "stall-a"))
+        XCTAssertNil(snapshot.compareObservedDates(current: "2026-11-18", previous: "2026-11-11", platform: "ALIPAY", store: "stall-a"))
+        XCTAssertNil(snapshot.compareObservedDates(current: "2026-11-18", previous: "2026-11-11", platform: "", store: ""))
+    }
+
     func testHourlyComparisonRejectsUnobservedCurrentAndInsufficientHistory() {
         var snapshot = CustomerReadSnapshot()
         snapshot.apply([

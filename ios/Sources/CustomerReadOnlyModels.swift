@@ -248,6 +248,25 @@ struct CustomerReadSnapshot: Codable {
                                           hours: result)
     }
 
+    /// Custom comparisons need two observed dates for the same stable location
+    /// and channel. No absent import is interpreted as zero customers.
+    func compareObservedDates(current: String, previous: String, platform: String,
+                              store: String) -> TXCustomerDateComparison? {
+        guard !store.isEmpty, store != "__unmatched__", current != previous,
+              BusinessDates.parse(current) != nil, BusinessDates.parse(previous) != nil else { return nil }
+        let currentRows = selected(dateStart: current, dateEnd: current, platform: platform, store: store)
+        let previousRows = selected(dateStart: previous, dateEnd: previous, platform: platform, store: store)
+        guard !currentRows.isEmpty, !previousRows.isEmpty else { return nil }
+        let a = hourly(currentRows), b = hourly(previousRows)
+        let hours = (0..<24).map { hour in
+            TXCustomerHourDifference(hour: hour, currentCount: a[hour].paymentCount,
+                currentAmount: a[hour].amount, previousDailyCount: Double(b[hour].paymentCount),
+                previousDailyAmount: b[hour].amount)
+        }
+        return TXCustomerDateComparison(current: summary(currentRows), previous: summary(previousRows),
+            hours: hours, unknownHourCount: (currentRows + previousRows).filter { $0.hour == nil }.count)
+    }
+
     var observedDates: [String] { Array(Set(receipts.map(\.date))).sorted(by: >) }
 
     var assignedStores: [String] {
@@ -255,4 +274,11 @@ struct CustomerReadSnapshot: Codable {
     }
 
     var unmatchedCount: Int { receipts.filter { $0.storeSyncID.isEmpty }.count }
+}
+
+struct TXCustomerDateComparison {
+    let current: CustomerSummary
+    let previous: CustomerSummary
+    let hours: [TXCustomerHourDifference]
+    let unknownHourCount: Int
 }

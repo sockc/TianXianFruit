@@ -9,7 +9,9 @@ struct CustomerInsightsView: View {
     @State private var platform = ""
     @State private var storeID: String
     @State private var showHourComparison = false
-    @State private var showFilters = true
+    @State private var showFilters = false
+    @State private var comparisonDate = ""
+    @State private var showComparisonDates = false
     @State private var customerTab = "概览"
     @State private var showDetails = false
     @State private var hourlyAmounts = false
@@ -20,10 +22,11 @@ struct CustomerInsightsView: View {
     let contextNotice: String
 
     init(initialDate: String? = nil, initialStoreID: String = "",
-         contextNotice: String = "") {
+         contextNotice: String = "", initialTab: String = "概览") {
         _selectedDate = State(initialValue:
             initialDate.flatMap(BusinessDates.parse) ?? Date())
         _storeID = State(initialValue: initialStoreID)
+        _customerTab = State(initialValue: ["概览", "位置", "账单"].contains(initialTab) ? initialTab : "概览")
         self.contextNotice = contextNotice
     }
 
@@ -49,9 +52,27 @@ struct CustomerInsightsView: View {
         return model.snapshot.storeLabels[storeID] ?? "未知位置 " + String(storeID.prefix(6))
     }
 
+    private var observedLocationDates: [String] {
+        let eligible = model.customerSnapshot.receipts.filter {
+            (platform.isEmpty || $0.platform == platform) &&
+            (storeID.isEmpty || (storeID == "__unmatched__" ? $0.storeSyncID.isEmpty : $0.storeSyncID == storeID)) &&
+            BusinessDates.parse($0.date) != nil && $0.date <= BusinessDates.key(Date())
+        }
+        return Array(Set(eligible.map(\.date))).sorted(by: >)
+    }
+
     private var filterHeader: some View {
         VStack(alignment: .leading, spacing: 5) {
             TXDayBar(date: $selectedDate, label: "客流日期", allowFuture: false)
+            if !observedLocationDates.isEmpty {
+                Menu("有账单日期") {
+                    ForEach(Array(observedLocationDates.prefix(60)), id: \.self) { key in
+                        Button(key) {
+                            if let day = BusinessDates.parse(key) { selectedDate = day; period = "单日" }
+                        }
+                    }
+                }.font(.caption).frame(maxWidth: .infinity, alignment: .trailing)
+            }
             HStack(spacing: 5) {
                 Menu {
                     Button("全部位置") { storeID = "" }
@@ -169,6 +190,7 @@ struct CustomerInsightsView: View {
                 if showFilters { filterHeader }
                 Picker("客户分析", selection: $customerTab) {
                     Text("概览").tag("概览")
+                    Text("位置").tag("位置")
                     Text("账单").tag("账单")
                 }.pickerStyle(.segmented)
             }.padding(.horizontal, 9).padding(.vertical, 5)
@@ -194,10 +216,12 @@ struct CustomerInsightsView: View {
                                   detail: "仅在服务器声明支持客流同步时读取。不会根据营业额猜测付款笔数。",
                                   icon: "person.3")
                 } else {
-                    HStack(spacing: 8) {
-                        TXCompactMetric(title: "电子收款", value: money(totals.amount), tint: .green)
-                        TXCompactMetric(title: "付款笔数", value: "\(totals.paymentCount)", tint: .blue)
-                        TXCompactMetric(title: "笔均收款", value: money(totals.average), tint: .orange)
+                    if customerTab != "账单" {
+                        HStack(spacing: 6) {
+                            TXCompactMetric(title: "电子收款", value: selectedRows.isEmpty ? "—" : money(totals.amount), tint: .green)
+                            TXCompactMetric(title: "付款笔数", value: selectedRows.isEmpty ? "—" : "\(totals.paymentCount)", tint: .blue)
+                            TXCompactMetric(title: "笔均收款", value: selectedRows.isEmpty ? "—" : money(totals.average), tint: .orange)
+                        }
                     }
                     if selectedRows.isEmpty {
                         Text("当前日期/位置未观察到有效已导入账单，不能解释成当天没有顾客。")
@@ -225,7 +249,7 @@ struct CustomerInsightsView: View {
                         }.pickerStyle(.segmented).frame(width: 120)
                     }
                     hourly(selectedRows)
-                    if period == "单日" && !storeID.isEmpty && storeID != "__unmatched__" {
+                    if period == "单日" && !storeID.isEmpty && storeID != "__unmatched__" && !selectedRows.isEmpty {
                         historicalComparison
                         hourlyWeekdayDetails
                     }
@@ -238,6 +262,8 @@ struct CustomerInsightsView: View {
                     }
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    } else if customerTab == "位置" {
+                        locationAnalysis(selectedRows)
                     } else {
                         receiptList(selectedRows)
                     }
@@ -271,26 +297,132 @@ struct CustomerInsightsView: View {
             .onPreferenceChange(TXCustomerScrollOffset.self) { y in
                 if y < -76 && showFilters { showFilters = false }
             }
-            .onChange(of: customerTab) { _ in proxy.scrollTo("customer-top", anchor: .top) }
+            .onChange(of: customerTab) { tab in
+                showFilters = false
+                if tab == "位置" { period = "单日" }
+                proxy.scrollTo("customer-top", anchor: .top)
+            }
             }
         }
         .navigationBarTitle("客户分析", displayMode: .inline)
         .sheet(isPresented: $showRangePicker) { rangePicker }
+        .sheet(isPresented: $showComparisonDates) {
+            NavigationView {
+                List(observedLocationDates.filter { $0 != endDate }, id: \.self) { key in
+                    Button(key) { comparisonDate = key; showComparisonDates = false }
+                }.navigationTitle("选择对比日期")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showComparisonDates = false } } }
+            }.navigationViewStyle(.stack)
+        }
         .onChange(of: selectedDate) { _ in
             if let start = customStart, start > selectedDate { customStart = selectedDate }
             visibleReceipts = 40
+            if comparisonDate == endDate { comparisonDate = "" }
         }
         .onChange(of: model.selectedBookID) { _ in
-            storeID = ""; visibleReceipts = 40; customerTab = "概览"; showFilters = true
+            storeID = ""; visibleReceipts = 40; customerTab = "概览"; showFilters = false
+            comparisonDate = ""; showComparisonDates = false
         }
         .onChange(of: period) { _ in visibleReceipts = 40 }
-        .onChange(of: platform) { _ in visibleReceipts = 40 }
-        .onChange(of: storeID) { _ in visibleReceipts = 40 }
+        .onChange(of: platform) { _ in visibleReceipts = 40; comparisonDate = "" }
+        .onChange(of: storeID) { _ in visibleReceipts = 40; comparisonDate = "" }
         .onAppear {
             if model.customerSyncedAt == nil && !model.isCustomerBusy {
                 Task { await model.refreshCustomer() }
             }
         }
+    }
+
+    @ViewBuilder private func locationAnalysis(_ selectedRows: [CustomerReceipt]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("位置分析").font(.headline)
+                Spacer()
+                Button("选择位置／日期") { showFilters = true }.font(.caption)
+            }
+            if storeID.isEmpty || storeID == "__unmatched__" {
+                Text("请选择具体位置，才比较历史账单。").font(.caption).foregroundColor(.secondary)
+                ForEach(model.customerSnapshot.assignedStores, id: \.self) { id in
+                    Button {
+                        storeID = id; period = "单日"
+                    } label: {
+                        HStack {
+                            Text(model.snapshot.storeLabels[id] ?? "未知位置 " + String(id.prefix(6)))
+                            Spacer()
+                            let matched = selectedRows.filter { $0.storeSyncID == id }
+                            Text(matched.isEmpty ? "无已导入账单" : "\(matched.count)笔 · " + money(matched.reduce(0) { $0 + $1.netAmount }))
+                                .font(.caption)
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }.padding(9).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain)
+                }
+            } else if period != "单日" {
+                Button("切换为单日对比") { period = "单日" }
+            } else {
+                if selectedRows.isEmpty {
+                    Text("本日没有观察到有效账单，无法对比。请选择有账单日期。").font(.caption).foregroundColor(.orange)
+                } else {
+                    historicalComparison
+                    hourlyWeekdayDetails
+                }
+                Divider()
+                HStack {
+                    Text("自定义日期对比").font(.subheadline.bold())
+                    Spacer()
+                    Button(comparisonDate.isEmpty ? "选择对比日" : comparisonDate) {
+                        showComparisonDates = true
+                    }.font(.caption.bold())
+                }
+                if let result = model.customerSnapshot.compareObservedDates(current: endDate,
+                    previous: comparisonDate, platform: platform, store: storeID) {
+                    dateComparison(result)
+                } else {
+                    Text("请选择同一位置、同一渠道的另一个有账单日期。").font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+
+    private func dateComparison(_ result: TXCustomerDateComparison) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("指标").frame(maxWidth: .infinity, alignment: .leading)
+                Text(endDate).frame(maxWidth: .infinity, alignment: .trailing)
+                Text(comparisonDate).frame(maxWidth: .infinity, alignment: .trailing)
+                Text("差额").frame(maxWidth: .infinity, alignment: .trailing)
+            }.font(.caption2.bold()).foregroundColor(.secondary)
+            comparisonLine("付款笔数", String(result.current.paymentCount), String(result.previous.paymentCount),
+                Double(result.current.paymentCount - result.previous.paymentCount), integer: true)
+            comparisonLine("电子收款", money(result.current.amount), money(result.previous.amount),
+                result.current.amount - result.previous.amount)
+            comparisonLine("笔均收款", money(result.current.average), money(result.previous.average),
+                result.current.average - result.previous.average)
+            Picker("逐小时统计", selection: $hourlyAmounts) {
+                Text("笔数").tag(false); Text("金额").tag(true)
+            }.pickerStyle(.segmented)
+            ForEach(result.hours.filter { $0.currentCount > 0 || $0.previousDailyCount > 0 }) { hour in
+                comparisonLine(String(format: "%02d:00", hour.hour),
+                    hourlyAmounts ? money(hour.currentAmount) : String(hour.currentCount),
+                    hourlyAmounts ? money(hour.previousDailyAmount) : String(format: "%.0f", hour.previousDailyCount),
+                    hourlyAmounts ? hour.amountDifference : hour.countDifference, integer: !hourlyAmounts)
+            }
+            if result.unknownHourCount > 0 {
+                Text("有\(result.unknownHourCount)笔时间未知，未计入分时对比。").font(.caption2).foregroundColor(.orange)
+            }
+            Text("仅比较已导入的有效付款；账单覆盖不同时不代表实际客流变化。").font(.caption2).foregroundColor(.secondary)
+        }.padding(9).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func comparisonLine(_ title: String, _ current: String, _ previous: String,
+                                _ difference: Double, integer: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Text(current).frame(maxWidth: .infinity, alignment: .trailing)
+            Text(previous).frame(maxWidth: .infinity, alignment: .trailing)
+            Text((difference > 0 ? "+" : "") + difference.formatted(.number.precision(.fractionLength(integer ? 0 : 2))))
+                .foregroundColor(difference < 0 ? .red : TXTheme.primary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }.font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
     }
 
     private func hourly(_ rows: [CustomerReceipt]) -> some View {
