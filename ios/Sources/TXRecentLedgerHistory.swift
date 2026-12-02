@@ -220,40 +220,89 @@ struct TXCompactPurchaseOrderCard: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
 
-    private func amount(_ value: Double?) -> String {
-        value.map { $0.formatted(.number.precision(.fractionLength(0...2))) } ?? "—"
+    private var detail: CloudPurchaseDetail {
+        CloudPurchaseDetail(order: order, snapshot: model.snapshot)
+    }
+
+    private var remark: String {
+        model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
     }
 
     var body: some View {
-        let detail = CloudPurchaseDetail(order: order, snapshot: model.snapshot)
-        let remark = model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
         NavigationLink(destination: PurchaseCloudDetailView(order: order, bookID: model.selectedBookID ?? "")) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 5) {
-                    Text(order.buyer).font(.subheadline.bold()).foregroundColor(.primary)
-                    Spacer(minLength: 4)
-                    Text("\(detail.items.count)项 · " + amount(order.totalCost))
-                        .font(.caption.bold()).foregroundColor(TXTheme.primary)
-                }
-                ForEach(detail.items) { item in
-                    HStack(spacing: 5) {
-                        Text(item.name + " " + (item.quantity.map { String(format: "%g", $0) } ?? "—") + item.unit + " · " + amount(item.subtotal))
-                            .font(.caption).foregroundColor(.primary)
-                        Spacer(minLength: 2)
-                        Text(amount(item.unitPrice) + (item.unit.isEmpty ? "" : "/" + item.unit))
-                            .font(.caption2).foregroundColor(.secondary)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
-                    }
-                }
-                if !remark.isEmpty { Text(remark).font(.caption2).foregroundColor(.secondary) }
-                if detail.status != .matched {
-                    Text(detail.note).font(.caption2).foregroundColor(.orange)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(UIColor.secondarySystemFill), in: RoundedRectangle(cornerRadius: 11))
-        }.buttonStyle(.plain)
+            TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
+        }
+        .buttonStyle(.plain)
         .accessibilityHint("打开订单操作")
+    }
+}
+
+private struct TXCompactPurchaseOrderContent: View {
+    let order: PurchaseOrderRow
+    let detail: CloudPurchaseDetail
+    let remark: String
+
+    private var headerText: String {
+        let total = order.totalCost.formatted(.number.precision(.fractionLength(0...2)))
+        return String(detail.items.count) + "项 · " + total
+    }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Text(order.buyer)
+                .font(.subheadline.bold())
+                .foregroundColor(.primary)
+            Spacer(minLength: 4)
+            Text(headerText)
+                .font(.caption.bold())
+                .foregroundColor(TXTheme.primary)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            header
+            ForEach(detail.items) { item in
+                TXCompactPurchaseItemRow(item: item)
+            }
+            if !remark.isEmpty {
+                Text(remark).font(.caption2).foregroundColor(.secondary)
+            }
+            if detail.status != .matched {
+                Text(detail.note).font(.caption2).foregroundColor(.orange)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(UIColor.secondarySystemFill), in: RoundedRectangle(cornerRadius: 11))
+    }
+}
+
+private struct TXCompactPurchaseItemRow: View {
+    let item: CloudPurchaseDetail.Item
+
+    private func amount(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return value.formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    private var itemText: String {
+        let quantity = item.quantity.map { String(format: "%g", $0) } ?? "—"
+        let subtotal = amount(item.subtotal)
+        return [item.name, quantity + item.unit, "·", subtotal].joined(separator: " ")
+    }
+
+    private var priceText: String {
+        let price = amount(item.unitPrice)
+        return item.unit.isEmpty ? price : price + "/" + item.unit
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(itemText).font(.caption).foregroundColor(.primary)
+            Spacer(minLength: 2)
+            Text(priceText).font(.caption2).foregroundColor(.secondary)
+            Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+        }
     }
 }

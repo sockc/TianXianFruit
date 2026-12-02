@@ -1231,3 +1231,10 @@ assert 'receipts.isEmpty' in swift["Views.swift"]
 assert 'in: Capsule()' in swift["TXMainNavigation.swift"]
 assert '"/api/v1/sync/push"' not in insights131
 print("Build 131 observed customer comparison, calendar accounting scope and compact navigation PASS")
+
+# Build 131 compile fix: split complex purchase card without weakening its detail check.
+assert 'struct TXCompactPurchaseOrderContent: View' in history128
+assert 'struct TXCompactPurchaseItemRow: View' in history128
+assert 'TXCompactPurchaseItemRow(item: item)' in history128
+assert 'detail.status != .matched' in history128
+print("Build 131 split purchase card and retained cloud detail guards PASS")
