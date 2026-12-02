@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Independent, read-only daily settlement preview. Android generateCashSettlement
 /// uses saved allocated profits (not effective cumulative-balance profit shares).
@@ -313,6 +314,8 @@ struct TXDailySettlement092Panel: View {
     @State private var showCostDetails = false
     @State private var showTransfers = true
     @State private var showPreviewNotes = false
+    @State private var sharePayload: TXDailyPreviewShare?
+    @State private var shareError = ""
 
     private var previewKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", date,
@@ -345,6 +348,61 @@ struct TXDailySettlement092Panel: View {
         guard matches.count == 1, let ratio = matches[0].payload["ratio"]?.decimal,
               ratio.isFinite, ratio >= 0, ratio <= 1 else { return nil }
         return (ratio * 100).formatted(.number.precision(.fractionLength(0...2))) + "%"
+    }
+
+    private func shareText(_ report: TXDailySettlement092Policy.Report) -> String {
+        func money(_ amount: Double) -> String {
+            amount.formatted(.number.precision(.fractionLength(0...2)))
+        }
+        var lines = [
+            "天鲜账本 · 当日结算预览",
+            report.date,
+            "营业额 " + money(report.revenue) + "  进货 " + money(report.purchase) + "  利润 " + money(report.profit),
+            "费用 " + money(report.expense) + "  库存估值差 " + money(report.inventoryDelta),
+            "", "已保存利润份额"
+        ]
+        for row in report.rows {
+            let ratio = savedRatio(row.id).map { "（" + $0 + "）" } ?? ""
+            lines.append(row.name + ratio + "  " + (row.profit > 0 ? "+" : "") + money(row.profit))
+        }
+        lines += ["", "资金轧差（只读预览）"]
+        for row in report.rows {
+            lines.append(row.name + "  " + (row.balance > 0 ? "+" : "") + money(row.balance))
+        }
+        if !report.transfers.isEmpty {
+            lines += ["", "预览转账方案"]
+            for transfer in report.transfers {
+                lines.append(transfer.from + " → " + transfer.to + "  " + money(transfer.amount))
+            }
+        }
+        lines += ["", "此为只读结算预览，不代表转账已登记或资金已结清。"]
+        return lines.joined(separator: "\n")
+    }
+
+    private func sharePreview(asImage: Bool) {
+        shareError = ""
+        guard let report = currentResult, report.blocker == nil else { return }
+        let text = shareText(report)
+        if asImage {
+            guard let image = TXDailyPreviewShare.render(text) else {
+                shareError = "内容过长，无法生成图片，请使用分享文本。"
+                return
+            }
+            sharePayload = TXDailyPreviewShare(items: [image])
+        } else {
+            sharePayload = TXDailyPreviewShare(items: [text])
+        }
+    }
+
+    private var shareButtons: some View {
+        HStack(spacing: 8) {
+            Button { sharePreview(asImage: true) } label: {
+                Text("分享图片").font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 32)
+            }.buttonStyle(.bordered)
+            Button { sharePreview(asImage: false) } label: {
+                Text("分享文本").font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 32)
+            }.buttonStyle(.bordered)
+        }.disabled(currentResult == nil || currentResult?.blocker != nil)
     }
 
     private func amount(_ name: String, _ value: Double) -> some View {
@@ -406,6 +464,8 @@ struct TXDailySettlement092Panel: View {
                     Label(blocker, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundColor(.orange)
                 }
+                shareButtons
+                if !shareError.isEmpty { Text(shareError).font(.caption).foregroundColor(.orange) }
                 if result.blocker == nil && !result.rows.isEmpty {
                     Divider()
                     sectionTitle("利润分配（已保存份额）")
@@ -500,7 +560,11 @@ struct TXDailySettlement092Panel: View {
                     in: RoundedRectangle(cornerRadius: 8))
         .task(id: previewKey) {
             showRowDetails = false
+            shareError = ""
             calculatePreview()
+        }
+        .sheet(item: $sharePayload) { payload in
+            TXDailyPreviewActivity(items: payload.items)
         }
     }
 
@@ -511,4 +575,42 @@ struct TXDailySettlement092Panel: View {
                 .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.6)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// Presentation-only share content; no ledger mutation or server call.
+private struct TXDailyPreviewShare: Identifiable {
+    let id = UUID()
+    let items: [Any]
+
+    static func render(_ text: String) -> UIImage? {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 6
+        let content = NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 20),
+            .foregroundColor: UIColor.black,
+            .paragraphStyle: paragraph
+        ])
+        let width: CGFloat = 620
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let bounds = content.boundingRect(with: CGSize(width: width, height: 10000), options: options, context: nil)
+        guard bounds.height.isFinite, bounds.height < 9800 else { return nil }
+        let size = CGSize(width: width + 48, height: max(120, ceil(bounds.height) + 48))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            content.draw(with: CGRect(x: 24, y: 24, width: width, height: ceil(bounds.height) + 2),
+                         options: options, context: nil)
+        }
+    }
+}
+
+private struct TXDailyPreviewActivity: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

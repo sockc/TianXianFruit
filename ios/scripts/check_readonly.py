@@ -1188,3 +1188,8 @@ assert '.task(id: previewKey)' in settlement86
 assert 'savedRatio(row.id)' in settlement86
 assert 'AndroidNumericIdentity.exact($0.payload["partner_id"]) == partnerID' in settlement86
 print("Build 129 unified history, exact inline totals, scoped buyer preference, verified close and read-only auto preview PASS")
+
+assert 'guard let report = currentResult, report.blocker == nil else { return }' in settlement86
+assert 'UIActivityViewController(activityItems: items' in settlement86
+assert '不代表转账已登记或资金已结清' in settlement86
+print("Build 129 daily preview sharing is guarded and read-only PASS")
