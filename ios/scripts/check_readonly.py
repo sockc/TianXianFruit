@@ -824,7 +824,9 @@ print("Build 83 formal history scope, preserved legacy gate and fresh capability
 purchase_ui = swift["PurchaseWorkspaceView.swift"]
 purchase_editor_ui = swift["PurchaseWorkspaceEditorView.swift"]
 assert 'openInlineImport(0)' in purchase_ui and 'openInlineImport(1)' in purchase_ui
-assert 'pendingSection\n                    DisclosureGroup' in purchase_ui
+assert 'if !planning.pending.isEmpty { pendingSection }' in purchase_ui
+assert 'if !planning.completed.isEmpty {' in purchase_ui
+assert purchase_ui.index('if !planning.pending.isEmpty { pendingSection }') < purchase_ui.index('DisclosureGroup(isExpanded: $showPlanDetails)')
 assert 'initialImportSource: initialImportSource' in purchase_ui
 assert 'sizeCategory.isAccessibilityCategory' in purchase_editor_ui
 assert 'unitPriceForExactLineTotal' in purchase_editor_ui
@@ -1210,3 +1212,22 @@ assert "showInventorySummary" in inventory130 and "stockFilter" in inventory130
 assert "queueAutosave()" in inventory130 and "TXInventory094DraftStore.save(next, scope: scope)" in inventory130
 assert "originalRevision: originalRevision, currentRevision: revision" in inventory130
 print("Build 130 compact master and inventory UI, guarded inline ratios PASS")
+
+# Build 131: analytics use only observed transactions and saved accounting records.
+insights131 = swift["ReadOnlyInsightsViews.swift"]
+customer131 = swift["CustomerReadOnlyModels.swift"]
+assert 'Text("位置").tag("位置")' in insights131
+assert 'if customerTab != "账单"' in insights131
+assert 'compareObservedDates(current: endDate' in insights131
+assert 'guard !currentRows.isEmpty, !previousRows.isEmpty' in customer131
+assert 'current != previous' in customer131
+assert "TXStatsCalendarPolicy.days(" in insights131
+assert 'location.isEmpty || !sales.isEmpty' in insights131
+assert 'if metrics.contains(.profit), location.isEmpty' in insights131
+assert 'TXInventory096Analysis.recordedDailyProfit(events: allSales, orders: orders)' in insights131
+assert 'actual = recordedDailyProfit(events: events, orders: orders)' in swift["TXInventory096Analysis.swift"]
+assert 'homeCustomerSummary' in swift["Views.swift"]
+assert 'receipts.isEmpty' in swift["Views.swift"]
+assert 'in: Capsule()' in swift["TXMainNavigation.swift"]
+assert '"/api/v1/sync/push"' not in insights131
+print("Build 131 observed customer comparison, calendar accounting scope and compact navigation PASS")

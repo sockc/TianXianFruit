@@ -91,4 +91,34 @@ final class ReadOnlySnapshotTests: XCTestCase {
         XCTAssertTrue(unknown.amounts.isEmpty)
     }
 
+    func testCalendarPartnerUsesVerifiedReceiptIdentityAndSavedProfit() throws {
+        let day = "2026-11-18"
+        let month = try XCTUnwrap(BusinessDates.parse(day))
+        var snapshot = ReadOnlySnapshot()
+        snapshot.apply([
+            SyncEvent(tableName: "partner", syncId: "person", rowVersion: 1, operation: "UPSERT",
+                      payload: ["id": .number(1), "name": .string("A")]),
+            SyncEvent(tableName: "store_daily_record", syncId: "sale", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(day), "revenue": .number(400),
+                                "wechat_income": .number(200), "alipay_income": .number(200), "cash_income": .number(0),
+                                "wechat_collector_id": .number(1), "alipay_collector_id": .number(2)]),
+            SyncEvent(tableName: "purchase_order", syncId: "p", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(day), "buyer_id": .number(1), "total_cost": .number(300)]),
+            SyncEvent(tableName: "profit_distribution", syncId: "share", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(day), "partner_id": .number(1), "allocated_profit": .number(33)])
+        ])
+        func result(_ snapshot: ReadOnlySnapshot) -> TXStatsCalendarPolicy.Day? {
+            TXStatsCalendarPolicy.days(snapshot, month: month, location: "", partnerSyncID: "person",
+                metrics: Set(TXStatsMetric.allCases)).first { $0.date == day }
+        }
+        let first = try XCTUnwrap(result(snapshot))
+        XCTAssertEqual(first.amounts[.revenue], 200)
+        XCTAssertEqual(first.amounts[.purchase], 300)
+        XCTAssertEqual(first.amounts[.profit], 33)
+        snapshot.apply([SyncEvent(tableName: "store_daily_record", syncId: "sale", rowVersion: 2, operation: "UPSERT",
+                      payload: ["date": .string(day), "revenue": .number(400), "wechat_income": .number(200)])])
+        XCTAssertNil(result(snapshot)?.amounts[.revenue])
+        XCTAssertEqual(result(snapshot)?.amounts[.profit], 33)
+    }
+
 }

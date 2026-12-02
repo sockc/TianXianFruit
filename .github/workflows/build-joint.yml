@@ -30,6 +30,7 @@ on:
       - feature/joint-v1.4.7.140-build128-android-entry-ui
       - feature/joint-v1.4.7.140-build129-core-entry
       - feature/joint-v1.4.7.140-build130-inventory-master-ui
+      - feature/joint-v1.4.7.140-build131-insights-calendar
   workflow_dispatch:
     inputs:
       publish_release:
