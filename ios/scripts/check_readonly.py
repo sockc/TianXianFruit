@@ -1156,8 +1156,18 @@ assert "if try outbox.load(scope) != nil" in views127
 assert "if try TXBusinessV2DraftStore.load(scope) != nil" in views127
 purchase127 = swift["PurchaseWorkspaceView.swift"]
 assert "dailyOrderCard(order)" in purchase127
-assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in purchase127
-assert "ForEach(detail.items)" in purchase127
-assert 'Label("订单操作"' in purchase127
-assert "detail.status != .matched" in purchase127
+assert "TXCompactPurchaseOrderCard(order: order)" in purchase127
+history128 = swift["TXRecentLedgerHistory.swift"]
+assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in history128
+assert "ForEach(detail.items)" in history128
+assert "detail.status != .matched" in history128
+assert 'accessibilityHint("打开订单操作")' in history128
 print("Build 127 inline daily purchases and compact non-destructive business recovery PASS")
+
+assert 'input("重量", value: $line.unitWeightJin)' in purchase_editor_ui
+assert 'stockField' in purchase_editor_ui
+assert '"完成采购"' in purchase_editor_ui
+assert 'TXCompactPurchaseOrderCard(order: order)' in history128
+assert '保存营业记录' in v2editor
+assert 'Capsule().stroke' in settlement_ui
+print("Build 128 Android-style compact input and history presentation PASS")

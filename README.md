@@ -4,7 +4,7 @@
 
 当前 Android 源码版本：**V1.4.7.140**，versionCode **178**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 127**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。RC11 为联合开发候选，线上仍为 V1.0.61；隔离 PostgreSQL 和双端实机验收尚未完成。安装包以 GitHub Releases 实际发布状态为准。
+当前 iOS 源码版本：**V1.0.7 Build 128**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。RC11 为联合开发候选，线上仍为 V1.0.61；隔离 PostgreSQL 和双端实机验收尚未完成。安装包以 GitHub Releases 实际发布状态为准。
 
 ## 经营口径
 

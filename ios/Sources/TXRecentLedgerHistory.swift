@@ -194,55 +194,59 @@ struct TXRecentPurchaseDaysView: View {
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
                         ForEach(day.rows) { order in
-                            NavigationLink(destination: PurchaseCloudDetailView(
-                                order: order, bookID: model.selectedBookID ?? "")) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(order.buyer)
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.primary)
-                                        Spacer(minLength: 4)
-                                        Text(order.totalCost.formatted(.number.precision(.fractionLength(2))))
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.primary)
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption).foregroundColor(.secondary)
-                                    }
-                                    Text(orderItemPreview(order))
-                                        .font(.caption2).foregroundColor(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            if order.id != day.rows.last?.id { Divider() }
+                            TXCompactPurchaseOrderCard(order: order)
                         }
                     }
-                    .padding(10)
-                    .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 11))
+                    .padding(.vertical, 2)
                 }
             }
-            Text("按实际采购日分组；当天订单在上方，点采购人查看完整商品明细。")
-                .font(.caption2).foregroundColor(.secondary)
+            // All available order lines are already visible; tap an order to manage it.
         }
     }
 
-    private func orderItemPreview(_ order: PurchaseOrderRow) -> String {
-        let result = CloudPurchaseDetail(order: order, snapshot: model.snapshot)
-        guard !result.items.isEmpty else {
-            return "商品明细待核对，点击查看云端原始数据"
-        }
-        let warning = result.status == .amountDiffers
-            ? "订单与明细金额不一致 · "
-            : (result.status == .matched ? "" : "商品明细未完全核对 · ")
-        let parts = result.items.prefix(2).map { item -> String in
-            let quantity = item.quantity.map { String(format: "%g", $0) } ?? "?"
-            let amount = item.subtotal.map {
-                $0.formatted(.number.precision(.fractionLength(2)))
-            } ?? "金额待核对"
-            return item.name + " " + quantity + item.unit + " · " + amount
-        }
-        return warning + parts.joined(separator: " / ") +
-            (result.items.count > 2 ? " 等\(result.items.count)项" : "")
+}
+
+/// Shared Android-style order card for today and every prior purchase day.
+/// Uses the existing unique-parent projection; incomplete/ambiguous records
+/// remain explicitly marked rather than guessed.
+struct TXCompactPurchaseOrderCard: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let order: PurchaseOrderRow
+
+    private func amount(_ value: Double?) -> String {
+        value.map { $0.formatted(.number.precision(.fractionLength(0...2))) } ?? "—"
+    }
+
+    var body: some View {
+        let detail = CloudPurchaseDetail(order: order, snapshot: model.snapshot)
+        let remark = model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
+        NavigationLink(destination: PurchaseCloudDetailView(order: order, bookID: model.selectedBookID ?? "")) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Text(order.buyer).font(.subheadline.bold()).foregroundColor(.primary)
+                    Spacer(minLength: 4)
+                    Text("\(detail.items.count)项 · " + amount(order.totalCost))
+                        .font(.caption.bold()).foregroundColor(TXTheme.primary)
+                }
+                ForEach(detail.items) { item in
+                    HStack(spacing: 5) {
+                        Text(item.name + " " + (item.quantity.map { String(format: "%g", $0) } ?? "—") + item.unit + " · " + amount(item.subtotal))
+                            .font(.caption).foregroundColor(.primary)
+                        Spacer(minLength: 2)
+                        Text(amount(item.unitPrice) + (item.unit.isEmpty ? "" : "/" + item.unit))
+                            .font(.caption2).foregroundColor(.secondary)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+                if !remark.isEmpty { Text(remark).font(.caption2).foregroundColor(.secondary) }
+                if detail.status != .matched {
+                    Text(detail.note).font(.caption2).foregroundColor(.orange)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(UIColor.secondarySystemFill), in: RoundedRectangle(cornerRadius: 11))
+        }.buttonStyle(.plain)
+        .accessibilityHint("打开订单操作")
     }
 }

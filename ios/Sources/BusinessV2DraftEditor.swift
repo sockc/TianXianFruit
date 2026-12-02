@@ -561,9 +561,9 @@ struct TXBusinessV2DraftEditor: View {
     private var header: some View {
         card {
             HStack {
-                Text("营业").font(.headline)
+                Text(scope.date).font(.caption.monospacedDigit()).foregroundColor(.secondary)
                 Spacer()
-                Text(scope.date).font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
+                if !serverAllowed { Text("当前账本暂不可保存").font(.caption2).foregroundColor(.orange) }
             }
             HStack(spacing: 5) {
                 Text(scope.storeName).font(.subheadline.bold()).lineLimit(1)
@@ -574,15 +574,15 @@ struct TXBusinessV2DraftEditor: View {
                 TXBusinessClockInput(label: "实际收摊时间", value: $draft.end, fallback: "23:59")
             }.disabled(editorLocked)
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
-            HStack {
-                Text(serverAllowed ? "可保存" : "当前账本暂不可保存")
-                    .font(.caption2).foregroundColor(serverAllowed ? .green : .orange)
-                Spacer()
-                Button { Task { await refreshSources() } } label: {
-                    Label("核对凌晨来源", systemImage: "arrow.clockwise").font(.caption)
-                }.disabled(model.isBusy || model.isCustomerBusy || !permitted || working)
+            if !sourcesReady {
+                HStack {
+                    Text("凌晨来源未核验").font(.caption2).foregroundColor(.orange)
+                    Spacer()
+                    Button { Task { await refreshSources() } } label: {
+                        Label("核对凌晨来源", systemImage: "arrow.clockwise").font(.caption)
+                    }.disabled(model.isBusy || model.isCustomerBusy || !permitted || working)
+                }
             }
-            if !sourcesReady { Text("来源未在线核验，暂不计算调整金额。").font(.caption2).foregroundColor(.orange) }
         }
     }
 
@@ -611,7 +611,7 @@ struct TXBusinessV2DraftEditor: View {
                     prepare()
                     if prepared != nil && serverAllowed { showSend = true }
                 } label: {
-                    Text("保存营业").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
+                    Text("保存营业记录").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent)
                     .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
                 Button("取消录入", action: requestClose).font(.caption).disabled(working)
@@ -630,7 +630,6 @@ struct TXBusinessV2DraftEditor: View {
 
     private var receiptCard: some View {
         card {
-            Text("营业收款").font(.subheadline.bold())
             collectorFields
             // Add collector is in the expense/payer row, matching Android.
         }.disabled(editorLocked || billPlan != nil)

@@ -128,7 +128,7 @@ struct PurchaseWorkspaceView: View {
     @State private var initialImportSource: Int?
     @State private var showDrafts = true
     @State private var showConfirmedDrafts = false
-    @State private var showPlanDetails = true
+    @State private var showPlanDetails = false
     @State private var showInventoryEstimate = false
     @State private var reconcilingID: String?
     @State private var reviewedID: String?
@@ -190,18 +190,22 @@ struct PurchaseWorkspaceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 7) {
-                if !inlineEntry { dateHeader }
+                dateHeader.disabled(inlineEntry)
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
+                metrics
                 if inlineEntry {
                     inlineEditor
+                    Divider()
+                    dailyOrderSection
+                    TXRecentPurchaseDaysView(selectedDate: day)
                 } else {
-                    metrics
                     purchaseActions
                     // Pending operations remain visible ahead of normal history.
-                    if !localDrafts.isEmpty || (canEdit && !canCommitCloud) {
+                    if !visibleDrafts.isEmpty || (canEdit && !canCommitCloud) {
                         localDraftSection
                     }
-                    pendingSection
+                    if !planning.pending.isEmpty { pendingSection }
+                    if !planning.completed.isEmpty {
                     DisclosureGroup(isExpanded: $showPlanDetails) {
                         completedSection.padding(.top, 4)
                     } label: {
@@ -216,6 +220,7 @@ struct PurchaseWorkspaceView: View {
                     .padding(7)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 8))
+                    }
                     dailyOrderSection
                     DisclosureGroup("采购与库存利润预估", isExpanded: $showInventoryEstimate) {
                         TXInventory096Overview(date: day, compact: true)
@@ -400,10 +405,13 @@ struct PurchaseWorkspaceView: View {
 
     private var metrics: some View {
         HStack(spacing: 6) {
-            PurchaseWorkspaceMetric(title: "计划金额", value: money(planning.plannedAmount))
-            PurchaseWorkspaceMetric(title: "已采购金额", value: syncedPurchaseAmount)
+            Text("计划金额：" + money(planning.plannedAmount))
+                .foregroundColor(.secondary)
+            Spacer(minLength: 3)
+            Text("已采购金额：" + syncedPurchaseAmount)
                 .foregroundColor(TXTheme.primary)
         }
+        .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
         .accessibilityElement(children: .contain)
     }
 
@@ -427,7 +435,7 @@ struct PurchaseWorkspaceView: View {
                     .font(.subheadline.bold())
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
         }
         .disabled(!canEdit || submittingID != nil || showConfirm || model.inlineLedgerEditing)
     }
@@ -705,47 +713,7 @@ struct PurchaseWorkspaceView: View {
     // Render the same safe cloud-detail projection inline; keep a separate
     // navigation action only for editing/recovery, not for reading quantities.
     private func dailyOrderCard(_ order: PurchaseOrderRow) -> some View {
-        let detail = CloudPurchaseDetail(order: order, snapshot: model.snapshot)
-        let remark = model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Text(order.buyer).font(.subheadline.bold())
-                Spacer()
-                Text(money(order.totalCost)).font(.subheadline.bold())
-                NavigationLink(destination: PurchaseCloudDetailView(
-                    order: order, bookID: model.selectedBookID ?? "")) {
-                    Label("订单操作", systemImage: "square.and.pencil")
-                        .font(.caption).foregroundColor(TXTheme.primary)
-                }.buttonStyle(.plain)
-            }
-            if !remark.isEmpty {
-                Text(remark).font(.caption).foregroundColor(.secondary)
-            }
-            if !detail.items.isEmpty {
-                Divider()
-                HStack {
-                    Text("商品").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("数量").frame(width: 70, alignment: .trailing)
-                    Text("单价").frame(width: 55, alignment: .trailing)
-                    Text("金额").frame(width: 65, alignment: .trailing)
-                }.font(.caption2).foregroundColor(.secondary)
-                ForEach(detail.items) { item in
-                    HStack(alignment: .top, spacing: 5) {
-                        Text(item.name).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(item.quantity.map { String(format: "%g", $0) + item.unit } ?? "—")
-                            .frame(width: 70, alignment: .trailing)
-                        Text(money(item.unitPrice)).frame(width: 55, alignment: .trailing)
-                        Text(money(item.subtotal)).frame(width: 65, alignment: .trailing)
-                    }.font(.caption).monospacedDigit()
-                }
-            }
-            if detail.status != .matched {
-                Text(detail.note).font(.caption2).foregroundColor(.orange)
-            }
-        }
-        .padding(9)
-        .background(Color(UIColor.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 9))
+        TXCompactPurchaseOrderCard(order: order)
     }
 
     private func notice(_ text: String) -> some View {

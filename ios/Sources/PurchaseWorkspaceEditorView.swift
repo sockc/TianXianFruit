@@ -46,7 +46,7 @@ struct PurchaseWorkspaceEditorView: View {
         self.initialImportSource = initialImportSource
         let startingDate = original.flatMap { BusinessDates.parse($0.date) } ?? date
         let startingBuyerID = original?.buyerSyncID ?? initialBuyerSyncID ?? ""
-        let startingType = original?.purchaseType ?? "PLANNED"
+        let startingType = original?.purchaseType ?? (initialLines?.contains { $0.sourcePlanItemSyncID != nil } == true ? "PLANNED" : "TEMPORARY")
         let startingRemark = original?.remark ?? ""
         let startingLines = original?.lines ?? initialLines ?? [.blank()]
         originalDateKey = BusinessDates.key(startingDate)
@@ -114,8 +114,9 @@ struct PurchaseWorkspaceEditorView: View {
                     .font(.caption2).foregroundColor(.secondary)
             }
 
-            TXDayBar(date: $date, label: "采购日期")
-                .disabled(hasPlanSource)
+            if onClose == nil {
+                TXDayBar(date: $date, label: "采购日期").disabled(hasPlanSource)
+            }
             HStack(spacing: 6) {
                 Text("采购人").font(.caption).foregroundColor(.secondary)
                 Picker("采购人", selection: $buyerSyncID) {
@@ -126,12 +127,11 @@ struct PurchaseWorkspaceEditorView: View {
                 }
                 .pickerStyle(MenuPickerStyle())
                 Spacer(minLength: 0)
-                Picker("类型", selection: $purchaseType) {
-                    Text("计划").tag("PLANNED")
-                    Text("临时").tag("TEMPORARY")
+                if hasPlanSource {
+                    Text("完成已有计划").font(.caption2).foregroundColor(TXTheme.primary)
+                } else {
+                    Text("临时采购").font(.caption2).foregroundColor(.secondary)
                 }
-                .pickerStyle(SegmentedPickerStyle())
-                .frame(maxWidth: 140)
             }
             .disabled(hasPlanSource)
             if hasPlanSource {
@@ -164,7 +164,7 @@ struct PurchaseWorkspaceEditorView: View {
                     .foregroundColor(.secondary)
             }
             HStack {
-                Text("商品明细").font(.subheadline.bold())
+                Text("商品明细").font(.caption.bold())
                 Spacer()
                 Text(String(lines.count) + " 种")
                     .font(.caption).foregroundColor(.secondary)
@@ -214,9 +214,9 @@ struct PurchaseWorkspaceEditorView: View {
                 Label(model.selectedBook.map { book in
                           model.purchaseCommitCapabilities?.eligible(book: book) == true
                       } == true
-                      ? "保存采购" : "保存本机采购",
+                      ? "完成采购" : "保存本机采购",
                       systemImage: "square.and.arrow.down")
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!canEdit || model.isBusy)
@@ -246,6 +246,13 @@ struct PurchaseWorkspaceEditorView: View {
     var body: some View {
         presentation
         .onAppear {
+            if original == nil, initialImportSource == nil,
+               lines.count == 1, lines[0].fruitSyncID.isEmpty,
+               model.snapshot.testFruits.filter({ $0.name == "总价" }).count == 1,
+               let placeholder = model.snapshot.testFruits.first(where: { $0.name == "总价" }) {
+                lines[0].fruitSyncID = placeholder.id
+                lines[0].fruitName = placeholder.name
+            }
             if original == nil, buyerSyncID.isEmpty,
                model.snapshot.testPartners.count == 1 {
                 buyerSyncID = model.snapshot.testPartners[0].id
@@ -272,11 +279,14 @@ struct PurchaseWorkspaceEditorView: View {
                 events: Array(model.snapshot.records.values),
                 initialSource: importSource) { chosen in
                     let originalLines = lines.count == 1 &&
-                        lines[0].fruitSyncID.isEmpty ? [] : lines
+                        (lines[0].fruitSyncID.isEmpty ||
+                         (lines[0].fruitName == "总价" && lines[0].quantity == "1" &&
+                          lines[0].unitPrice == "0" && lines[0].unitWeightJin == "0")) ? [] : lines
                     let imported = PurchaseImportPolicy.append(
                         chosen, to: originalLines)
                     if imported.added > 0 {
                         lines = imported.lines
+                        if lines.allSatisfy({ $0.sourcePlanItemSyncID != nil }) { purchaseType = "PLANNED" }
                     }
                     importNotice = "已导入 " + String(imported.added) +
                         " 种，重复或超过上限跳过 " + String(imported.skipped) +
@@ -354,6 +364,9 @@ private struct PurchaseWorkspaceLineCard: View {
                 .pickerStyle(MenuPickerStyle())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+                .padding(.horizontal, 8).frame(minHeight: 34)
+                .background(TXTheme.header, in: Capsule())
+                .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
                 .disabled(line.sourcePlanItemSyncID != nil)
                 .onChange(of: line.fruitSyncID) { next in
                     // Different goods must not inherit the previous goods'
@@ -385,19 +398,23 @@ private struct PurchaseWorkspaceLineCard: View {
 
             if sizeCategory.isAccessibilityCategory {
                 HStack(spacing: 6) {
+                    stockField
                     input("数量", value: $line.quantity)
                     input("单位", value: $line.unit, numeric: false,
                           editable: line.sourcePlanItemSyncID == nil)
                 }
                 HStack(spacing: 6) {
+                    input("重量", value: $line.unitWeightJin)
                     input("单价", value: $line.unitPrice)
                     totalField
                 }
             } else {
                 HStack(alignment: .bottom, spacing: 4) {
+                    stockField.frame(maxWidth: 38)
                     input("数量", value: $line.quantity)
                     input("单位", value: $line.unit, numeric: false,
-                          editable: line.sourcePlanItemSyncID == nil)
+                          editable: line.sourcePlanItemSyncID == nil).frame(maxWidth: 46)
+                    input("重量", value: $line.unitWeightJin)
                     input("单价", value: $line.unitPrice)
                     totalField
                 }
@@ -417,12 +434,8 @@ private struct PurchaseWorkspaceLineCard: View {
                     .font(.caption2)
                 }
             }
-            HStack(spacing: 6) {
-                Text("每件重量（斤）").font(.caption2).foregroundColor(.secondary)
-                Spacer(minLength: 4)
-                TXFastNumericField(text: $line.unitWeightJin, label: "每件重量（斤）", enabled: true)
-                    .frame(maxWidth: 106)
-                    .frame(height: TXCoreLayout.compactFieldHeight)
+            if sizeCategory.isAccessibilityCategory {
+                Text("重量为每件重量（斤）").font(.caption2).foregroundColor(.secondary)
             }
          }
         .padding(6)
@@ -435,9 +448,27 @@ private struct PurchaseWorkspaceLineCard: View {
         }
     }
 
+    // Reference only. Missing stock is unknown, never fabricated as zero.
+    private var stockField: some View {
+        let matches = PurchaseImportPolicy.inventory(Array(model.snapshot.records.values), on: purchaseDate)
+            .filter { $0.fruitSyncID == line.fruitSyncID && $0.unit == line.unit }
+        let value = matches.count == 1 ? matches[0].referenceQuantity : "—"
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("库存").font(.caption2).foregroundColor(.secondary)
+            Text(value).font(.subheadline.monospacedDigit()).lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, minHeight: TXCoreLayout.compactFieldHeight)
+        }.accessibilityLabel("最近已保存库存 " + value)
+    }
+
     private var totalField: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("总价").font(.caption2).foregroundColor(.secondary)
+            if line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" &&
+                line.quantity == "1" {
+                TXFastNumericField(text: $line.unitPrice, label: "整单总价")
+                    .frame(height: TXCoreLayout.compactFieldHeight)
+            } else {
             Button {
                 showTotalEditor = true
             } label: {
@@ -456,6 +487,7 @@ private struct PurchaseWorkspaceLineCard: View {
             }.buttonStyle(.plain)
             .disabled(line.fruitSyncID.isEmpty || line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价")
             .accessibilityLabel("编辑商品总价")
+            }
         }.frame(maxWidth: .infinity)
     }
 

@@ -376,8 +376,8 @@ struct TXDailySettlement092Panel: View {
                 if result.blocker == nil || result.revenue > 0 {
                     HStack(spacing: 5) {
                         TXCompactMetric(title: "营业额", value: result.revenue.formatted(.number.precision(.fractionLength(2))), tint: .green)
-                        TXCompactMetric(title: "采购金额", value: result.purchase.formatted(.number.precision(.fractionLength(2))), tint: .purple)
-                        TXCompactMetric(title: "当日利润", value: result.profit.formatted(.number.precision(.fractionLength(2))), tint: .orange)
+                        TXCompactMetric(title: "进货", value: result.purchase.formatted(.number.precision(.fractionLength(2))), tint: .purple)
+                        TXCompactMetric(title: "利润", value: result.profit.formatted(.number.precision(.fractionLength(2))), tint: .orange)
                     }
                     DisclosureGroup("费用与库存估值差", isExpanded: $showCostDetails) {
                         amount("费用", result.expense)
@@ -395,12 +395,13 @@ struct TXDailySettlement092Panel: View {
                         HStack(spacing: 6) {
                             Text(row.name).font(.subheadline)
                             Spacer(minLength: 3)
-                            Text(row.profit.formatted(.number.precision(.fractionLength(2))))
+                            Text((row.profit > 0 ? "+" : "") + row.profit.formatted(.number.precision(.fractionLength(0...2))))
                                 .font(.subheadline.bold())
                                 .foregroundColor(row.profit < 0 ? .red : TXTheme.primary)
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
-                        .padding(.vertical, 2)
+                        .padding(10)
+                        .background(Color(UIColor.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
                 if !result.rows.isEmpty {

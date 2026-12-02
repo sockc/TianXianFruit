@@ -182,12 +182,21 @@ struct SettlementTableView: View {
                     TXPageDateHeader(title: "当日结算", date: $model.workDate)
                         .onChange(of: selectedDate) { _ in visibleDays = 14 }
                 }
-                Picker("结算模块", selection: $settlementSection) {
-                    Text("当日结算").tag("当日计算")
-                    Text("资金余额").tag("资金余额")
-                    Text("结算记录").tag("结算记录")
+                HStack(spacing: 6) {
+                    ForEach(["当日计算", "资金余额", "结算记录"], id: \.self) { section in
+                        Button {
+                            settlementSection = section
+                        } label: {
+                            Text(section == "当日计算" ? "当日结算" : section)
+                                .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                                .foregroundColor(settlementSection == section ? .white : TXTheme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .background(settlementSection == section ? TXTheme.primary : Color.clear, in: Capsule())
+                                .overlay(Capsule().stroke(settlementSection == section ? TXTheme.primary : Color.secondary.opacity(0.6)))
+                        }.buttonStyle(.plain)
+                        .accessibilityAddTraits(settlementSection == section ? .isSelected : [])
+                    }
                 }
-                .pickerStyle(.segmented)
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
                     TXCloudSyncStatusBar()
                 }
