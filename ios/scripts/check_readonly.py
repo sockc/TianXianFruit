@@ -619,7 +619,8 @@ print("V1.0.0 RC4 PASS: split directory view and read-only book membership")
 assert 'basic/create-test' in swift['CloudAPI.swift']
 assert 'scope == "iOS_TEST_" && book?.name.hasPrefix("iOS_TEST_") == true' in swift['TXLedgerV33.swift']
 assert 'snapshot.versions[key] == nil' in swift['LedgerViewModel.swift']
-assert 'Button(kind == .fruit ? "新增商品" : "新增位置")' in swift['TXBasicDirectoryView.swift']
+assert 'Button(action: createRecord)' in swift["TXBasicDirectoryView.swift"]
+assert 'guard canCreateMaster || canCreatePartner else' in swift["TXBasicDirectoryView.swift"]
 assert (root.parent / 'Tests' / 'TXBasicCreateTests.swift').exists()
 print("V1.0.0 RC5 PASS: dedicated test-only master creation")
 
@@ -1193,3 +1194,19 @@ assert 'guard let report = currentResult, report.blocker == nil else { return }'
 assert 'UIActivityViewController(activityItems: items' in settlement86
 assert '不代表转账已登记或资金已结清' in settlement86
 print("Build 129 daily preview sharing is guarded and read-only PASS")
+
+# Build 130: presentation does not grant permissions or change automatic save.
+directory130 = swift["TXBasicDirectoryView.swift"]
+assert ".contextMenu" in directory130 and ".swipeActions" in directory130
+assert "if editable { Button(action: onEdit)" in directory130
+assert "model.v42SubmitManagement(delete: target" in directory130
+assert 'statusFilter == "启用"' in directory130
+rule130 = swift["TXProfitRuleDirectoryView.swift"]
+assert "private var editedTotal: Decimal?" in rule130 and "inlineRules" in rule130
+assert "guard editorScope == scope, canEdit, TXManagementRule.valid(rules)" in rule130
+assert "model.v42SubmitManagement(rules: values" in rule130
+inventory130 = swift["TXInventory094Page.swift"]
+assert "showInventorySummary" in inventory130 and "stockFilter" in inventory130
+assert "queueAutosave()" in inventory130 and "TXInventory094DraftStore.save(next, scope: scope)" in inventory130
+assert "originalRevision: originalRevision, currentRevision: revision" in inventory130
+print("Build 130 compact master and inventory UI, guarded inline ratios PASS")
