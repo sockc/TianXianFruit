@@ -1385,19 +1385,20 @@ extension LedgerViewModel {
     func v52SubmitPurchaseItems(_ target: TXPurchaseItemsTarget, date: String, expectedScope: String,
                                  preservingStock: Bool = false) async -> String {
         do {
+            let formal = selectedBook?.name.hasPrefix("iOS_TEST_") != true
+            let feature = formal ? "purchase_items_v62" : (preservingStock ? "purchase_inventory_items" : "purchase_items")
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
-                  selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
+                  v34LocalCandidate, cachedV33Allows(feature), errorMessage == nil, !isBusy, !v33HasPending,
                   target.matches(snapshot, date: date) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_items = target
-            if preservingStock {
+            if formal || preservingStock {
                 guard try TXInventory094DraftStore.load(scope: expectedScope).isEmpty,
                       try TXInventory095PriceStore.load(scope: expectedScope).isEmpty else {
                     return "请先保存或核对本机库存、成本和零售价草稿，再修改采购历史"
                 }
             }
-            return try await v33Run(.init(feature: preservingStock ? "purchase_inventory_items" : "purchase_items", body: body,
+            return try await v33Run(.init(feature: feature, body: body,
                 stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
@@ -1485,7 +1486,7 @@ extension LedgerViewModel {
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalLinkedEditReadbackOnly = recovering && p.feature == "business_linked_edit_v61" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        let formalPurchaseReadbackOnly = recovering && ["purchase_history", "purchase_plan_edit", "purchase_plan_delete"].contains(p.feature) && cap.scope == "formal" &&
+        let formalPurchaseReadbackOnly = recovering && ["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&
@@ -1498,7 +1499,7 @@ extension LedgerViewModel {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
             if receipt == nil && (formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
-                return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
+                return "原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
                 return "原操作尚未查到且云端版本已变化，保留锁和草稿；不可换新ID重复提交"

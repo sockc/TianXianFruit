@@ -27,6 +27,22 @@ final class TXFormalLedgerAccessTests: XCTestCase {
             raw.removeValue(forKey: field)
         }
     }
+    func testV62FormalPurchaseItemsRequiresSeparateCapability() throws {
+        var raw: [String: Any] = ["version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"purchase_items":true,"purchase_inventory_items":true]
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        let viewer = CloudBook(id: formal.id, name: formal.name, role: "VIEWER", deleted: false, purged: false)
+        let old = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertFalse(old.allows("purchase_items_v62", book: owner))
+        raw["formal_purchase_items_v62"] = true
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertTrue(cap.allows("purchase_items_v62", book: owner))
+        XCTAssertTrue(cap.allows("purchase_items_v62", book: formal))
+        XCTAssertFalse(cap.allows("purchase_items_v62", book: viewer))
+        XCTAssertFalse(cap.allows("purchase_items_v62", book: test))
+        XCTAssertFalse(cap.allows("purchase_items_v62", book: nil))
+        XCTAssertFalse(cap.allows("purchase_items", book: owner))
+        XCTAssertFalse(cap.allows("purchase_inventory_items", book: owner))
+    }
     func testScopeMustMatchSelectedBook() {
         XCTAssertTrue(TXFormalLedgerAccess.scopeMatches("formal", book: formal))
         XCTAssertFalse(TXFormalLedgerAccess.scopeMatches("iOS_TEST_", book: formal))

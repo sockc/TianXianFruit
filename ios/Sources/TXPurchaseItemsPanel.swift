@@ -145,10 +145,11 @@ struct TXPurchaseItemsPanel: View {
     @State private var message = ""
     @State private var selection: TXPurchaseItemsTarget?
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
-    private var key: String { scope + "|" + order.id + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
+    private var key: String { scope + "|" + order.id + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) + "|" + String(model.permissionRevision) }
+    private var formal: Bool { model.selectedBook?.name.hasPrefix("iOS_TEST_") != true }
     private var eligible: Bool {
-        model.selectedBookID == bookID && TXTestBookAccess.isCandidate(model.selectedBook,account:model.account,offline:model.isUsingCachedAuthorization) &&
-        model.selectedBook?.role.uppercased() == "OWNER"
+        model.selectedBookID == bookID && model.v34LocalCandidate &&
+        (formal ? model.cachedV33Allows("purchase_items_v62") : model.selectedBook?.role.uppercased() == "OWNER")
     }
     private var active: Bool {
         eligible && authorized == key && !working && !model.isBusy && !model.isLedgerV33Busy &&
@@ -158,6 +159,10 @@ struct TXPurchaseItemsPanel: View {
         let original = key
         authorized = ""; preservingStock = false
         guard eligible else { return }
+        if formal {
+            guard model.cachedV33Allows("purchase_items_v62"), key == original, !Task.isCancelled else { return }
+            preservingStock = true; authorized = original; return
+        }
         let independent = await model.v33Capability("purchase_items")
         guard key == original, !Task.isCancelled else { return }
         if independent { authorized = original; return }
@@ -168,11 +173,11 @@ struct TXPurchaseItemsPanel: View {
     var body: some View {
         VStack(alignment:.leading,spacing:4) {
             if eligible && authorized == key, let target = TXPurchaseItemsTarget.from(order:order,snapshot:model.snapshot) {
-                Button(preservingStock ? "编辑采购商品（保留盘点）" : "编辑采购商品（新增／删除／更换）") {
+                Button(formal ? "编辑采购商品（新增／删除／更换）" : (preservingStock ? "编辑采购商品（保留盘点）" : "编辑采购商品（新增／删除／更换）")) {
                     selection = target; editing = true
                 }.buttonStyle(.borderedProminent).disabled(!active)
                 if preservingStock {
-                    Text("保存前校验本日及后续库存的可售数量，原剩余、损耗和手工价格不改。库存及成本按同步后的明细重新推导。")
+                    Text("保存前校验本日及后续库存的可售数量，原剩余、损耗和手工价格不改。存在关联营业、财务或不明确历史时不能保存。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
             }
@@ -253,7 +258,7 @@ private struct TXPurchaseItemsForm: View {
                 Button("添加",action:add).disabled(fruitID.isEmpty || target.lines.count >= 30)
                 TextField("备注",text:$target.remark)
                 Text("采购合计 " + NSDecimalNumber(decimal:target.total).stringValue).bold()
-                Text("至少保留一项商品。更换商品生成新明细身份，原明细删除；采购人、日期不变。仅独立测试采购。").font(.caption)
+                Text("至少保留一项商品。更换商品生成新明细身份，原明细删除；采购人、日期不变。仅独立临时采购。").font(.caption)
                 if preservingStock {
                     Text("剩余库存、损耗、手工成本和零售价不修改；若盘点超过修改后的可售数量，服务器将拒绝保存。")
                         .font(.caption).foregroundColor(.secondary)

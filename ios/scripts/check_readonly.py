@@ -1121,3 +1121,11 @@ assert 'formalMasterCreateReadbackOnly' in vm117
 assert 'private var canCreateMaster' in swift["TXBasicDirectoryView.swift"]
 assert '新增测试商品' not in swift["TXBasicDirectoryView.swift"]
 print("Build 121 formal master creation explicit scope and readback PASS")
+
+# Build 123: independent formal item lifecycle gate and receipt recovery.
+assert 'formal_purchase_items_v62 == true' in swift['TXLedgerV33.swift']
+assert '"purchase_items_v62": "purchase/items-formal-v62"' in swift['CloudAPI.swift']
+assert 'formal ? "purchase_items_v62"' in swift['LedgerViewModel.swift']
+assert 'formal || preservingStock' in swift['LedgerViewModel.swift']
+assert 'model.cachedV33Allows("purchase_items_v62")' in swift['TXPurchaseItemsPanel.swift']
+print("Build 123 formal purchase item lifecycle contract PASS")

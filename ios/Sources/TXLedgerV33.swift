@@ -34,6 +34,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var purchase_plan_edit: Bool? = nil
     var purchase_items: Bool? = nil
     var purchase_inventory_items: Bool? = nil
+    var formal_purchase_items_v62: Bool? = nil
     var business_metadata: Bool? = nil
     var business_counts_v57: Bool? = nil
     var business_details_v58: Bool? = nil
@@ -112,6 +113,11 @@ struct TXLedgerV33Capabilities: Decodable {
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
                 book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
                 business_metadata == true
+        }
+        if feature == "purchase_items_v62" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && (book?.role == "OWNER" || book?.role == "EDITOR") &&
+                formal_purchase_items_v62 == true
         }
         if feature == "purchase_inventory_items" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
@@ -765,7 +771,7 @@ struct TXLedgerV33Proposal: Codable {
                 body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
         }
         guard body.business_metadata == nil else { return false }
-        if ["purchase_items","purchase_inventory_items"].contains(feature) {
+        if ["purchase_items","purchase_inventory_items","purchase_items_v62"].contains(feature) {
             return body.purchase_items?.valid == true && body.purchase_plan_edit == nil &&
                 body.purchase_plan_delete == nil && body.business_linked_reentry == nil &&
                 body.business_linked_delete == nil && body.business_restore == nil &&
@@ -939,7 +945,7 @@ struct TXLedgerV33Receipt: Codable {
                   customer_changes?.isEmpty == true else { return false }
             return true
         }
-        if ["purchase_items","purchase_inventory_items"].contains(feature) {
+        if ["purchase_items","purchase_inventory_items","purchase_items_v62"].contains(feature) {
             guard p.matchesFeature, p.feature == feature, let t = p.body.purchase_items,
                   ["committed","already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -1148,7 +1154,7 @@ struct TXLedgerV33Receipt: Codable {
             guard let target = p.body.business_metadata else { return false }
             return target.readback(snapshot, date: date)
         }
-        if ["purchase_items","purchase_inventory_items"].contains(feature) {
+        if ["purchase_items","purchase_inventory_items","purchase_items_v62"].contains(feature) {
             guard let target = p.body.purchase_items else { return false }
             return target.readback(snapshot, date: date)
         }
