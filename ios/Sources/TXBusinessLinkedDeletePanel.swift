@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Isolated test pilot; no formal ledger mutation. Exact dual-stream preview.
+/// Separate test and formal lifecycle gates; exact dual-stream preview.
 struct TXBusinessLinkedDeletePanel: View {
     @EnvironmentObject private var model: LedgerViewModel
     let recordID: String
@@ -12,8 +12,10 @@ struct TXBusinessLinkedDeletePanel: View {
     @State private var confirm = false
     @State private var message = ""
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+    private var formal: Bool { model.selectedBook?.name.hasPrefix("iOS_TEST_") != true }
+    private var feature: String { model.linkedLifecycleFeature("business_linked_delete") }
     private var eligible: Bool {
-        model.selectedBookID == bookID && TXTestBookAccess.isCandidate(model.selectedBook, account: model.account, offline: model.isUsingCachedAuthorization) &&
+        model.selectedBookID == bookID && model.v34LocalCandidate && model.cachedV33Allows(feature) &&
             model.selectedBook?.role.uppercased() == "OWNER"
     }
     private var recordExists: Bool {
@@ -27,7 +29,7 @@ struct TXBusinessLinkedDeletePanel: View {
     private func verify() async {
         let original = scope
         allowedScope = ""; target = nil
-        guard eligible, await model.v33Capability("business_linked_delete"),
+        guard eligible, await model.v33Capability(feature),
               original == scope, !Task.isCancelled else { return }
         allowedScope = original
     }
@@ -56,11 +58,11 @@ struct TXBusinessLinkedDeletePanel: View {
     }
     var body: some View {
         if eligible && allowedScope == scope {
-            Section("关联营业删除（测试）") {
+            Section(formal ? "删除营业" : "关联营业删除（测试）") {
                 if recordExists {
                     Button("核对删除影响", action: preview).disabled(!active)
                 } else {
-                    Text("原营业已不在当前记录中，请核对上次操作。关联删除后的重新录入尚未开放。")
+                    Text("原营业已不在当前记录中，请核对上次操作。可在营业页查询可重新录入的记录。")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if recordExists, let target {
@@ -70,15 +72,15 @@ struct TXBusinessLinkedDeletePanel: View {
                         .disabled(!active || !target.matches(ledger: model.snapshot, customer: model.customerSnapshot, cursor: model.customerCursor, date: date))
                 }
                 if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
-                Text("仅隔离测试账本；已导入实际账单或存在下游财务、库存历史时禁止操作。V49 会拒绝旧设备重新认领已删除来源。")
+                Text("已导入实际账单或存在下游财务、库存历史时禁止操作。独立凌晨收款保留，旧设备不能重新认领已删除来源。")
                     .font(.caption2).foregroundColor(.secondary)
             }
             .alert("删除营业及其自然日来源？", isPresented: $confirm) {
                 Button("确认删除", role: .destructive) { submit() }
                 Button("取消", role: .cancel) {}
-            } message: { Text("删除原营业，清除所属自然日来源。凌晨金额独立保留；本版暂不支持该类删除后的重新录入。") }
+            } message: { Text("删除原营业，清除所属自然日来源。凌晨金额独立保留；可在营业页查询原记录重新录入。") }
         } else {
-            EmptyView().task(id: scope) { await verify() }
+            EmptyView().task(id: scope + "|" + String(model.permissionRevision)) { await verify() }
         }
     }
 }

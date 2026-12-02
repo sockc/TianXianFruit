@@ -7,6 +7,26 @@ final class TXFormalLedgerAccessTests: XCTestCase {
     private let test = CloudBook(id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
         name: "iOS_TEST_账本", role: "OWNER", deleted: false, purged: false)
     private let account = Account(username: "tester", displayName: "测试", systemRole: "USER")
+    func testV62FormalLinkedLifecycleRequiresSeparateOwnerFlags() throws {
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        var raw: [String: Any] = ["version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false]
+        for feature in ["business_linked_delete_v62", "business_linked_reentry_v62"] {
+            let field = "formal_" + feature
+            let old = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertFalse(old.allows(feature, book: owner))
+            raw[field] = true
+            let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertTrue(cap.allows(feature, book: owner))
+            XCTAssertFalse(cap.allows(feature, book: formal))
+            XCTAssertFalse(cap.allows(feature, book: test))
+            XCTAssertFalse(cap.allows(feature, book: nil))
+            raw["scope"] = "iOS_TEST_"
+            let wrongScope = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertFalse(wrongScope.allows(feature, book: test))
+            raw["scope"] = "formal"
+            raw.removeValue(forKey: field)
+        }
+    }
     func testScopeMustMatchSelectedBook() {
         XCTAssertTrue(TXFormalLedgerAccess.scopeMatches("formal", book: formal))
         XCTAssertFalse(TXFormalLedgerAccess.scopeMatches("iOS_TEST_", book: formal))

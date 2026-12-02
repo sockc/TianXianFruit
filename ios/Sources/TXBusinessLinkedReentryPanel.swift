@@ -137,8 +137,10 @@ struct TXBusinessLinkedReentryPanel: View {
     @State private var working = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var key: String { scope + "|" + date }
+    private var formal: Bool { model.selectedBook?.name.hasPrefix("iOS_TEST_") != true }
+    private var feature: String { model.linkedLifecycleFeature("business_linked_reentry") }
     private var eligible: Bool {
-        TXTestBookAccess.isCandidate(model.selectedBook, account: model.account, offline: model.isUsingCachedAuthorization) &&
+        model.v34LocalCandidate && model.cachedV33Allows(feature) &&
             model.selectedBook?.role.uppercased() == "OWNER"
     }
     private var active: Bool {
@@ -148,7 +150,7 @@ struct TXBusinessLinkedReentryPanel: View {
     private func verify() async {
         let original = key
         allowed = ""; rows = []; selected = nil; message = ""
-        if eligible, await model.v33Capability("business_linked_reentry"), key == original, !Task.isCancelled { allowed = original }
+        if eligible, await model.v33Capability(feature), key == original, !Task.isCancelled { allowed = original }
     }
     private func load() {
         guard active else { return }
@@ -167,7 +169,7 @@ struct TXBusinessLinkedReentryPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if eligible && allowed == key {
-                Button("查询可重新录入的营业（测试）", action: load).disabled(!active)
+                Button(formal ? "查询已删除营业" : "查询可重新录入的营业（测试）", action: load).disabled(!active)
                 ForEach(rows) { item in
                     HStack {
                         Text(item.store_name)
@@ -178,7 +180,7 @@ struct TXBusinessLinkedReentryPanel: View {
                 if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
             }
         }
-        .task(id: key) { await verify() }
+        .task(id: key + "|" + String(model.permissionRevision)) { await verify() }
         .sheet(item: $selected) { item in
             TXBusinessLinkedReentryEditor(target:item,date:date) { target in
                 selected = nil

@@ -520,9 +520,10 @@ private struct BusinessPage: View {
     }
 
     private func requestDeleteRecord(_ row: StoreDailyRow) {
-        guard !model.inlineLedgerEditing, BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
-            record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
-            cachedAuthorization: model.isUsingCachedAuthorization) else { return }
+        guard !model.inlineLedgerEditing,
+              model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
+                cachedAuthorization: model.isUsingCachedAuthorization) else { return }
         openExistingRecord(row)
         if existingRecordID == row.id { existingDeleteMode = true }
     }

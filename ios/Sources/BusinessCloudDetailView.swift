@@ -452,7 +452,9 @@ struct TXInlineBusinessHistory: View {
                     Button("取消", action: onClose).disabled(saving)
                 }
                 Text((record?.payload["store_name"]?.text ?? "") + " · " + date).font(.subheadline)
-                if allowed, target != nil {
+                if model.selectedBook?.name.hasPrefix("iOS_TEST_") != true && model.cachedV33Allows("business_linked_delete_v62") {
+                    TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID)
+                } else if allowed, target != nil {
                     Text("仅已授权且没有关联来源的独立测试营业可删除。").font(.caption).foregroundColor(.secondary)
                     Button("确认删除此营业记录", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.bordered).disabled(saving)

@@ -1275,13 +1275,17 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func linkedLifecycleFeature(_ base: String) -> String {
+        selectedBook?.name.hasPrefix("iOS_TEST_") == true ? base : base + "_v62"
+    }
+
     func v48LinkedDeletePreview(date: String, recordID: String, expectedScope: String) async throws -> TXBusinessLinkedDeleteTarget {
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              v34LocalCandidate,
               selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, lastSyncAt != nil,
               !isBusy, !isCustomerBusy, !isLedgerV33Busy, !v33HasPending,
               let token = accessToken, let book = selectedBookID,
-              await v33Capability("business_linked_delete"),
+              await v33Capability(linkedLifecycleFeature("business_linked_delete")),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
         await refresh(forceFull: true)
@@ -1290,7 +1294,7 @@ extension LedgerViewModel {
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               customerError == nil, customerSyncedAt != nil, customerOvernightCovered,
               customerAPIAvailable, !isCustomerBusy, !isBusy else { throw TXSettlementAtomicError.stale }
-        let target = try await api.v48LinkedDeletePreview(token: token, bookID: book, date: date, recordID: recordID)
+        let target = try await api.v48LinkedDeletePreview(token: token, bookID: book, date: date, recordID: recordID, formal: selectedBook?.name.hasPrefix("iOS_TEST_") != true)
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil, customerError == nil,
               target.record_sync_id == recordID,
@@ -1302,7 +1306,7 @@ extension LedgerViewModel {
     func v48SubmitLinkedDelete(_ target: TXBusinessLinkedDeleteTarget, date: String, expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  v34LocalCandidate,
                   selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, customerError == nil,
                   customerOvernightCovered, customerAPIAvailable, customerSyncedAt != nil,
                   !isBusy, !isCustomerBusy, !v33HasPending,
@@ -1310,18 +1314,18 @@ extension LedgerViewModel {
                   else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_linked_delete = target
-            return try await v33Run(.init(feature: "business_linked_delete", body: body,
+            return try await v33Run(.init(feature: linkedLifecycleFeature("business_linked_delete"), body: body,
                 stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
 
     func v50ReentryCandidates(date: String, expectedScope: String) async throws -> [TXBusinessLinkedReentryTarget] {
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-              TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+              v34LocalCandidate,
               selectedBook?.role.uppercased() == "OWNER", !isBusy, !isCustomerBusy,
               !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
               let token = accessToken, let book = selectedBookID,
-              await v33Capability("business_linked_reentry"),
+              await v33Capability(linkedLifecycleFeature("business_linked_reentry")),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
         await refresh(forceFull: true)
@@ -1330,7 +1334,7 @@ extension LedgerViewModel {
               token == accessToken, errorMessage == nil, customerError == nil,
               customerSyncedAt != nil, customerOvernightCovered, !isUsingCachedAuthorization,
               !isBusy, !isCustomerBusy else { throw TXSettlementAtomicError.stale }
-        let values = try await api.v50ReentryCandidates(token: token, bookID: book, date: date)
+        let values = try await api.v50ReentryCandidates(token: token, bookID: book, date: date, formal: selectedBook?.name.hasPrefix("iOS_TEST_") != true)
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, errorMessage == nil, customerError == nil else { throw TXSettlementAtomicError.stale }
         return values.filter { $0.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date) }
@@ -1339,14 +1343,14 @@ extension LedgerViewModel {
     func v50SubmitReentry(_ target: TXBusinessLinkedReentryTarget, date: String, expectedScope: String) async -> String {
         do {
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
-                  TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization),
+                  v34LocalCandidate,
                   selectedBook?.role.uppercased() == "OWNER", !isBusy, !isCustomerBusy, !v33HasPending,
                   errorMessage == nil, customerError == nil, customerOvernightCovered,
                   target.valid, target.matches(ledger: snapshot, customer: customerSnapshot, cursor: customerCursor, date: date)
                   else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_linked_reentry = target
-            return try await v33Run(.init(feature: "business_linked_reentry", body: body,
+            return try await v33Run(.init(feature: linkedLifecycleFeature("business_linked_reentry"), body: body,
                 stockDrafts: [], priceDrafts: []), recovering: false)
         } catch { return error.localizedDescription }
     }
@@ -1487,12 +1491,13 @@ extension LedgerViewModel {
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&
             cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || (selectedBook?.role == "EDITOR" && p.feature == "basic_create"))
-        guard stillScoped(), writeAllowed || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        let formalLifecycleReadbackOnly = recovering && ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(p.feature) && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
+        guard stillScoped(), writeAllowed || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "关联删除原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1583,7 +1588,7 @@ extension LedgerViewModel {
         guard stillScoped(), receipt.readback(p, snapshot: snapshot, cursor: currentCursor) else {
             return "服务端已提交，等待原操作同步回读；本地草稿保留，不能重复提交"
         }
-        if ["business_linked_delete","business_linked_reentry","business_metadata","business_linked_edit_v61"].contains(p.feature) {
+        if ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_linked_edit_v61"].contains(p.feature) {
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
             await refreshCustomer(forceFull: true)
             guard stillScoped(), errorMessage == nil, customerError == nil, !isCustomerBusy,

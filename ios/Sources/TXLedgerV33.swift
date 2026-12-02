@@ -42,6 +42,8 @@ struct TXLedgerV33Capabilities: Decodable {
     var business_linked_edit_v61: Bool? = nil
     var business_linked_delete: Bool? = nil
     var business_linked_reentry: Bool? = nil
+    var formal_business_linked_delete_v62: Bool? = nil
+    var formal_business_linked_reentry_v62: Bool? = nil
     let inventory_autosave: Bool?
     let daily_generate: Bool
     let profit_save: Bool?
@@ -128,6 +130,11 @@ struct TXLedgerV33Capabilities: Decodable {
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
                 book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
                 purchase_plan_edit == true
+        }
+        if ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(feature) {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" &&
+                (feature == "business_linked_delete_v62" ? formal_business_linked_delete_v62 == true : formal_business_linked_reentry_v62 == true)
         }
         if feature == "business_linked_reentry" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
@@ -777,7 +784,7 @@ struct TXLedgerV33Proposal: Codable {
                 body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
         }
         guard body.purchase_plan_edit == nil else { return false }
-        if feature == "business_linked_reentry" {
+        if ["business_linked_reentry", "business_linked_reentry_v62"].contains(feature) {
             return body.business_linked_reentry?.valid == true && body.business_linked_delete == nil &&
                 body.purchase_plan_delete == nil && body.business_restore == nil && body.business_history == nil &&
                 body.purchase_history == nil && body.basic_edit == nil && body.basic_delete == nil &&
@@ -785,7 +792,7 @@ struct TXLedgerV33Proposal: Codable {
                 body.allocations == nil && body.partner_sync_id == nil && body.expected_balance == nil && body.batch_key == nil
         }
         guard body.business_linked_reentry == nil else { return false }
-        if feature == "business_linked_delete" {
+        if ["business_linked_delete", "business_linked_delete_v62"].contains(feature) {
             return body.business_linked_delete?.valid == true && body.purchase_plan_delete == nil &&
                 body.business_restore == nil && body.business_history == nil && body.purchase_history == nil &&
                 body.basic_edit == nil && body.basic_delete == nil && body.profit_rules == nil &&
@@ -954,7 +961,7 @@ struct TXLedgerV33Receipt: Codable {
                 changes.contains { $0.key == version.id && $0.row_version == version.row_version + 1 && $0.operation == "UPSERT" }
             }
         }
-        if feature == "business_linked_reentry" {
+        if ["business_linked_reentry", "business_linked_reentry_v62"].contains(feature) {
             guard p.matchesFeature, p.feature == feature, let target = p.body.business_linked_reentry,
                   ["committed","already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -972,7 +979,7 @@ struct TXLedgerV33Receipt: Codable {
                     $0.revision == source.natural_revision + 1 }
             }
         }
-        if feature == "business_linked_delete" {
+        if ["business_linked_delete", "business_linked_delete_v62"].contains(feature) {
             guard p.matchesFeature, p.feature == feature, let target = p.body.business_linked_delete,
                   ["committed","already_committed"].contains(status),
                   book_id.lowercased() == p.body.book_id.lowercased(),
@@ -1102,12 +1109,12 @@ struct TXLedgerV33Receipt: Codable {
                   let wanted = customer_cursor, cursor >= wanted else { return false }
             return target.source.sourceMatches(snapshot, date: date, cleared: false)
         }
-        if feature == "business_linked_reentry" {
+        if ["business_linked_reentry", "business_linked_reentry_v62"].contains(feature) {
             guard matches(p), let target = p.body.business_linked_reentry,
                   let wanted = customer_cursor, cursor >= wanted else { return false }
             return target.sourceMatches(snapshot, date: date, restored: true)
         }
-        guard feature == "business_linked_delete", matches(p),
+        guard ["business_linked_delete", "business_linked_delete_v62"].contains(feature), matches(p),
               let target = p.body.business_linked_delete, let wanted = customer_cursor, cursor >= wanted else { return false }
         return target.sourceMatches(snapshot, date: date, cleared: true)
     }
@@ -1149,11 +1156,11 @@ struct TXLedgerV33Receipt: Codable {
             guard let target = p.body.purchase_plan_edit else { return false }
             return target.readback(snapshot, date: date)
         }
-        if feature == "business_linked_reentry" {
+        if ["business_linked_reentry", "business_linked_reentry_v62"].contains(feature) {
             guard let target = p.body.business_linked_reentry else { return false }
             return target.ledgerReadback(snapshot, date: date)
         }
-        if feature == "business_linked_delete" { return true } // exact ledger tombstone; customer readback is separately mandatory
+        if ["business_linked_delete", "business_linked_delete_v62"].contains(feature) { return true } // exact ledger tombstone; customer readback is separately mandatory
         if feature == "purchase_plan_delete" {
             guard let target = p.body.purchase_plan_delete else { return false }
             return target.versions.allSatisfy { version in

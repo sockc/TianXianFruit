@@ -21,6 +21,7 @@ on:
       - feature/ios-v1.0.7-build119-formal-plan
       - feature/ios-v1.0.7-build120-formal-master
       - feature/joint-v1.4.7.139-build121-master-identity
+      - feature/joint-v1.4.7.139-build122-formal-linked-lifecycle
   workflow_dispatch:
     inputs:
       publish_release:
