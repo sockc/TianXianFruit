@@ -123,6 +123,22 @@ struct TXBasicDirectoryView: View {
     @State private var deleteScope = ""
     @State private var deleteSelection: TXBasicEditorSelection?
     @State private var partnerCreateScope = ""
+    @State private var exitSource: TXPartnerExitSourceV63?
+    private var canExit: Bool {
+        kind == .partner && model.cachedV33Allows("partner_exit_v63") &&
+            model.selectedBook?.role == "OWNER" && model.lastSyncAt != nil &&
+            !model.isUsingCachedAuthorization && model.errorMessage == nil &&
+            !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending
+    }
+
+    private func openExit(_ event: SyncEvent) {
+        guard canExit else { return }
+        guard let source = TXPartnerExitSourceV63.make(event.syncId, model: model) else {
+            message = "无法核对启用合伙人、默认规则或原资金中心；暂不能停用。"
+            return
+        }
+        exitSource = source
+    }
     @State private var addingPartner = false
     @State private var partnerName = ""
     @State private var message = ""
@@ -178,7 +194,7 @@ struct TXBasicDirectoryView: View {
     }
     private var rows: [TXBasicDirectoryEntry] {
         TXBasicDirectoryPolicy.entries(model.snapshot, kind: kind, query: query).filter { row in
-            guard kind != .partner, statusFilter != "全部" else { return true }
+            guard statusFilter != "全部" else { return true }
             let state = TXFundDataAdapter.number(model.snapshot.records[kind.rawValue + "|" + row.id]?.payload["enabled"])
             return statusFilter == "启用" ? state == 1 : statusFilter == "停用" ? state == 0 : state != 0 && state != 1
         }
@@ -263,6 +279,11 @@ struct TXBasicDirectoryView: View {
                 selected = TXBasicEditorSelection(event: event, scope: scope)
             }
             .contextMenu {
+                if canExit && TXFundDataAdapter.number(event.payload["enabled"]) == 1 {
+                    Button(role: .destructive) { openExit(event) } label: {
+                        Label("停用退出", systemImage: "person.crop.circle.badge.minus")
+                    }
+                }
                 if editable && event.rowVersion > 0 && row.name != "总价" {
                     Button { selected = TXBasicEditorSelection(event: event, scope: scope) } label: {
                         Label("修改", systemImage: "pencil")
@@ -276,6 +297,9 @@ struct TXBasicDirectoryView: View {
                 if row.name == "总价" { Text("系统总价商品受保护") }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if canExit && TXFundDataAdapter.number(event.payload["enabled"]) == 1 {
+                    Button { openExit(event) } label: { Label("停用", systemImage: "person.crop.circle.badge.minus") }.tint(.orange)
+                }
                 if canDelete && event.rowVersion > 0 && row.name != "总价" {
                     Button(role: .destructive) {
                         deleteSelection = TXBasicEditorSelection(event: event, scope: scope)
@@ -334,6 +358,7 @@ struct TXBasicDirectoryView: View {
             .onChange(of: scope) { _ in
                 selected = nil; deleteSelection = nil; addingPartner = false; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
                 statusFilter = "全部"; statusExpanded = false; showCreateReason = false; verifyingAccess = false
+                exitSource = nil
             }
             .alert("暂不能新增", isPresented: $showCreateReason) {
                 Button("知道了", role: .cancel) {}
@@ -367,6 +392,9 @@ struct TXBasicDirectoryView: View {
                     }.navigationTitle("新增合伙人")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
                 }.navigationViewStyle(.stack)
+            }
+            .sheet(item: $exitSource) { source in
+                TXPartnerExitEditorV63(source: source).environmentObject(model)
             }
             .sheet(item: $selected) { item in
                 TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in save(edit, selection: item) }
@@ -415,7 +443,7 @@ private struct TXBasicDirectoryRowView: View {
             Spacer(minLength: 4)
             if entry.name == "总价" {
                 Text("系统商品").font(.caption2).foregroundColor(.secondary)
-            } else if kind != .partner {
+            } else {
                 let state = TXFundDataAdapter.number(event.payload["enabled"])
                 Text(state == 0 ? "已停用" : state == 1 ? "已启用" : "未知")
                     .font(.caption).foregroundColor(state == 1 ? TXTheme.primary : .secondary)
@@ -427,5 +455,137 @@ private struct TXBasicDirectoryRowView: View {
     var body: some View {
         if editable { Button(action: onEdit) { content }.buttonStyle(.plain) }
         else { content }
+    }
+}
+
+
+/// A frozen view of all current rules. Exit never creates a rule, changes
+/// a rule's owner, or moves the original settlement center.
+struct TXPartnerExitSourceV63: Identifiable {
+    let id: String
+    let name: String
+    let version: Int64
+    let scope: String
+    let cursor: Int64
+    let rules: [TXManagementRuleChange]
+    let names: [String: String]
+
+    @MainActor static func make(_ sid: String, model: LedgerViewModel) -> Self? {
+        guard let account = model.account?.username, let book = model.selectedBookID,
+              let target = model.snapshot.records["partner|" + sid], target.rowVersion > 0,
+              TXFundDataAdapter.number(target.payload["enabled"]) == 1 else { return nil }
+        let people = model.snapshot.records.values.filter {
+            $0.tableName == "partner" && TXFundDataAdapter.number($0.payload["enabled"]) == 1
+        }
+        let allRules = model.snapshot.records.values.filter { $0.tableName == "profit_rule" }
+        var names: [String: String] = [:]
+        var rows: [TXManagementRuleChange] = []
+        for rule in allRules {
+            guard let pid = AndroidNumericIdentity.exact(rule.payload["partner_id"]),
+                  let percent = TXFundDataAdapter.number(rule.payload["percent"]),
+                  let flag = TXFundDataAdapter.number(rule.payload["is_settlement_center"]),
+                  flag == 0 || flag == 1, rule.rowVersion > 0 else { return nil }
+            let matches = people.filter { AndroidNumericIdentity.exact($0.payload["id"]) == pid }
+            guard matches.count == 1, let person = matches.first, names[person.syncId] == nil,
+                  let name = person.payload["name"]?.text, !name.isEmpty else { return nil }
+            names[person.syncId] = name
+            rows.append(.init(sync_id: rule.syncId, expected_row_version: rule.rowVersion,
+                partner_sync_id: person.syncId,
+                percent: String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), percent),
+                center: flag == 1, remove: person.syncId == sid))
+        }
+        guard Set(names.keys) == Set(people.map(\.syncId)), rows.count >= 2,
+              rows.allSatisfy({ $0.value != nil }), rows.filter(\.center).count == 1,
+              let removed = rows.first(where: { $0.remove }), !removed.center,
+              let name = names[sid] else { return nil }
+        return .init(id: sid, name: name, version: target.rowVersion, scope: account + "|" + book,
+                     cursor: model.currentCursor, rules: rows.sorted { $0.id < $1.id }, names: names)
+    }
+
+    func valid(_ changed: [TXManagementRuleChange]) -> Bool {
+        guard changed.count == rules.count, TXManagementRuleChange.valid(changed) else { return false }
+        return rules.allSatisfy { original in
+            changed.contains { row in
+                row.id == original.id && row.expected_row_version == original.expected_row_version &&
+                row.partner_sync_id == original.partner_sync_id && row.center == original.center &&
+                row.remove == original.remove && (!row.remove || row.percent == original.percent)
+            }
+        }
+    }
+}
+
+private struct TXPartnerExitEditorV63: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    @Environment(\.dismiss) private var dismiss
+    let source: TXPartnerExitSourceV63
+    @State private var rules: [TXManagementRuleChange]
+    @State private var busy = false
+    @State private var confirm = false
+    @State private var message = ""
+
+    init(source: TXPartnerExitSourceV63) {
+        self.source = source
+        _rules = State(initialValue: source.rules)
+    }
+    private var total: Decimal {
+        rules.filter { !$0.remove }.compactMap(\.value).reduce(.zero,+)
+    }
+    private var allowed: Bool {
+        !busy && !model.isBusy && !model.isLedgerV33Busy && !model.v33HasPending &&
+        model.cachedV33Allows("partner_exit_v63") && model.currentCursor == source.cursor &&
+        source.scope == (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") &&
+        source.valid(rules)
+    }
+    private func submit() {
+        guard allowed else { return }
+        busy = true
+        let submitted = rules
+        Task {
+            let result = await model.v63RetirePartner(source, rules: submitted)
+            busy = false
+            if result == "服务端提交成功，已同步核对全部变更记录" { dismiss() }
+            else { message = result }
+        }
+    }
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("停用 " + source.name) {
+                    Text("保留历史采购、利润和资金余额，不删除人员。原资金中心不变。")
+                        .font(.caption)
+                    Text("服务端将核对待采购、账单归属、凌晨收款及历史资金；不符合条件会拒绝整个操作。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Section("调整剩余合伙人利润比例") {
+                    ForEach($rules) { $rule in
+                        HStack {
+                            Text(source.names[rule.partner_sync_id] ?? "未知")
+                            Spacer()
+                            if rule.remove { Text("退出").foregroundColor(.secondary) }
+                            else {
+                                if rule.center { Text("资金中心").font(.caption) }
+                                TXFastNumericField(text: $rule.percent, label: "利润比例").frame(width: 85, height: 34)
+                                Text("%")
+                            }
+                        }
+                    }
+                    HStack {
+                        Text("剩余比例合计")
+                        Spacer()
+                        Text(NSDecimalNumber(decimal: total).stringValue + "%").foregroundColor(total == 100 ? TXTheme.primary : .orange)
+                    }
+                }.disabled(busy)
+                Section {
+                    Button("确认停用并同步", role: .destructive) { confirm = true }.disabled(!allowed)
+                    if busy { ProgressView("正在核对历史资金") }
+                    if !message.isEmpty { Text(message).font(.caption).foregroundColor(.orange) }
+                }
+            }.navigationTitle("合伙人退出").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
+            .alert("确认停用该合伙人？", isPresented: $confirm) {
+                Button("取消", role: .cancel) {}
+                Button("停用", role: .destructive, action: submit)
+            } message: { Text("同时保存剩余合伙人利润比例，历史资金不变。当前不提供普通同步恢复。") }
+        }.navigationViewStyle(.stack).interactiveDismissDisabled(busy)
     }
 }

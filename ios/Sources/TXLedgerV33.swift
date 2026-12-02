@@ -17,6 +17,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var formal_rule_set_v63: Bool? = nil
+    var formal_partner_exit_v63: Bool? = nil
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
     var formal_purchase_pending_v63: Bool? = nil
@@ -61,6 +62,10 @@ struct TXLedgerV33Capabilities: Decodable {
         book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
     }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "partner_exit_v63" {
+            return scope == "formal" && book?.role == "OWNER" &&
+                formal_partner_exit_v63 == true && allows("rule_set", book: book)
+        }
         if feature == "purchase_pending_delete_v63" {
             return allows("purchase_pending_v63", book: book) && formal_purchase_pending_delete_v63 == true
         }
@@ -753,6 +758,7 @@ struct TXLedgerV33Body: Codable {
     let lines: [TXLedgerV33Line]?
     let allocations: [TXLedgerV33Allocation]?
     var partner_sync_id: String? = nil
+    var partner_version: Int64? = nil
     var expected_balance: String? = nil
     var batch_key: String? = nil
     var basic_edit: TXBasicEdit? = nil
@@ -785,6 +791,25 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if let version = body.partner_version {
+            guard feature == "rule_set", version > 0, version < Int64.max,
+                  let sid = body.partner_sync_id, !sid.isEmpty,
+                  let rows = body.rule_set, TXManagementRuleChange.valid(rows), rows.count >= 2,
+                  rows.allSatisfy({ $0.expected_row_version > 0 }),
+                  rows.filter(\.remove).count == 1,
+                  rows.first(where: { $0.remove })?.partner_sync_id == sid,
+                  rows.first(where: { $0.remove })?.center == false,
+                  body.basic_edit == nil, body.basic_delete == nil, body.profit_rules == nil,
+                  body.partner_create == nil, body.purchase_history == nil, body.business_history == nil,
+                  body.business_restore == nil, body.purchase_plan_delete == nil, body.purchase_plan_edit == nil,
+                  body.purchase_items == nil, body.business_linked_delete == nil, body.business_metadata == nil,
+                  body.business_counts_v57 == nil, body.business_details_v58 == nil, body.business_unified_v59 == nil,
+                  body.business_linked_edit_v61 == nil, body.business_linked_reentry == nil,
+                  body.pending_lines == nil, body.plan_sync_id == nil, body.plan_version == nil,
+                  body.lines == nil, body.allocations == nil, body.expected_balance == nil, body.batch_key == nil,
+                  stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }
+            return Set(rows.map(\.partner_sync_id)).count == rows.count
+        }
         if feature == "purchase_pending_v63" {
             guard let rows = body.pending_lines, !rows.isEmpty, rows.count <= 30, rows.allSatisfy(\.valid),
                   let version = body.plan_version, version >= 0,
@@ -971,6 +996,11 @@ struct TXLedgerV33Receipt: Codable {
     var customer_cursor: Int64? = nil
     var customer_changes: [CustomerChange]? = nil
     var deletion_operation_id: String? = nil
+    struct PartnerExit: Codable {
+        let sync_id: String
+        let id: Int64
+    }
+    var partner_exit_v63: PartnerExit? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
         if feature == "purchase_pending_v63" {
             guard p.matchesFeature, p.feature == feature,
@@ -1169,7 +1199,15 @@ struct TXLedgerV33Receipt: Codable {
                     changes.first?.sync_id == person.sync_id && changes.first?.row_version == 1 &&
                     changes.first?.operation == "UPSERT"
             }
-            guard let rows = p.body.rule_set, changes.count == rows.count else { return false }
+            guard let rows = p.body.rule_set else { return false }
+            if let version = p.body.partner_version {
+                guard let sid = p.body.partner_sync_id, let retired = partner_exit_v63,
+                      retired.sync_id == sid, retired.id > 0, changes.count == rows.count + 1,
+                      changes.contains(where: { $0.table_name == "partner" && $0.sync_id == sid &&
+                          $0.row_version == version + 1 && $0.operation == "UPSERT" }) else { return false }
+            } else {
+                guard partner_exit_v63 == nil, changes.count == rows.count else { return false }
+            }
             return rows.allSatisfy { rule in changes.contains {
                 $0.table_name == "profit_rule" && $0.sync_id == rule.sync_id &&
                 $0.row_version == rule.expected_row_version + 1 && $0.operation == (rule.remove ? "DELETE" : "UPSERT")
@@ -1396,6 +1434,12 @@ struct TXLedgerV33Receipt: Codable {
         }
         if feature == "rule_set" {
             guard let rules = p.body.rule_set else { return false }
+            if p.body.partner_version != nil {
+                guard let retired = partner_exit_v63,
+                      let person = snapshot.records["partner|" + retired.sync_id],
+                      AndroidNumericIdentity.exact(person.payload["id"]) == retired.id,
+                      TXFundDataAdapter.number(person.payload["enabled"]) == 0 else { return false }
+            }
             return rules.allSatisfy { rule in
                 if rule.remove { return snapshot.records["profit_rule|" + rule.id] == nil }
                 guard let row = snapshot.records["profit_rule|" + rule.id],

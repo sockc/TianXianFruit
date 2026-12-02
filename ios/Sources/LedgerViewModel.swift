@@ -1116,6 +1116,23 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
+    func v63RetirePartner(_ source: TXPartnerExitSourceV63, rules: [TXManagementRuleChange]) async -> String {
+        do {
+            guard source.scope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+                  source.cursor == currentCursor, cachedV33Allows("partner_exit_v63"),
+                  selectedBook?.role == "OWNER", errorMessage == nil, !isBusy,
+                  !isLedgerV33Busy, !v33HasPending,
+                  let fresh = TXPartnerExitSourceV63.make(source.id, model: self),
+                  fresh.version == source.version, fresh.rules == source.rules,
+                  source.valid(rules) else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
+            body.partner_sync_id = source.id
+            body.partner_version = source.version
+            body.rule_set = rules
+            return try await v33Run(.init(feature: "rule_set", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
+
     func v42SubmitLifecycle(partner: TXManagementPartnerCreate? = nil, ruleSet: [TXManagementRuleChange]? = nil,
                             expectedScope: String) async -> String {
         do {
@@ -1524,7 +1541,8 @@ extension LedgerViewModel {
         let writeAllowed = (cap.allows(automatic ? "inventory_auto" : p.feature, book: selectedBook) || unusedDelete) &&
             (!storeStatus || cap.allows("store_status_v62", book: selectedBook)) &&
             (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook)) &&
-            (p.body.pending_lines?.contains(where: { $0.action == "delete" }) != true || cap.allows("purchase_pending_delete_v63", book: selectedBook))
+            (p.body.pending_lines?.contains(where: { $0.action == "delete" }) != true || cap.allows("purchase_pending_delete_v63", book: selectedBook)) &&
+            (p.body.partner_version == nil || cap.allows("partner_exit_v63", book: selectedBook))
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
