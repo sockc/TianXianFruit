@@ -486,7 +486,8 @@ struct TXBusinessV2DraftEditor: View {
         defer { working = false }
         do {
             try await model.submitBusinessV2(request, draft: draft)
-            message = "营业、凌晨来源及费用付款人均已云端回读核对"
+            // This call returns only after both server streams verify.
+            if permitted { onClose(); return }
         } catch { message = error.localizedDescription }
         do { reserved = try TXBusinessV2Outbox().load(scope) }
         catch { storageError = error.localizedDescription }
@@ -498,7 +499,7 @@ struct TXBusinessV2DraftEditor: View {
         defer { working = false }
         do {
             try await model.recoverBusinessV2(reserved)
-            message = "原操作已确认：营业与凌晨来源均回读一致"
+            if permitted { onClose(); return }
         } catch { message = error.localizedDescription }
     }
 
@@ -604,12 +605,12 @@ struct TXBusinessV2DraftEditor: View {
                     Text(prepared.hash).font(.caption2).textSelection(.enabled)
                 }.font(.caption2)
                 #endif
-                Text("尚未发送，不能当作云端营业或结算结果。").font(.caption2).foregroundColor(.orange)
+                if !working { Text("尚未发送，不能当作云端营业或结算结果。").font(.caption2).foregroundColor(.orange) }
             }
             if reserved == nil {
                 Button {
                     prepare()
-                    if prepared != nil && serverAllowed { showSend = true }
+                    if prepared != nil && serverAllowed { confirmSend() }
                 } label: {
                     Text("保存营业记录").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent)

@@ -54,6 +54,7 @@ struct TXDayBar: View {
     @Binding var date: Date
     let label: String
     var allowFuture = true
+    var showStepButtons = true
     @State private var showCalendar = false
     @State private var calendarDraft = Date()
 
@@ -68,11 +69,13 @@ struct TXDayBar: View {
 
     var body: some View {
         HStack(spacing: 5) {
+            if showStepButtons {
             Button { step(-1) } label: {
                 Image(systemName: "chevron.left")
                     .frame(width: 36, height: TXCoreLayout.dateTargetHeight)
                     .contentShape(Rectangle())
             }.accessibilityLabel("上一日")
+            }
             Button {
                 calendarDraft = TXWorkDayPolicy.clamped(date, allowFuture: allowFuture)
                 showCalendar = true
@@ -96,6 +99,7 @@ struct TXDayBar: View {
                                                      vertical: value.translation.height)
                 if days != 0 { step(days) }
             })
+            if showStepButtons {
             Button { step(1) } label: {
                 Image(systemName: "chevron.right")
                     .frame(width: 36, height: TXCoreLayout.dateTargetHeight)
@@ -103,7 +107,10 @@ struct TXDayBar: View {
             }
             .disabled(!allowFuture && BusinessDates.key(date) >= BusinessDates.key(Date()))
             .accessibilityLabel("下一日")
+            }
         }
+        .accessibilityAction(named: Text("上一日")) { step(-1) }
+        .accessibilityAction(named: Text("下一日")) { step(1) }
         .buttonStyle(.plain)
         .sheet(isPresented: $showCalendar) {
             NavigationView {
@@ -162,6 +169,47 @@ struct TXPageDateHeader: View {
             HStack(spacing: 4) {
                 Text(title).font(.headline.bold()).fixedSize()
                 TXDayBar(date: $date, label: title + "日期", allowFuture: allowFuture)
+            }
+        }
+    }
+}
+
+/// Normal page entry does not start any network request.
+struct TXCoreOperatingHeader: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    let title: String
+    @Binding var date: Date
+    var allowFuture = false
+    @State private var showSync = false
+    private var status: String {
+        if model.isBusy { return "同步中" }
+        if model.isUsingCachedAuthorization { return "离线" }
+        if model.errorMessage != nil { return "同步异常" }
+        guard let time = model.lastSyncAt else { return "待同步" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return "✓ 已同步 " + formatter.string(from: time)
+    }
+    var body: some View {
+        HStack(spacing: 6) {
+            TXDayBar(date: $date, label: title + "日期", allowFuture: allowFuture, showStepButtons: false)
+            Button { showSync = true } label: {
+                Text(status).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundColor(model.errorMessage != nil || model.isUsingCachedAuthorization ? .orange : TXTheme.primary)
+                    .padding(.horizontal, 8).padding(.vertical, 7)
+                    .background(TXTheme.primary.opacity(0.09), in: Capsule())
+            }.buttonStyle(.plain)
+            .accessibilityLabel("查看同步状态")
+            .popover(isPresented: $showSync) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(model.selectedBook?.name ?? "当前账本").font(.headline)
+                    TXCloudSyncStatusBar()
+                    Button("立即同步") {
+                        showSync = false
+                        Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await model.refreshCustomer() }
+                    }.disabled(model.isBusy)
+                    Button("关闭") { showSync = false }
+                }.padding(16).frame(minWidth: 240)
             }
         }
     }

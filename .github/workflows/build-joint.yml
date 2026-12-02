@@ -28,6 +28,7 @@ on:
       - feature/joint-v1.4.7.140-build126-sync-recovery
       - feature/joint-v1.4.7.140-build127-daily-ui
       - feature/joint-v1.4.7.140-build128-android-entry-ui
+      - feature/joint-v1.4.7.140-build129-core-entry
   workflow_dispatch:
     inputs:
       publish_release:

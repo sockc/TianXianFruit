@@ -531,7 +531,9 @@ assert '.frame(minHeight: 40)' in dashboard_ui
 assert 'static let header = Color(UIColor.secondarySystemGroupedBackground)' in swift["AndroidStyleShell.swift"]
 assert 'TXBusinessReceiptSummaryView(lines: lines)' in swift["BusinessLocalEntryView.swift"]
 assert 'Section(header: Text("营业日期、位置与时间"))' in swift["BusinessLocalEntryView.swift"]
-assert 'Picker("类型", selection: $purchaseType)' in swift["PurchaseWorkspaceEditorView.swift"]
+assert 'Text("完成已有计划")' in swift["PurchaseWorkspaceEditorView.swift"]
+assert 'initialLines?.contains { $0.sourcePlanItemSyncID != nil }' in swift["PurchaseWorkspaceEditorView.swift"]
+assert 'Picker("类型", selection: $purchaseType)' not in swift["PurchaseWorkspaceEditorView.swift"]
 assert (root.parent / "scripts" / "generate_app_icon.swift").exists()
 assert (root.parent / "Assets.xcassets" / "AppIcon.appiconset" / "Contents.json").exists()
 import json
@@ -631,8 +633,8 @@ print("V1.0.0 RC7 PASS: test-only partner rename and read-only rule directory")
 
 assert '@Published var workDate = Date()' in swift["LedgerViewModel.swift"]
 assert 'TXWorkDayPolicy.swipeDays' in swift["AndroidStyleShell.swift"]
-assert 'TXPageDateHeader(title: "营业", date: $model.workDate)' in swift["Views.swift"]
-assert 'TXPageDateHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
+assert 'TXCoreOperatingHeader(title: "营业", date: $model.workDate' in swift["Views.swift"]
+assert 'TXCoreOperatingHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
 assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
 assert tuple(map(int, marketing_versions[0].split("."))) >= (1, 0, 1)
@@ -1155,9 +1157,9 @@ assert views127.index("TXBusinessLinkedReentryPanel(date: selectedKey)") < views
 assert "if try outbox.load(scope) != nil" in views127
 assert "if try TXBusinessV2DraftStore.load(scope) != nil" in views127
 purchase127 = swift["PurchaseWorkspaceView.swift"]
-assert "dailyOrderCard(order)" in purchase127
-assert "TXCompactPurchaseOrderCard(order: order)" in purchase127
+assert "dailyOrderSection" not in purchase127
 history128 = swift["TXRecentLedgerHistory.swift"]
+assert "selectedAndPreviousDays(" in history128
 assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in history128
 assert "ForEach(detail.items)" in history128
 assert "detail.status != .matched" in history128
@@ -1171,3 +1173,17 @@ assert 'TXCompactPurchaseOrderCard(order: order)' in history128
 assert '保存营业记录' in v2editor
 assert 'Capsule().stroke' in settlement_ui
 print("Build 128 Android-style compact input and history presentation PASS")
+
+# Build 129: keep canonical validation and scoped persistence behind fewer taps.
+assert 'line.unitPrice = (try? PurchaseDraftPolicy.unitPriceForExactLineTotal(raw, line: line)) ?? ""' in purchase_editor_ui
+assert 'UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)' in purchase_editor_ui
+assert 'account.lowercased() + "|" + bookID.lowercased()' in purchase_editor_ui
+assert 'Task { await submitPurchase(draft) }' in purchase127
+assert 'workspace.save(item, account: account, bookID: bookID)' in purchase127
+assert 'try workspace.reserve(' in purchase127
+assert 'func nextField()' in swift["FastEntryFields.swift"]
+assert 'if permitted { onClose(); return }' in v2editor
+assert '.task(id: previewKey)' in settlement86
+assert 'savedRatio(row.id)' in settlement86
+assert 'AndroidNumericIdentity.exact($0.payload["partner_id"]) == partnerID' in settlement86
+print("Build 129 unified history, exact inline totals, scoped buyer preference, verified close and read-only auto preview PASS")

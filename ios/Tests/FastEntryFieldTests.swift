@@ -30,6 +30,18 @@ final class FastEntryFieldTests: XCTestCase {
         XCTAssertEqual(first.quantity, "1", "Fast-entry must not rewrite saved drafts")
     }
 
+    func testInlineTotalUsesExactExistingPricePolicy() throws {
+        var item = PurchaseDraftLine.blank()
+        item.fruitSyncID = "fruit-id"; item.fruitName = "苹果"; item.quantity = "3"
+        let price = try PurchaseDraftPolicy.unitPriceForExactLineTotal("30", line: item)
+        XCTAssertEqual(Decimal(string: price), Decimal(10))
+        XCTAssertThrowsError(try PurchaseDraftPolicy.unitPriceForExactLineTotal("10", line: item))
+        item.unitPrice = ""
+        XCTAssertThrowsError(try PurchaseDraftPolicy.total([item]))
+        item.fruitName = "总价"
+        XCTAssertThrowsError(try PurchaseDraftPolicy.unitPriceForExactLineTotal("30", line: item))
+    }
+
     func testReceiptsStillRequireValidPrecisionAndMultiCollectorIdentity() throws {
         let single = BusinessCollectorDraftLine(partnerSyncID: "a",
                                                  wechat: "10", alipay: "0",

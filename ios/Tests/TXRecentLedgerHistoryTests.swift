@@ -76,8 +76,11 @@ final class TXRecentLedgerHistoryTests: XCTestCase {
              "2026-11-14", "2026-11-09", "2026-11-03", "2026-10-29"])
         XCTAssertEqual(groups.first?.rows.count, 2)
         XCTAssertEqual(groups.first?.rows.reduce(0) { $0 + $1.totalCost }, 160)
-        XCTAssertEqual(rows.filter { $0.date == "2026-11-25" }.count, 1,
-                       "The selected day's orders stay in the existing top section")
+        let unified = TXRecentLedgerHistoryPolicy.selectedAndPreviousDays(rows, selectedDate: "2026-11-25", date: { $0.date })
+        XCTAssertEqual(unified.map(\.date), ["2026-11-25"] + groups.map(\.date))
+        XCTAssertEqual(unified.first?.rows.map(\.id), ["selected"])
+        XCTAssertEqual(unified.count, 8)
+        XCTAssertEqual(Set(unified.flatMap { $0.rows.map(\.id) }).count, unified.reduce(0) { $0 + $1.rows.count })
     }
 
     func testEmptyAndEarlyHistoryNeverInventsDays() {

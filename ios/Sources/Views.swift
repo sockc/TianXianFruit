@@ -77,7 +77,10 @@ private struct DashboardView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                compactBookBar
+                if model.books.count != 1 || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true ||
+                    (selectedTab != .purchase && selectedTab != .business) {
+                    compactBookBar
+                }
                 Group {
                     switch selectedTab {
                     case .home: HomePage(selectedTab: $selectedTab)
@@ -735,7 +738,7 @@ private struct BusinessPage: View {
                 }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
                     .contextMenu {
                         Button { openExistingRecord(row) } label: { Label("载入营业记录", systemImage: "pencil") }
-                        if BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                        if model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
                             record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
                             cachedAuthorization: model.isUsingCachedAuthorization) {
                             Button(role: .destructive) { requestDeleteRecord(row) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
@@ -853,12 +856,12 @@ private struct BusinessPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 7) {
-                if !showLocalEntry && v2EditorScope == nil {
-                    TXPageDateHeader(title: "营业", date: $model.workDate)
-                        .disabled(existingRecordID != nil)
-                    TXCloudSyncStatusBar().disabled(existingRecordID != nil)
-                    businessWeatherStrip
-                } else if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
+                TXCoreOperatingHeader(title: "营业", date: $model.workDate)
+                    .disabled(showLocalEntry || v2EditorScope != nil || existingRecordID != nil)
+                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
+                    TXCloudSyncStatusBar().disabled(model.inlineLedgerEditing)
+                }
+                if !showLocalEntry && v2EditorScope == nil { businessWeatherStrip }
                 if let recordID = existingRecordID {
                     businessRecordList
                     TXInlineBusinessHistory(recordID: recordID, bookID: model.selectedBookID ?? "",
@@ -870,6 +873,7 @@ private struct BusinessPage: View {
                         onClose: closeBusinessEditor)
                         .environmentObject(model)
                 } else if let scope = v2EditorScope {
+                    businessRecordList
                     TXBusinessV2DraftEditor(scope: scope, onClose: closeV2)
                         .environmentObject(model).id(scope.id)
                 } else {

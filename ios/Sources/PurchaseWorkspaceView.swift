@@ -397,16 +397,7 @@ struct PurchaseWorkspaceView: View {
     }
 
     private var dateHeader: some View {
-        HStack(spacing: 6) {
-            TXPageDateHeader(title: "采购", date: $model.workDate, allowFuture: true)
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .disabled(model.isBusy)
-            .accessibilityLabel("同步采购")
-        }
+        TXCoreOperatingHeader(title: "采购", date: $model.workDate, allowFuture: true)
     }
 
     private var metrics: some View {

@@ -317,13 +317,34 @@ struct TXDailySettlement092Panel: View {
     private var previewKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", date,
          String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
-         String(model.isUsingCachedAuthorization), String(model.errorMessage != nil)].joined(separator: "|")
+         String(model.isUsingCachedAuthorization), String(model.errorMessage != nil),
+         String(model.isBusy)].joined(separator: "|")
     }
 
     private var currentResult: TXDailySettlement092Policy.Report? {
         guard resultKey == previewKey, !model.isUsingCachedAuthorization,
               model.errorMessage == nil, !model.isBusy else { return nil }
         return result
+    }
+
+    private func calculatePreview() {
+        result = nil; resultKey = ""
+        guard !model.isBusy, model.lastSyncAt != nil, !model.isUsingCachedAuthorization,
+              model.errorMessage == nil else { return }
+        result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)
+        resultKey = previewKey
+    }
+
+    // Display only a uniquely matched saved share, never infer from rounded money.
+    private func savedRatio(_ partnerID: Int64) -> String? {
+        let matches = model.snapshot.records.values.filter {
+            $0.tableName == "profit_distribution" && !$0.isDeletion &&
+            $0.payload["date"]?.text == date &&
+            AndroidNumericIdentity.exact($0.payload["partner_id"]) == partnerID
+        }
+        guard matches.count == 1, let ratio = matches[0].payload["ratio"]?.decimal,
+              ratio.isFinite, ratio >= 0, ratio <= 1 else { return nil }
+        return (ratio * 100).formatted(.number.precision(.fractionLength(0...2))) + "%"
     }
 
     private func amount(_ name: String, _ value: Double) -> some View {
@@ -362,10 +383,7 @@ struct TXDailySettlement092Panel: View {
             HStack(spacing: 5) {
                 Text("当日结算预览").font(.subheadline.bold())
                 Spacer()
-                Button("计算预览") {
-                    result = TXDailySettlement092Policy.evaluate(model.snapshot, date: date)
-                    resultKey = previewKey
-                }
+                Button("重新核对", action: calculatePreview)
                 .font(.caption.bold())
                 .buttonStyle(.bordered)
                 .disabled(model.isBusy || model.lastSyncAt == nil || model.isUsingCachedAuthorization || model.errorMessage != nil)
@@ -393,7 +411,12 @@ struct TXDailySettlement092Panel: View {
                     sectionTitle("利润分配（已保存份额）")
                     ForEach(result.rows) { row in
                         HStack(spacing: 6) {
-                            Text(row.name).font(.subheadline)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(row.name).font(.subheadline.bold())
+                                if let ratio = savedRatio(row.id) {
+                                    Text(ratio).font(.caption).foregroundColor(.secondary)
+                                }
+                            }
                             Spacer(minLength: 3)
                             Text((row.profit > 0 ? "+" : "") + row.profit.formatted(.number.precision(.fractionLength(0...2))))
                                 .font(.subheadline.bold())
@@ -475,7 +498,10 @@ struct TXDailySettlement092Panel: View {
         .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 8))
-        .onChange(of: previewKey) { _ in result = nil; resultKey = ""; showRowDetails = false }
+        .task(id: previewKey) {
+            showRowDetails = false
+            calculatePreview()
+        }
     }
 
     private func tile(_ label: String, _ value: Double) -> some View {
