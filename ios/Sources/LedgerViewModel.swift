@@ -1528,7 +1528,7 @@ extension LedgerViewModel {
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
-        let formalRuleReadbackOnly = recovering && ["profit_rules","basic_delete","basic_partner"].contains(p.feature) && cap.scope == "formal" &&
+        let formalRuleReadbackOnly = recovering && ["profit_rules","basic_delete","basic_partner","rule_set"].contains(p.feature) && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let formalCountsReadbackOnly = recovering && p.feature == "business_counts_v57" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")

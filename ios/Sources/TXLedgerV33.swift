@@ -16,6 +16,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var formal_profit_rules_v56: Bool? = nil
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
+    var formal_rule_set_v63: Bool? = nil
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
     var formal_purchase_pending_v63: Bool? = nil
@@ -200,6 +201,10 @@ struct TXLedgerV33Capabilities: Decodable {
                 atomic && idempotency && operation_lookup && scope == "iOS_TEST_" &&
                 book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
                 purchase_history == true
+        }
+        if feature == "rule_set", scope == "formal" {
+            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_rule_set_v63 == true
         }
         if feature == "partner_create" || feature == "rule_set" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&

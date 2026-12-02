@@ -196,7 +196,8 @@ struct TXProfitRuleDirectoryView: View {
         .task(id: accessKey + "|" + String(model.permissionRevision)) { await verify() }
         .onChange(of: scope) { _ in editing = false; lifecycleEditing = false; authorizedScope = ""; lifecycleScope = ""; message = "" }
         .sheet(isPresented: $lifecycleEditing) {
-            TXProfitRuleLifecycleEditor(scope: scope, snapshot: model.snapshot) { values, original in
+            TXProfitRuleLifecycleEditor(scope: scope, snapshot: model.snapshot,
+                formal: model.selectedBook?.name.hasPrefix("iOS_TEST_") == false) { values, original in
                 lifecycleEditing = false
                 guard original == scope, canManageRules else { return }
                 Task {
@@ -213,17 +214,19 @@ private struct TXProfitRuleLifecycleEditor: View {
     @Environment(\.dismiss) private var dismiss
     let scope: String
     let people: [SyncEvent]
+    let formal: Bool
+    let originalCenter: String?
     let onSave: ([TXManagementRuleChange], String) -> Void
     @State private var rows: [TXManagementRuleChange]
     @State private var selectedPartner = ""
     @State private var confirm = false
     let complete: Bool
 
-    init(scope: String, snapshot: ReadOnlySnapshot,
+    init(scope: String, snapshot: ReadOnlySnapshot, formal: Bool = false,
          onSave: @escaping ([TXManagementRuleChange], String) -> Void) {
-        self.scope = scope; self.onSave = onSave
+        self.scope = scope; self.onSave = onSave; self.formal = formal
         let persons = snapshot.records.values.filter { $0.tableName == "partner" &&
-            TXFundDataAdapter.number($0.payload["enabled"]) == 1 }
+            (formal || TXFundDataAdapter.number($0.payload["enabled"]) == 1) }
         people = persons.sorted { ($0.payload["name"]?.text ?? "") < ($1.payload["name"]?.text ?? "") }
         let existing = snapshot.records.values.filter { $0.tableName == "profit_rule" }
         let inputs = existing.compactMap { event -> TXManagementRuleChange? in
@@ -237,13 +240,26 @@ private struct TXProfitRuleLifecycleEditor: View {
                 partner_sync_id: person.syncId, percent: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), percent),
                 center: flag == 1, remove: false)
         }
-        complete = inputs.count == existing.count
+        let centers = inputs.filter(\.center)
+        originalCenter = centers.count == 1 ? centers.first?.id : nil
+        complete = inputs.count == existing.count && (!formal || centers.count == 1)
         _rows = State(initialValue: inputs.sorted { $0.id < $1.id })
     }
     private var candidates: [SyncEvent] {
-        people.filter { person in !rows.contains { $0.partner_sync_id == person.syncId } }
+        people.filter { person in
+            TXFundDataAdapter.number(person.payload["enabled"]) == 1 &&
+                !rows.contains { $0.partner_sync_id == person.syncId && !$0.remove }
+        }
     }
     private var total: Decimal { rows.filter { !$0.remove }.compactMap(\.value).reduce(Decimal.zero,+) }
+    private var validGroup: Bool {
+        guard complete, TXManagementRuleChange.valid(rows) else { return false }
+        if !formal { return true }
+        let enabled = Set(people.filter { TXFundDataAdapter.number($0.payload["enabled"]) == 1 }.map(\.syncId))
+        let kept = rows.filter { !$0.remove }
+        return Set(kept.map(\.partner_sync_id)) == enabled &&
+            kept.first(where: { $0.center })?.id == originalCenter
+    }
     private func add() {
         guard complete, candidates.contains(where: { $0.syncId == selectedPartner }), rows.count < 200 else { return }
         rows.append(.init(sync_id: UUID().uuidString.lowercased(), expected_row_version: 0,
@@ -251,12 +267,12 @@ private struct TXProfitRuleLifecycleEditor: View {
         selectedPartner = ""
     }
     private func toggleRemove(_ id: String) {
-        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = rows.firstIndex(where: { $0.id == id }), !formal || id != originalCenter else { return }
         if rows[index].expected_row_version == 0 { rows.remove(at: index) }
         else { rows[index].remove.toggle() }
     }
     private func chooseCenter(_ id: String) {
-        guard rows.contains(where: { $0.id == id && !$0.remove }) else { return }
+        guard !formal, rows.contains(where: { $0.id == id && !$0.remove }) else { return }
         for index in rows.indices { rows[index].center = rows[index].id == id }
     }
     var body: some View {
@@ -270,6 +286,7 @@ private struct TXProfitRuleLifecycleEditor: View {
                             Spacer()
                             Button(row.remove ? "撤销删除" : "删除") { toggleRemove(row.id) }
                                 .buttonStyle(.borderless).foregroundColor(.red)
+                                .disabled(formal && row.id == originalCenter)
                         }
                         if row.remove {
                             Text("保存后删除").font(.caption).foregroundColor(.red)
@@ -280,7 +297,7 @@ private struct TXProfitRuleLifecycleEditor: View {
                                 Text("%")
                                 Button { chooseCenter(row.id) } label: {
                                     Label("资金中心", systemImage: row.center ? "checkmark.circle.fill" : "circle")
-                                }.buttonStyle(.borderless)
+                                }.buttonStyle(.borderless).disabled(formal)
                             }
                         }
                     }
@@ -294,13 +311,16 @@ private struct TXProfitRuleLifecycleEditor: View {
                 }
                 Text("合计 " + NSDecimalNumber(decimal: total).stringValue + "% · 须为100%，保留一个资金中心")
                     .font(.caption)
+                if formal {
+                    Text("保留原资金中心，启用合伙人必须全部具有规则；历史利润分配不变。").font(.caption2).foregroundColor(.secondary)
+                }
                 Button("保存全部规则") { confirm = true }
-                    .disabled(!complete || !TXManagementRuleChange.valid(rows))
+                    .disabled(!validGroup)
             }
             .navigationTitle("利润规则管理")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .confirmationDialog("确认保存全部规则及删除项？", isPresented: $confirm, titleVisibility: .visible) {
-                Button("确认保存") { if complete && TXManagementRuleChange.valid(rows) { onSave(rows, scope) } }
+                Button("确认保存") { if validGroup { onSave(rows, scope) } }
                 Button("取消", role: .cancel) {}
             }
         }.navigationViewStyle(.stack)
