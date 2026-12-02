@@ -126,6 +126,10 @@ struct TXBasicDirectoryView: View {
     @State private var addingPartner = false
     @State private var partnerName = ""
     @State private var message = ""
+    @State private var statusExpanded = false
+    @State private var statusFilter = "全部"
+    @State private var showCreateReason = false
+    @State private var verifyingAccess = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var editable: Bool {
         TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: authorizedScope,
@@ -135,6 +139,8 @@ struct TXBasicDirectoryView: View {
     }
     private func verifyAccess() async {
         let original = scope
+        verifyingAccess = true
+        defer { if scope == original { verifyingAccess = false } }
         authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
         let pristineDeletion = await model.v33Capability("basic_delete")
         let deletion = pristineDeletion || (kind != .partner && model.cachedV33Allows("basic_delete_unused_v62"))
@@ -171,7 +177,27 @@ struct TXBasicDirectoryView: View {
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
     }
     private var rows: [TXBasicDirectoryEntry] {
-        TXBasicDirectoryPolicy.entries(model.snapshot, kind: kind, query: query)
+        TXBasicDirectoryPolicy.entries(model.snapshot, kind: kind, query: query).filter { row in
+            guard kind != .partner, statusFilter != "全部" else { return true }
+            let state = TXFundDataAdapter.number(model.snapshot.records[kind.rawValue + "|" + row.id]?.payload["enabled"])
+            return statusFilter == "启用" ? state == 1 : statusFilter == "停用" ? state == 0 : state != 0 && state != 1
+        }
+    }
+
+    private var createTitle: String {
+        switch kind {
+        case .fruit: return "新增商品"
+        case .store: return "新增位置"
+        case .partner: return "新增合伙人"
+        }
+    }
+
+    private func createRecord() {
+        guard canCreateMaster || canCreatePartner else { showCreateReason = true; return }
+        if kind == .partner { partnerName = ""; addingPartner = true; return }
+        let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(),
+            rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
+        selected = TXBasicEditorSelection(event: event, scope: scope)
     }
 
     private var accessKey: String {
@@ -191,41 +217,34 @@ struct TXBasicDirectoryView: View {
 
     @ViewBuilder private var statusSection: some View {
         Section {
-            if let book = model.selectedBook {
-                Text(book.name).font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text(model.selectedBook?.name ?? "未选择账本").font(.caption)
+                Spacer()
+                if verifyingAccess { ProgressView().controlSize(.small) }
+                else {
+                    Text(model.isUsingCachedAuthorization || model.errorMessage != nil ? "缓存资料" :
+                         (canCreateMaster || canCreatePartner || editable || canDelete ? "可管理" : "只读"))
+                        .font(.caption).foregroundColor(editable ? TXTheme.primary : .secondary)
+                }
             }
-            if model.lastSyncAt == nil {
-                Text("尚未同步资料").font(.caption).foregroundColor(.orange)
-            } else if model.isUsingCachedAuthorization || model.errorMessage != nil {
-                Text("当前显示缓存资料").font(.caption).foregroundColor(.orange)
-            }
-            Text(statusText).font(.caption).foregroundColor(.secondary)
             HStack(spacing: 12) {
                 Label("新增", systemImage: (canCreateMaster || canCreatePartner) ? "checkmark.circle" : "lock")
                 Label("修改", systemImage: editable ? "checkmark.circle" : "lock")
                 Label("删除", systemImage: canDelete ? "checkmark.circle" : "lock")
             }.font(.caption2).foregroundColor(.secondary)
-            if !canCreateMaster && !canCreatePartner && !editable && !canDelete &&
-                model.lastSyncAt != nil && !model.isUsingCachedAuthorization && model.errorMessage == nil {
-                Text("当前账本未取得相关写入授权，或历史资料受保护。请核对服务器版本与账本成员权限。")
-                    .font(.caption2).foregroundColor(.orange)
-            }
-            if canDelete {
-                Text("仅可申请删除未引用资料；服务端核对现有及历史关联。已有历史时优先停用。")
-                    .font(.caption2).foregroundColor(.secondary)
-            }
-            if kind == .partner {
-                if canCreatePartner {
-                    Button("新增合伙人") { partnerName = ""; addingPartner = true }
+            DisclosureGroup("权限与操作说明", isExpanded: $statusExpanded) {
+                Text(statusText).font(.caption).foregroundColor(.secondary)
+                if canDelete {
+                    Text("仅可申请删除未引用资料；有关联历史时优先停用。").font(.caption2).foregroundColor(.secondary)
                 }
+            }.font(.caption)
+            if kind != .partner {
+                Picker("状态", selection: $statusFilter) {
+                    ForEach(["全部", "启用", "停用", "未知"], id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented)
+            } else {
                 NavigationLink(destination: TXProfitRuleDirectoryView()) {
-                    Label("利润分配规则", systemImage: "chart.pie")
-                }
-            }
-            if canCreateMaster {
-                Button(kind == .fruit ? "新增商品" : "新增位置") {
-                    let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(), rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
-                    selected = TXBasicEditorSelection(event: event, scope: scope)
+                    Label("利润分配", systemImage: "chart.pie")
                 }
             }
             if model.v33HasPending {
@@ -233,9 +252,7 @@ struct TXBasicDirectoryView: View {
                     Task { message = await model.v33Recover(); await verifyAccess() }
                 }.disabled(model.isBusy || model.isLedgerV33Busy)
             }
-            if !message.isEmpty {
-                Text(message).font(.caption).foregroundColor(.secondary)
-            }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
     }
 
@@ -244,6 +261,19 @@ struct TXBasicDirectoryView: View {
             TXBasicDirectoryRowView(kind: kind, entry: row, event: event,
                 editable: editable && event.rowVersion > 0 && row.name != "总价") {
                 selected = TXBasicEditorSelection(event: event, scope: scope)
+            }
+            .contextMenu {
+                if editable && event.rowVersion > 0 && row.name != "总价" {
+                    Button { selected = TXBasicEditorSelection(event: event, scope: scope) } label: {
+                        Label("修改", systemImage: "pencil")
+                    }
+                }
+                if canDelete && event.rowVersion > 0 && row.name != "总价" {
+                    Button(role: .destructive) { deleteSelection = TXBasicEditorSelection(event: event, scope: scope) } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                }
+                if row.name == "总价" { Text("系统总价商品受保护") }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if canDelete && event.rowVersion > 0 && row.name != "总价" {
@@ -303,6 +333,12 @@ struct TXBasicDirectoryView: View {
             .task(id: accessKey + "|" + String(model.permissionRevision)) { await verifyAccess() }
             .onChange(of: scope) { _ in
                 selected = nil; deleteSelection = nil; addingPartner = false; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
+                statusFilter = "全部"; statusExpanded = false; showCreateReason = false; verifyingAccess = false
+            }
+            .alert("暂不能新增", isPresented: $showCreateReason) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text(verifyingAccess ? "正在核验权限，请同步后重试。" : statusText + " 新增还需服务端授权及相关安卓设备满足版本要求。")
             }
             .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
                 set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in
@@ -335,7 +371,11 @@ struct TXBasicDirectoryView: View {
                 TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in save(edit, selection: item) }
             }
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button(action: createRecord) {
+                        Label(createTitle, systemImage: (canCreateMaster || canCreatePartner) ? "plus" : "lock")
+                            .labelStyle(.iconOnly)
+                    }.accessibilityLabel(createTitle)
                     Button {
                         Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await verifyAccess() }
                     } label: { Image(systemName: "arrow.clockwise") }
@@ -354,7 +394,7 @@ private struct TXBasicDirectoryRowView: View {
 
     private var subtitle: String {
         switch kind {
-        case .fruit: return event.payload["default_unit"]?.text ?? ""
+        case .fruit: return "默认单位 " + (event.payload["default_unit"]?.text ?? "未知")
         case .store:
             let address = event.payload["address"]?.text ?? ""
             let start = event.payload["default_start_time"]?.text ?? ""
@@ -365,17 +405,26 @@ private struct TXBasicDirectoryRowView: View {
         }
     }
 
-    var body: some View {
+    private var content: some View {
         HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.name)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.name).font(.body.weight(.medium)).foregroundColor(.primary)
                 if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundColor(.secondary) }
             }
-            Spacer()
-            if TXFundDataAdapter.number(event.payload["enabled"]) == 0 {
-                Text("已停用").font(.caption).foregroundColor(.orange)
+            Spacer(minLength: 4)
+            if entry.name == "总价" {
+                Text("系统商品").font(.caption2).foregroundColor(.secondary)
+            } else if kind != .partner {
+                let state = TXFundDataAdapter.number(event.payload["enabled"])
+                Text(state == 0 ? "已停用" : state == 1 ? "已启用" : "未知")
+                    .font(.caption).foregroundColor(state == 1 ? TXTheme.primary : .secondary)
             }
-            if editable { Button("编辑", action: onEdit).font(.caption).buttonStyle(.borderless) }
-        }
+            if editable { Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary) }
+        }.frame(minHeight: 38).contentShape(Rectangle())
+    }
+
+    var body: some View {
+        if editable { Button(action: onEdit) { content }.buttonStyle(.plain) }
+        else { content }
     }
 }

@@ -90,18 +90,66 @@ struct TXProfitRuleDirectoryView: View {
         editing = true
     }
     private var report: TXProfitRuleReadout { TXProfitRuleReadout.inspect(model.snapshot) }
+    private var editedTotal: Decimal? {
+        let parsed = rules.compactMap { Decimal(string: $0.percent, locale: Locale(identifier: "en_US_POSIX")) }
+        return parsed.count == rules.count ? parsed.reduce(.zero, +) : nil
+    }
+    private func saveInlineRules() {
+        guard editorScope == scope, canEdit, TXManagementRule.valid(rules) else { return }
+        let original = editorScope, values = rules
+        editing = false
+        Task {
+            let result = await model.v42SubmitManagement(rules: values, expectedScope: original)
+            if original == scope { message = result; await verify() }
+        }
+    }
+    @ViewBuilder private var inlineRules: some View {
+        Section("修改默认比例") {
+            ForEach($rules) { $rule in
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(report.rows.first { $0.id == rule.sync_id }?.partner ?? "合伙人")
+                        if rule.center { Text("资金中心").font(.caption2).foregroundColor(TXTheme.primary) }
+                    }
+                    Spacer()
+                    TXFastNumericField(text: $rule.percent, label: "利润比例").frame(width: 92, height: 34)
+                    Text("%")
+                    if !historicalRatiosOnly {
+                        Button {
+                            guard !historicalRatiosOnly else { return }
+                            let id = rule.sync_id
+                            for i in rules.indices { rules[i].center = rules[i].sync_id == id }
+                        } label: { Image(systemName: rule.center ? "checkmark.circle.fill" : "circle") }
+                        .buttonStyle(.borderless).disabled(historicalRatiosOnly).accessibilityLabel("选择资金中心")
+                    }
+                }
+            }
+            HStack {
+                Text("比例合计")
+                Spacer()
+                Text(editedTotal.map { NSDecimalNumber(decimal: $0).stringValue + "%" } ?? "待核对")
+                    .font(.headline).foregroundColor(editedTotal == Decimal(100) ? TXTheme.primary : .orange)
+            }
+            if historicalRatiosOnly {
+                Text("只修改默认比例，原资金中心和历史已分配利润不变。").font(.caption2).foregroundColor(.secondary)
+            }
+            Button("保存并同步", action: saveInlineRules)
+                .disabled(!TXManagementRule.valid(rules) || editorScope != scope || !canEdit)
+            Button("取消修改", role: .cancel) { editing = false; rules = [] }
+        }
+    }
     var body: some View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")
                 Text(canEdit ? (historicalRatiosOnly ? "历史日期须有完整已保存利润分配。仅修改默认比例，保留原资金中心；新未分配日期使用新比例。" : "整组修改默认比例，合计100%，只选择一个资金中心。") : "当前默认比例只读；未获得授权或历史分配尚不完整。")
                     .font(.caption).foregroundColor(.secondary)
-                if canManageRules {
-                    Button("新增／修改／删除利润规则") { lifecycleEditing = true }
-                } else if canEdit {
-                    Button("编辑利润分配规则", action: openEditor)
-                    Text("新增或删除规则尚未授权。").font(.caption2).foregroundColor(.secondary)
-                } else {
+                if canEdit && !editing {
+                    Button("修改利润比例", action: openEditor)
+                }
+                if canManageRules && !editing {
+                    Button("新增／删除规则") { lifecycleEditing = true }
+                } else if !canEdit {
                     Text("规则写入未授权，或历史利润分配未满足保护条件。").font(.caption2).foregroundColor(.orange)
                 }
                 if model.v33HasPending {
@@ -113,7 +161,9 @@ struct TXProfitRuleDirectoryView: View {
                     Text("当前显示缓存资料").font(.caption).foregroundColor(.orange)
                 }
             }
-            if model.lastSyncAt == nil || report.rows.isEmpty {
+            if editing {
+                inlineRules
+            } else if model.lastSyncAt == nil || report.rows.isEmpty {
                 Text("暂无可识别规则；可能尚未同步或账号缺少查看权限。").font(.caption)
             } else {
                 Section("当前已识别比例") {
@@ -155,40 +205,7 @@ struct TXProfitRuleDirectoryView: View {
                 }
             }
         }
-        .sheet(isPresented: $editing) {
-            NavigationView {
-                Form {
-                    ForEach($rules) { $rule in
-                        HStack {
-                            Text(report.rows.first { $0.id == rule.sync_id }?.partner ?? "合伙人")
-                            Spacer()
-                            TextField("比例", text: $rule.percent).keyboardType(.decimalPad)
-                                .multilineTextAlignment(.trailing)
-                            Text("%")
-                            Button {
-                                guard !historicalRatiosOnly else { return }
-                                let id = rule.sync_id
-                                for i in rules.indices { rules[i].center = rules[i].sync_id == id }
-                            } label: {
-                                Image(systemName: rule.center ? "checkmark.circle.fill" : "circle")
-                            }.buttonStyle(.plain).disabled(historicalRatiosOnly).accessibilityLabel(historicalRatiosOnly ? "原资金中心（不可修改）" : "选择资金中心")
-                        }
-                    }
-                    Text(historicalRatiosOnly ? "比例合计须为100%。原资金中心不变，旧营业日期补录前请核对分配。" : "比例合计须为100%，只允许一个资金中心。").font(.caption)
-                    Button("保存并同步") {
-                        guard editorScope == scope, canEdit, TXManagementRule.valid(rules) else { return }
-                        let original = editorScope, values = rules
-                        editing = false
-                        Task {
-                            let result = await model.v42SubmitManagement(rules: values, expectedScope: original)
-                            if original == scope { message = result; await verify() }
-                        }
-                    }.disabled(!TXManagementRule.valid(rules) || editorScope != scope || !canEdit)
-                }
-                .navigationTitle("编辑默认利润规则")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } } }
-            }.navigationViewStyle(.stack)
-        }
+
     }
 }
 

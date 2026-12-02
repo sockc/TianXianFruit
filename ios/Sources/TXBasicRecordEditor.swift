@@ -95,6 +95,7 @@ struct TXBasicRecordEditor: View {
     @State private var start: String
     @State private var end: String
     @State private var confirm = false
+    @State private var showCoordinates = false
 
     init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false, onSave: @escaping (TXBasicEdit) -> Void) {
         self.selection = selection; self.onSave = onSave; self.allowStoreStatus = allowStoreStatus
@@ -123,9 +124,18 @@ struct TXBasicRecordEditor: View {
         NavigationView {
             Form {
                 Section("基础资料") {
-                    TextField("名称", text: $name)
+                    TextField(selection.event.tableName == "fruit" ? "商品名称" : selection.event.tableName == "store" ? "位置名称" : "合伙人姓名", text: $name)
                     if selection.event.tableName == "fruit" {
-                        TextField("默认单位", text: $unit)
+                        HStack {
+                            Text("默认单位")
+                            Spacer()
+                            TextField("件", text: $unit).multilineTextAlignment(.trailing)
+                            Menu("常用") {
+                                ForEach(["件", "箱", "筐", "袋", "斤", "个"], id: \.self) { value in
+                                    Button(value) { unit = value }
+                                }
+                            }
+                        }
                         if selection.event.rowVersion > 0 { Toggle("启用商品", isOn: $enabled) }
                         Text("停用不会删除历史采购、库存或经营数据。").font(.caption).foregroundColor(.secondary)
                     } else if selection.event.tableName == "store" {
@@ -134,11 +144,23 @@ struct TXBasicRecordEditor: View {
                             Text("停用后不出现在新增营业位置中，历史营业保留。").font(.caption).foregroundColor(.secondary)
                         }
                         TextField("地址", text: $address)
-                        TextField("纬度（可空）", text: $lat).keyboardType(.numbersAndPunctuation)
-                        TextField("经度（可空）", text: $lon).keyboardType(.numbersAndPunctuation)
-                        TextField("开始时间，例如 16:00", text: $start).keyboardType(.numbersAndPunctuation)
-                        TextField("结束时间，例如 24:00", text: $end).keyboardType(.numbersAndPunctuation)
-                        Text("经纬度必须同时填写或同时清空；默认营业时间不能跨日。").font(.caption).foregroundColor(.secondary)
+                        HStack {
+                            Text("开始")
+                            Spacer()
+                            TXBusinessClockInput(label: "默认开始时间", value: $start, fallback: "16:00")
+                        }
+                        HStack {
+                            Text("结束")
+                            Spacer()
+                            TXBusinessClockInput(label: "默认结束时间", value: $end, fallback: "23:59")
+                            Button("24:00") { end = "24:00" }.font(.caption).buttonStyle(.borderless)
+                        }
+                        Text("默认时间须在同一营业日内。").font(.caption2).foregroundColor(.secondary)
+                        DisclosureGroup("天气坐标", isExpanded: $showCoordinates) {
+                            TextField("纬度（可空）", text: $lat).keyboardType(.numbersAndPunctuation)
+                            TextField("经度（可空）", text: $lon).keyboardType(.numbersAndPunctuation)
+                            Text("经纬度必须同时填写或同时清空。").font(.caption2).foregroundColor(.secondary)
+                        }
                     } else {
                         Text("仅在服务端确认无历史业务关联时允许改名，不修改利润规则或历史资金记录。").font(.caption).foregroundColor(.secondary)
                     }
@@ -148,7 +170,8 @@ struct TXBasicRecordEditor: View {
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }
                 }
             }
-            .navigationTitle(selection.event.rowVersion == 0 ? "新增资料" : "编辑资料")
+            .navigationTitle((selection.event.rowVersion == 0 ? "新增" : "修改") +
+                (selection.event.tableName == "fruit" ? "商品" : selection.event.tableName == "store" ? "位置" : "合伙人"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
             .confirmationDialog(selection.event.rowVersion == 0 ? "确认新增资料？" : "确认修改云端基础资料？", isPresented: $confirm, titleVisibility: .visible) {

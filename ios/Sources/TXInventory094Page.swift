@@ -43,6 +43,9 @@ struct TXInventory094Page: View {
     @EnvironmentObject private var model: LedgerViewModel
     private var day: Date { model.workDate }
     @State private var search = ""
+    @State private var showInventorySummary = false
+    @State private var showSearch = false
+    @State private var stockFilter = "全部"
     @State private var report: TXInventory094Policy.Report?
     @State private var drafts: [TXInventory094Draft] = []
     @State private var prices: [TXInventory095PriceDraft] = []
@@ -220,8 +223,19 @@ struct TXInventory094Page: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 TXPageDateHeader(title: "库存", date: $model.workDate)
-                TextField("查找商品", text: $search)
-                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 8) {
+                    Picker("商品筛选", selection: $stockFilter) {
+                        ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Button {
+                        showSearch.toggle()
+                        if !showSearch { search = "" }
+                    } label: { Image(systemName: "magnifyingglass").frame(width: 32, height: 32) }
+                    .buttonStyle(.plain).accessibilityLabel("搜索商品")
+                }
+                if showSearch {
+                    TextField("查找商品", text: $search).textFieldStyle(.roundedBorder)
+                }
                 HStack(spacing: 5) {
                     Image(systemName: model.isLedgerV33Busy ? "arrow.triangle.2.circlepath" :
                           (model.v33HasPending ? "exclamationmark.icloud" : "icloud"))
@@ -237,17 +251,38 @@ struct TXInventory094Page: View {
                 }
                 if !autoMessage.isEmpty { Text(autoMessage).font(.caption2).foregroundColor(.secondary) }
                 if let report, loadedRevision == revision {
-                    summary(report.rows)
-                    NavigationLink(destination: TXInventory096Detail(initialDate: day)) {
-                        Label("商品利润与库存经营分析", systemImage: "chart.bar.xaxis")
-                            .font(.caption.bold())
+                    DisclosureGroup(isExpanded: $showInventorySummary) {
+                        summary(report.rows)
+                        NavigationLink(destination: TXInventory096Detail(initialDate: day)) {
+                            Label("商品利润与库存经营分析", systemImage: "chart.bar.xaxis").font(.caption.bold())
+                        }
+                    } label: {
+                        HStack {
+                            Text("库存汇总").font(.subheadline.bold())
+                            Spacer()
+                            Text("\(report.rows.count)项 · 今日采购\(report.rows.filter { $0.purchased > 0.000001 }.count)项")
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    if report.rows.contains(where: { row in
+                        let value = TXInventory095Valuation.item(row, draft: drafts.first { $0.key == row.key })
+                        return !value.counted || value.anomaly || value.closingCost == nil
+                    }) {
+                        Text("有未盘点、缺成本或异常商品，估值仅包含已知金额。")
+                            .font(.caption2).foregroundColor(.orange)
                     }
                     if !report.issues.isEmpty {
                         DisclosureGroup("存在库存数据缺口，已暂停草稿编辑") {
                             ForEach(report.issues, id: \.self) { Text($0).font(.caption) }
                         }.foregroundColor(.orange).font(.caption.bold())
                     }
-                    let rows = report.rows.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+                    let rows = report.rows.filter { row in
+                        let matchesSearch = search.isEmpty || row.name.localizedCaseInsensitiveContains(search)
+                        let matchesFilter = stockFilter == "全部" ||
+                            (stockFilter == "今日采购" && row.purchased > 0.000001) ||
+                            (stockFilter == "仅结转" && row.purchased <= 0.000001 && row.opening > 0.000001)
+                        return matchesSearch && matchesFilter
+                    }
                     HStack {
                         Text("\(rows.count) 项商品").font(.caption.bold())
                         Spacer()
@@ -255,7 +290,7 @@ struct TXInventory094Page: View {
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     if rows.isEmpty {
-                        Text("所选日期暂无可展示库存，未保存不等于实际库存为零")
+                        Text("当前筛选没有匹配库存，未保存不等于实际库存为零")
                             .font(.caption).foregroundColor(.secondary).padding(.vertical, 10)
                     }
                     if prices.contains(where: { value in
@@ -297,6 +332,7 @@ struct TXInventory094Page: View {
         }
         .onChange(of: scope) { _ in
             autosaveDelay?.cancel(); autoMessage = ""; autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
+            stockFilter = "全部"; search = ""; showSearch = false; showInventorySummary = false
         }
         .onDisappear { autosaveDelay?.cancel() }
         .sheet(item: $priceEditor) { row in
@@ -461,7 +497,7 @@ private struct TXInventory094Card: View {
             warnings
         }
         .padding(7)
-        .background(Color(UIColor.secondarySystemGroupedBackground),
+        .background(Color(UIColor.secondarySystemFill),
                     in: RoundedRectangle(cornerRadius: 10))
     }
 }
