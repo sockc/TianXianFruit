@@ -11753,6 +11753,7 @@ class AppDatabase(
         GROUP BY buyer_id,buyer_name ORDER BY amount DESC
         """.trimIndent(), arrayOf(date)
     ).use { c -> buildList { while (c.moveToNext()) add(PartnerMoneySummary(c.long("buyer_id"), c.str("buyer_name"), c.dbl("amount"))) } }
+        .let { rows -> PartnerMoneyIdentity.mergeHistoricalNames(rows) { id -> getPartnerByIdIncludingDeleted(id)?.name } }
 
     fun getFruitPriceHistory(fruitId: Long, limit: Int = 20): List<PriceHistoryRecord> = readableDatabase.rawQuery(
         """
@@ -12609,7 +12610,7 @@ class AppDatabase(
         """.trimIndent(), arrayOf(date)
     ).use { c -> buildList {
         while (c.moveToNext()) add(PartnerMoneySummary(c.long("partner_id"), c.str("partner_name"), c.dbl("amount")))
-    } }
+    } }.let { rows -> PartnerMoneyIdentity.mergeHistoricalNames(rows) { id -> getPartnerByIdIncludingDeleted(id)?.name } }
 
     fun getCashSettlement(date: String): CashSettlementBundle? {
         val settlement = readableDatabase.rawQuery(
