@@ -28,6 +28,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var formal_basic_partner_v62: Bool? = nil
     var formal_basic_delete_v62: Bool? = nil
     var formal_profit_rules_v62: Bool? = nil
+    var formal_profit_rules_history_v62: Bool? = nil
     var business_history: Bool? = nil
     var business_restore: Bool? = nil
     var purchase_plan_delete: Bool? = nil
@@ -103,10 +104,14 @@ struct TXLedgerV33Capabilities: Decodable {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && formalBusinessRoleAllowed(book) && business_counts_v57 == true
         }
+        if feature == "profit_rules_history_v62" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_profit_rules_history_v62 == true
+        }
         if feature == "profit_rules", scope == "formal" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
                 atomic && idempotency && operation_lookup && book?.role == "OWNER" &&
-                (formal_profit_rules_v56 == true || formal_profit_rules_v62 == true)
+                (formal_profit_rules_v56 == true || formal_profit_rules_v62 == true || formal_profit_rules_history_v62 == true)
         }
         if feature == "business_metadata" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&

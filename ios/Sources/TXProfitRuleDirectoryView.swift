@@ -54,6 +54,7 @@ struct TXProfitRuleDirectoryView: View {
     @State private var lifecycleEditing = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var accessKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
+    private var historicalRatiosOnly: Bool { model.cachedV33Allows("profit_rules_history_v62") }
     private var canEdit: Bool {
         TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: authorizedScope,
             localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
@@ -93,7 +94,7 @@ struct TXProfitRuleDirectoryView: View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")
-                Text(canEdit ? "整组修改默认比例，合计100%，只选择一个资金中心。仅在服务端授权且无历史业务时允许。" : "当前默认比例只读；不修改历史利润分配。")
+                Text(canEdit ? (historicalRatiosOnly ? "历史日期须有完整已保存利润分配。仅修改默认比例，保留原资金中心；新未分配日期使用新比例。" : "整组修改默认比例，合计100%，只选择一个资金中心。") : "当前默认比例只读；未获得授权或历史分配尚不完整。")
                     .font(.caption).foregroundColor(.secondary)
                 if canManageRules {
                     Button("新增／修改／删除利润规则") { lifecycleEditing = true }
@@ -160,14 +161,15 @@ struct TXProfitRuleDirectoryView: View {
                                 .multilineTextAlignment(.trailing)
                             Text("%")
                             Button {
+                                guard !historicalRatiosOnly else { return }
                                 let id = rule.sync_id
                                 for i in rules.indices { rules[i].center = rules[i].sync_id == id }
                             } label: {
                                 Image(systemName: rule.center ? "checkmark.circle.fill" : "circle")
-                            }.buttonStyle(.plain).accessibilityLabel("选择资金中心")
+                            }.buttonStyle(.plain).disabled(historicalRatiosOnly).accessibilityLabel(historicalRatiosOnly ? "原资金中心（不可修改）" : "选择资金中心")
                         }
                     }
-                    Text("比例合计须为100%，只允许一个资金中心。").font(.caption)
+                    Text(historicalRatiosOnly ? "比例合计须为100%。原资金中心不变，旧营业日期补录前请核对分配。" : "比例合计须为100%，只允许一个资金中心。").font(.caption)
                     Button("保存并同步") {
                         guard editorScope == scope, canEdit, TXManagementRule.valid(rules) else { return }
                         let original = editorScope, values = rules

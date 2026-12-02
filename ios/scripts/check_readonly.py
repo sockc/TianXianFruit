@@ -1129,3 +1129,9 @@ assert 'formal ? "purchase_items_v62"' in swift['LedgerViewModel.swift']
 assert 'formal || preservingStock' in swift['LedgerViewModel.swift']
 assert 'model.cachedV33Allows("purchase_items_v62")' in swift['TXPurchaseItemsPanel.swift']
 print("Build 123 formal purchase item lifecycle contract PASS")
+
+# Build 124: history-specific proportion capability never grants lifecycle edits.
+assert "formal_profit_rules_history_v62 == true" in swift["TXLedgerV33.swift"]
+assert 'model.cachedV33Allows("profit_rules_history_v62")' in swift["TXProfitRuleDirectoryView.swift"]
+assert ".disabled(historicalRatiosOnly)" in swift["TXProfitRuleDirectoryView.swift"]
+print("Build 124 history profit ratio guard PASS")
