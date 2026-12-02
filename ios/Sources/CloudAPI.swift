@@ -52,6 +52,10 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/capabilities"
             || path == "/api/v1/ledger-v33/business/unified-eligibility-v60"
             || path == "/api/v1/ledger-v33/business/linked-edit-preview-v61"
+            || path == "/api/v1/ledger-v33/business/linked-delete-preview-formal-v62"
+            || path == "/api/v1/ledger-v33/business/linked-reentry-candidates-formal-v62"
+            || path == "/api/v1/ledger-v33/purchase/plan-edit-preview-test"
+            || path == "/api/v1/ledger-v33/purchase/plan-delete-preview-test"
             || path == "/api/v1/ledger-v33/funds/balance"
             || path.hasPrefix("/api/v1/ledger-v33/operations/")
             || path.hasPrefix("/api/v1/settlements/operations/")
@@ -87,6 +91,12 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/business/details-formal-v58"
             || path == "/api/v1/ledger-v33/business/unified-formal-v59"
             || path == "/api/v1/ledger-v33/business/linked-edit-formal-v61"
+            || path == "/api/v1/ledger-v33/business/linked-delete-formal-v62"
+            || path == "/api/v1/ledger-v33/business/linked-reentry-formal-v62"
+            || path == "/api/v1/ledger-v33/purchase/items-formal-v62"
+            || path == "/api/v1/ledger-v33/purchase/history-test"
+            || path == "/api/v1/ledger-v33/purchase/plan-edit-test"
+            || path == "/api/v1/ledger-v33/purchase/plan-delete-test"
         guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {

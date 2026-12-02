@@ -182,13 +182,15 @@ enum TestWritePolicy {
 }
 
 extension ReadOnlySnapshot {
-    var testStores: [TestLookup] { testLookups(table: "store") }
-    var testPartners: [TestLookup] { testLookups(table: "partner") }
-    var testFruits: [TestLookup] { testLookups(table: "fruit") }
+    var testStores: [TestLookup] { testLookups(table: "store", includeDisabled: false) }
+    var allTestStores: [TestLookup] { testLookups(table: "store", includeDisabled: true) }
+    var testPartners: [TestLookup] { testLookups(table: "partner", includeDisabled: true) }
+    var testFruits: [TestLookup] { testLookups(table: "fruit", includeDisabled: false) }
 
-    private func testLookups(table: String) -> [TestLookup] {
+    private func testLookups(table: String, includeDisabled: Bool) -> [TestLookup] {
         records.values.compactMap { event in
             guard event.tableName == table, !event.isDeletion,
+                  (includeDisabled || TXFundDataAdapter.number(event.payload["enabled"]) != 0),
                   !event.syncId.isEmpty,
                   let name = event.payload["name"]?.text, !name.isEmpty else { return nil as TestLookup? }
             return TestLookup(id: event.syncId, name: name,

@@ -136,7 +136,8 @@ struct TXBasicDirectoryView: View {
     private func verifyAccess() async {
         let original = scope
         authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
-        let deletion = await model.v33Capability("basic_delete")
+        let pristineDeletion = await model.v33Capability("basic_delete")
+        let deletion = pristineDeletion || (kind != .partner && model.cachedV33Allows("basic_delete_unused_v62"))
         guard scope == original && !Task.isCancelled else { return }
         deleteScope = deletion ? original : ""
         if kind == .partner {
@@ -163,6 +164,7 @@ struct TXBasicDirectoryView: View {
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
     }
     private var canDelete: Bool {
+        (model.cachedV33Allows("basic_delete") || (kind != .partner && model.cachedV33Allows("basic_delete_unused_v62"))) &&
         TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: deleteScope,
             localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
             cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
@@ -183,7 +185,7 @@ struct TXBasicDirectoryView: View {
             return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。"
         }
         if canCreateMaster { return "可新增资料，编号由服务端分配；已有记录保持不变。" }
-        if editable { return canDelete ? "支持修改现有资料；未使用资料可删除。新增请在安卓端操作。" : "支持修改现有资料；新增及有关联资料的删除请在安卓端操作。" }
+        if editable { return canDelete ? "支持修改现有资料；未引用资料可申请删除。" : "支持修改现有资料；有关联资料优先停用。" }
         return "当前仅查看，服务端基础资料写入未授权。"
     }
 
@@ -199,7 +201,7 @@ struct TXBasicDirectoryView: View {
             }
             Text(statusText).font(.caption).foregroundColor(.secondary)
             if canDelete {
-                Text("可删除无历史关联的基础资料；服务端再次验证利润规则及业务历史。")
+                Text("仅可申请删除未引用资料；服务端核对现有及历史关联。已有历史时优先停用。")
                     .font(.caption2).foregroundColor(.secondary)
             }
             if kind == .partner {
@@ -320,7 +322,7 @@ struct TXBasicDirectoryView: View {
                 }.navigationViewStyle(.stack)
             }
             .sheet(item: $selected) { item in
-                TXBasicRecordEditor(selection: item) { edit in save(edit, selection: item) }
+                TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in save(edit, selection: item) }
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

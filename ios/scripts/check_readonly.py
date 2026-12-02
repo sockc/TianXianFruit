@@ -1103,7 +1103,7 @@ assert 'formal_purchase_plan_delete_v62 == true' in swift["TXLedgerV33.swift"]
 assert 'model.cachedV33Allows("purchase_plan_edit")' in swift["TXPurchasePlanEditPanel.swift"]
 assert 'model.cachedV33Allows("purchase_plan_delete")' in swift["TXPurchasePlanDeletePanel.swift"]
 assert '.task(id: key) { await load() }' not in swift["TXPurchasePlanDeletePanel.swift"]
-assert '["purchase_history", "purchase_plan_edit", "purchase_plan_delete"].contains(p.feature)' in vm117
+assert '["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature)' in vm117
 print("Build 119 scoped plan correction, explicit deletion preview and recovery PASS")
 
 # Build 120: existing-ID master data editing, pristine-only owner operations.
@@ -1135,3 +1135,14 @@ assert "formal_profit_rules_history_v62 == true" in swift["TXLedgerV33.swift"]
 assert 'model.cachedV33Allows("profit_rules_history_v62")' in swift["TXProfitRuleDirectoryView.swift"]
 assert ".disabled(historicalRatiosOnly)" in swift["TXProfitRuleDirectoryView.swift"]
 print("Build 124 history profit ratio guard PASS")
+
+# Build 125: formal master lifecycle, scoped recovery and exact transport whitelist.
+assert 'formal_store_status_v62 == true' in swift['TXLedgerV33.swift']
+assert 'formal_basic_delete_unused_v62 == true' in swift['TXLedgerV33.swift']
+assert 'delete?.table != "partner"' in vm117
+assert 'cap.allows("store_status_v62", book: selectedBook)' in vm117
+assert 'storeStatusReadbackOnly' in vm117
+assert 'model.snapshot.allTestStores.filter { recoverable.contains($0.id) }' in swift['Views.swift']
+for path in ('business/linked-delete-preview-formal-v62', 'business/linked-reentry-candidates-formal-v62', 'business/linked-delete-formal-v62', 'business/linked-reentry-formal-v62', 'purchase/items-formal-v62', 'purchase/history-test', 'purchase/plan-edit-preview-test', 'purchase/plan-delete-preview-test', 'purchase/plan-edit-test', 'purchase/plan-delete-test'):
+    assert 'path == "/api/v1/ledger-v33/' + path + '"' in regular, path
+print("Build 125 master lifecycle and exact transport whitelist PASS")

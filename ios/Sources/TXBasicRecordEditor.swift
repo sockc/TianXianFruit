@@ -42,7 +42,7 @@ struct TXBasicEdit: Codable, Equatable {
             return address == nil && latitude == nil && longitude == nil && default_start_time == nil && default_end_time == nil
         }
         guard table == "store", let address, address.count <= 300,
-              default_unit == nil, enabled == nil,
+              default_unit == nil, (enabled == nil || (!isCreation && (enabled == 0 || enabled == 1))),
               Self.coordinate(latitude, limit: 90), Self.coordinate(longitude, limit: 180),
               (latitude == "") == (longitude == ""),
               let start = Self.minute(default_start_time, end: false),
@@ -63,7 +63,8 @@ struct TXBasicEdit: Codable, Equatable {
             guard let value = Double(wanted), let actual = TXFundDataAdapter.number(row.payload[key]) else { return false }
             return abs(actual - value) < 0.000000001
         }
-        return row.payload["address"]?.text == address?.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        return (enabled == nil || TXFundDataAdapter.number(row.payload["enabled"]) == enabled.map { Double($0) }) &&
+            row.payload["address"]?.text == address?.trimmingCharacters(in: .whitespacesAndNewlines) &&
             row.payload["default_start_time"]?.text == default_start_time &&
             row.payload["default_end_time"]?.text == default_end_time &&
             coordinateMatches("latitude", latitude) && coordinateMatches("longitude", longitude)
@@ -80,6 +81,11 @@ struct TXBasicRecordEditor: View {
     @Environment(\.dismiss) private var dismiss
     let selection: TXBasicEditorSelection
     let onSave: (TXBasicEdit) -> Void
+    let allowStoreStatus: Bool
+    private var canSetStoreStatus: Bool {
+        let value = TXFundDataAdapter.number(selection.event.payload["enabled"])
+        return allowStoreStatus && selection.event.tableName == "store" && selection.event.rowVersion > 0 && (value == 0 || value == 1)
+    }
     @State private var name: String
     @State private var unit: String
     @State private var enabled: Bool
@@ -90,8 +96,8 @@ struct TXBasicRecordEditor: View {
     @State private var end: String
     @State private var confirm = false
 
-    init(selection: TXBasicEditorSelection, onSave: @escaping (TXBasicEdit) -> Void) {
-        self.selection = selection; self.onSave = onSave
+    init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false, onSave: @escaping (TXBasicEdit) -> Void) {
+        self.selection = selection; self.onSave = onSave; self.allowStoreStatus = allowStoreStatus
         let p = selection.event.payload
         _name = State(initialValue: p["name"]?.text ?? "")
         _unit = State(initialValue: p["default_unit"]?.text ?? "")
@@ -107,7 +113,10 @@ struct TXBasicRecordEditor: View {
         var p = TXBasicEdit(table: selection.event.tableName, sync_id: selection.event.syncId,
             expected_row_version: selection.event.rowVersion, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
         if p.table == "fruit" { p.default_unit = unit.trimmingCharacters(in: .whitespacesAndNewlines); p.enabled = enabled ? 1 : 0 }
-        else if p.table == "store" { p.address = address; p.latitude = lat; p.longitude = lon; p.default_start_time = start; p.default_end_time = end }
+        else if p.table == "store" {
+            p.address = address; p.latitude = lat; p.longitude = lon; p.default_start_time = start; p.default_end_time = end
+            if canSetStoreStatus { p.enabled = enabled ? 1 : 0 }
+        }
         return p
     }
     var body: some View {
@@ -120,6 +129,10 @@ struct TXBasicRecordEditor: View {
                         if selection.event.rowVersion > 0 { Toggle("启用商品", isOn: $enabled) }
                         Text("停用不会删除历史采购、库存或经营数据。").font(.caption).foregroundColor(.secondary)
                     } else if selection.event.tableName == "store" {
+                        if canSetStoreStatus {
+                            Toggle("启用位置", isOn: $enabled)
+                            Text("停用后不出现在新增营业位置中，历史营业保留。").font(.caption).foregroundColor(.secondary)
+                        }
                         TextField("地址", text: $address)
                         TextField("纬度（可空）", text: $lat).keyboardType(.numbersAndPunctuation)
                         TextField("经度（可空）", text: $lon).keyboardType(.numbersAndPunctuation)
@@ -127,7 +140,7 @@ struct TXBasicRecordEditor: View {
                         TextField("结束时间，例如 24:00", text: $end).keyboardType(.numbersAndPunctuation)
                         Text("经纬度必须同时填写或同时清空；默认营业时间不能跨日。").font(.caption).foregroundColor(.secondary)
                     } else {
-                        Text("仅无历史业务记录的测试账本允许改名，不修改利润规则或历史资金记录。").font(.caption).foregroundColor(.secondary)
+                        Text("仅在服务端确认无历史业务关联时允许改名，不修改利润规则或历史资金记录。").font(.caption).foregroundColor(.secondary)
                     }
                 }
                 Section {
@@ -135,10 +148,10 @@ struct TXBasicRecordEditor: View {
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }
                 }
             }
-            .navigationTitle(selection.event.rowVersion == 0 ? "新增测试资料" : "编辑资料")
+            .navigationTitle(selection.event.rowVersion == 0 ? "新增资料" : "编辑资料")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-            .confirmationDialog(selection.event.rowVersion == 0 ? "确认新增测试资料？" : "确认修改云端基础资料？", isPresented: $confirm, titleVisibility: .visible) {
+            .confirmationDialog(selection.event.rowVersion == 0 ? "确认新增资料？" : "确认修改云端基础资料？", isPresented: $confirm, titleVisibility: .visible) {
                 Button("确认保存") { guard proposal.valid else { return }; onSave(proposal) }
                 Button("取消", role: .cancel) {}
             }

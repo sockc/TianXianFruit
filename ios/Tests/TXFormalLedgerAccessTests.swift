@@ -60,6 +60,23 @@ final class TXFormalLedgerAccessTests: XCTestCase {
         XCTAssertFalse(cap.allows("rule_set", book: owner))
         XCTAssertFalse(cap.allows("basic_delete", book: owner))
     }
+    func testV62MasterLifecycleCapabilitiesAreSeparate() throws {
+        var raw: [String: Any] = ["version":1,"scope":"formal","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":false,"daily_generate":false,"basic":true,"formal_basic_v62":true]
+        let owner = CloudBook(id: formal.id, name: formal.name, role: "OWNER", deleted: false, purged: false)
+        let old = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertFalse(old.allows("basic_delete_unused_v62", book: owner))
+        XCTAssertFalse(old.allows("store_status_v62", book: owner))
+        raw["formal_basic_delete_unused_v62"] = true; raw["formal_store_status_v62"] = true
+        let cap = try JSONDecoder().decode(TXLedgerV33Capabilities.self, from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertTrue(cap.allows("basic_delete_unused_v62", book: owner))
+        XCTAssertFalse(cap.allows("basic_delete_unused_v62", book: formal))
+        XCTAssertFalse(cap.allows("basic_delete", book: owner))
+        XCTAssertFalse(cap.allows("basic_partner", book: owner))
+        XCTAssertTrue(cap.allows("store_status_v62", book: owner))
+        XCTAssertTrue(cap.allows("store_status_v62", book: formal))
+        XCTAssertFalse(cap.allows("store_status_v62", book: test))
+        XCTAssertFalse(cap.allows("basic_delete_unused_v62", book: nil))
+    }
     func testScopeMustMatchSelectedBook() {
         XCTAssertTrue(TXFormalLedgerAccess.scopeMatches("formal", book: formal))
         XCTAssertFalse(TXFormalLedgerAccess.scopeMatches("iOS_TEST_", book: formal))

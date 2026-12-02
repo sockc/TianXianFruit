@@ -550,7 +550,7 @@ private struct BusinessPage: View {
     private var v2LocalStores: [String] {
         guard let account = model.account?.username, let book = model.selectedBookID,
               let outbox = try? TXBusinessV2Outbox() else { return [] }
-        return model.snapshot.testStores.compactMap { store in
+        return model.snapshot.allTestStores.compactMap { store in
             let scope = TXBusinessV2EditorScope(account: account, book: book, date: selectedKey, storeID: store.id, storeName: store.name)
             do {
                 if try outbox.load(scope) != nil { return store.id }
@@ -610,7 +610,9 @@ private struct BusinessPage: View {
 
     private var businessPositionBar: some View {
         Group {
-            if allKnownStoresRecorded {
+            if model.snapshot.testStores.isEmpty {
+                Text("没有启用的营业位置").font(.caption).foregroundColor(.secondary)
+            } else if allKnownStoresRecorded {
                 Label("当天已全部录入", systemImage: "checkmark.circle.fill")
                     .font(.caption).foregroundColor(.green)
             } else if v2Ready {
@@ -635,7 +637,7 @@ private struct BusinessPage: View {
         if canEnterBusiness && !recoverable.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
                 Text("营业草稿及原操作核对").font(.caption.bold())
-                ForEach(model.snapshot.testStores.filter { recoverable.contains($0.id) }) { store in
+                ForEach(model.snapshot.allTestStores.filter { recoverable.contains($0.id) }) { store in
                     Button { openV2(storeID: store.id, name: store.name) } label: {
                         HStack { Text(store.name); Spacer(); Text("打开核对"); Image(systemName: "chevron.right") }
                     }.font(.caption)
