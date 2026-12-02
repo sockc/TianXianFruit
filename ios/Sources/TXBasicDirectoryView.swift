@@ -470,6 +470,14 @@ struct TXPartnerExitSourceV63: Identifiable {
     let rules: [TXManagementRuleChange]
     let names: [String: String]
 
+    // The existing rule validator permits at most three fractional digits.
+    // Reject unsupported precision instead of rounding a historical rule.
+    static func percentText(_ percent: Double) -> String? {
+        guard percent.isFinite, percent >= 0, percent <= 100 else { return nil }
+        let text = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), percent == 0 ? 0.0 : percent)
+        return Double(text) == percent ? text : nil
+    }
+
     @MainActor static func make(_ sid: String, model: LedgerViewModel) -> Self? {
         guard let account = model.account?.username, let book = model.selectedBookID,
               let target = model.snapshot.records["partner|" + sid], target.rowVersion > 0,
@@ -483,6 +491,7 @@ struct TXPartnerExitSourceV63: Identifiable {
         for rule in allRules {
             guard let pid = AndroidNumericIdentity.exact(rule.payload["partner_id"]),
                   let percent = TXFundDataAdapter.number(rule.payload["percent"]),
+                  let percentText = Self.percentText(percent),
                   let flag = TXFundDataAdapter.number(rule.payload["is_settlement_center"]),
                   flag == 0 || flag == 1, rule.rowVersion > 0 else { return nil }
             let matches = people.filter { AndroidNumericIdentity.exact($0.payload["id"]) == pid }
@@ -491,7 +500,7 @@ struct TXPartnerExitSourceV63: Identifiable {
             names[person.syncId] = name
             rows.append(.init(sync_id: rule.syncId, expected_row_version: rule.rowVersion,
                 partner_sync_id: person.syncId,
-                percent: String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), percent),
+                percent: percentText,
                 center: flag == 1, remove: person.syncId == sid))
         }
         guard Set(names.keys) == Set(people.map(\.syncId)), rows.count >= 2,
