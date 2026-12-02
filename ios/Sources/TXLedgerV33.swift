@@ -18,6 +18,8 @@ struct TXLedgerV33Capabilities: Decodable {
     var rule_set: Bool? = nil
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
+    var formal_purchase_pending_v63: Bool? = nil
+    var formal_master_creation_reason_v63: String? = nil
     var formal_purchase_history_v62: Bool? = nil
     var formal_purchase_delete_v62: Bool? = nil
     var formal_purchase_plan_edit_v62: Bool? = nil
@@ -57,6 +59,11 @@ struct TXLedgerV33Capabilities: Decodable {
         book?.role == "OWNER" || (book?.role == "EDITOR" && formal_operations_v62 == true)
     }
     func allows(_ feature: String, book: CloudBook? = nil) -> Bool {
+        if feature == "purchase_pending_v63" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && formal_purchase_pending_v63 == true &&
+                (book?.role == "OWNER" || book?.role == "EDITOR")
+        }
         if feature == "basic_delete_unused_v62" || feature == "store_status_v62" {
             return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) && atomic && idempotency && operation_lookup &&
                 (feature == "basic_delete_unused_v62" ? (book?.role == "OWNER" && formal_basic_delete_unused_v62 == true) :
@@ -685,6 +692,47 @@ struct TXBusinessLinkedEditV61Target: Codable {
     }
 }
 
+struct TXPendingPlanLineV63: Codable {
+    let action: String
+    var item_sync_id: String? = nil
+    var item_version: Int64 = 0
+    var collaboration_sync_id: String? = nil
+    var collaboration_version: Int64 = 0
+    var fruit_sync_id: String? = nil
+    var fruit_version: Int64 = 0
+    var buyer_sync_id: String? = nil
+    var buyer_version: Int64 = 0
+    var quantity = "0"
+    var unit = "件"
+    var unit_weight_jin = "0"
+    var estimated_amount = "0"
+    var remark = ""
+
+    var valid: Bool {
+        guard ["create", "edit", "delete"].contains(action) else { return false }
+        if action == "create" {
+            guard item_sync_id == nil, collaboration_sync_id == nil, item_version == 0, collaboration_version == 0 else { return false }
+        } else {
+            guard let item_sync_id, !item_sync_id.isEmpty, let collaboration_sync_id,
+                  !collaboration_sync_id.isEmpty, item_version > 0, collaboration_version > 0 else { return false }
+        }
+        if action == "delete" { return true }
+        guard let fruit_sync_id, !fruit_sync_id.isEmpty, fruit_version > 0,
+              let q = try? PurchaseDraftPolicy.quantity(quantity), q > 0,
+              (try? PurchaseDraftPolicy.unitPrice(estimated_amount)) != nil,
+              (try? PurchaseDraftPolicy.unitWeight(unit_weight_jin)) != nil,
+              !unit.isEmpty, unit.count <= 20, remark.count <= 1000 else { return false }
+        return buyer_sync_id == nil ? buyer_version == 0 : buyer_version > 0
+    }
+
+    func itemID(_ operation: String, index: Int) -> String {
+        item_sync_id ?? "ios-plan-item-" + operation.lowercased() + "-" + String(index)
+    }
+    func collaborationID(_ operation: String, index: Int) -> String {
+        collaboration_sync_id ?? "ios-plan-collab-" + operation.lowercased() + "-" + String(index)
+    }
+}
+
 struct TXLedgerV33Body: Codable {
     let protocol_version: Int
     let book_id: String
@@ -716,6 +764,9 @@ struct TXLedgerV33Body: Codable {
     var business_unified_v59: TXBusinessUnifiedV59Target? = nil
     var business_linked_edit_v61: TXBusinessLinkedEditV61Target? = nil
     var business_linked_reentry: TXBusinessLinkedReentryTarget? = nil
+    var plan_sync_id: String? = nil
+    var plan_version: Int64? = nil
+    var pending_lines: [TXPendingPlanLineV63]? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -725,6 +776,23 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        if feature == "purchase_pending_v63" {
+            guard let rows = body.pending_lines, !rows.isEmpty, rows.count <= 30, rows.allSatisfy(\.valid),
+                  let version = body.plan_version, version >= 0,
+                  (body.plan_sync_id == nil) == (version == 0),
+                  body.plan_sync_id != nil || rows.allSatisfy({ $0.action == "create" }),
+                  body.business_linked_edit_v61 == nil, body.business_unified_v59 == nil,
+                  body.business_details_v58 == nil, body.business_counts_v57 == nil, body.business_metadata == nil,
+                  body.purchase_items == nil, body.purchase_plan_edit == nil, body.purchase_plan_delete == nil,
+                  body.business_linked_reentry == nil, body.business_linked_delete == nil, body.business_restore == nil,
+                  body.business_history == nil, body.purchase_history == nil, body.basic_edit == nil,
+                  body.basic_delete == nil, body.profit_rules == nil, body.partner_create == nil, body.rule_set == nil,
+                  body.lines == nil, body.allocations == nil, body.partner_sync_id == nil,
+                  body.expected_balance == nil, body.batch_key == nil, stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }
+            let ids = rows.compactMap(\.item_sync_id)
+            return Set(ids).count == ids.count
+        }
+        guard body.plan_sync_id == nil, body.plan_version == nil, body.pending_lines == nil else { return false }
         if feature == "business_linked_edit_v61" {
             return body.business_linked_edit_v61?.valid == true && body.business_unified_v59 == nil && body.business_details_v58 == nil && body.business_counts_v57 == nil && body.business_metadata == nil &&
                 body.purchase_items == nil && body.purchase_plan_edit == nil &&
@@ -895,6 +963,25 @@ struct TXLedgerV33Receipt: Codable {
     var customer_changes: [CustomerChange]? = nil
     var deletion_operation_id: String? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if feature == "purchase_pending_v63" {
+            guard p.matchesFeature, p.feature == feature,
+                  ["committed","already_committed"].contains(status),
+                  book_id.lowercased() == p.body.book_id.lowercased(),
+                  operation_id.lowercased() == p.body.operation_id.lowercased(), date == p.body.date,
+                  sync_cursor > p.body.expected_cursor, request_hash.count == 64,
+                  let rows = p.body.pending_lines, let version = p.body.plan_version,
+                  changes.count == 1 + 2 * rows.count, Set(changes.map(\.key)).count == changes.count else { return false }
+            let parent = p.body.plan_sync_id ?? "ios-plan-" + operation_id.lowercased()
+            func match(_ table: String, _ sid: String, _ version: Int64, _ operation: String) -> Bool {
+                changes.contains { $0.table_name == table && $0.sync_id == sid && $0.row_version == version && $0.operation == operation }
+            }
+            guard match("purchase_plan", parent, version + 1, "UPSERT") else { return false }
+            return rows.enumerated().allSatisfy { index, row in
+                let operation = row.action == "delete" ? "DELETE" : "UPSERT"
+                return match("purchase_plan_item", row.itemID(operation_id, index: index), row.item_version + 1, operation) &&
+                    match("purchase_collaboration", row.collaborationID(operation_id, index: index), row.collaboration_version + 1, operation)
+            }
+        }
         if feature == "business_linked_edit_v61" {
             guard p.matchesFeature, p.feature == feature, let target = p.body.business_linked_edit_v61,
                   ["committed","already_committed"].contains(status),
@@ -1143,6 +1230,45 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if feature == "purchase_pending_v63" {
+            let parent = p.body.plan_sync_id ?? "ios-plan-" + operation_id.lowercased()
+            guard let plan = snapshot.records["purchase_plan|" + parent], plan.payload["plan_date"]?.text == date,
+                  let pid = AndroidNumericIdentity.exact(plan.payload["id"]), let rows = p.body.pending_lines else { return false }
+            func amountMatches(_ raw: JSONValue?, _ text: String) -> Bool {
+                guard let actual = TXFundDataAdapter.number(raw), let wanted = Double(text) else { return false }
+                return abs(actual - wanted) < 0.000001
+            }
+            return rows.enumerated().allSatisfy { index, row in
+                if row.action == "delete" { return true } // exact tombstones already checked
+                let itemID = row.itemID(operation_id, index: index)
+                let collabID = row.collaborationID(operation_id, index: index)
+                guard let item = snapshot.records["purchase_plan_item|" + itemID],
+                      let collab = snapshot.records["purchase_collaboration|" + collabID],
+                      let fruit = snapshot.records["fruit|" + (row.fruit_sync_id ?? "")],
+                      let fid = AndroidNumericIdentity.exact(fruit.payload["id"]),
+                      AndroidNumericIdentity.exact(item.payload["plan_id"]) == pid,
+                      AndroidNumericIdentity.exact(item.payload["fruit_id"]) == fid,
+                      item.payload["fruit_name"]?.text == fruit.payload["name"]?.text,
+                      item.payload["unit"]?.text == row.unit,
+                      item.payload["remark"]?.text == row.remark.trimmingCharacters(in: .whitespacesAndNewlines),
+                      TXFundDataAdapter.number(item.payload["status"]) == 0,
+                      amountMatches(item.payload["quantity"], row.quantity),
+                      amountMatches(item.payload["unit_weight_jin"], row.unit_weight_jin),
+                      collab.payload["plan_item_sync_id"]?.text == itemID,
+                      collab.payload["purchase_order_sync_id"]?.text == "",
+                      amountMatches(collab.payload["estimated_amount"], row.estimated_amount),
+                      amountMatches(collab.payload["actual_amount"], "0"),
+                      amountMatches(collab.payload["actual_quantity"], "0"),
+                      amountMatches(collab.payload["completed_at"], "0") else { return false }
+                if let sid = row.buyer_sync_id {
+                    guard let buyer = snapshot.records["partner|" + sid],
+                          let bid = AndroidNumericIdentity.exact(buyer.payload["id"]) else { return false }
+                    return AndroidNumericIdentity.exact(collab.payload["buyer_id"]) == bid &&
+                        collab.payload["buyer_name"]?.text == buyer.payload["name"]?.text
+                }
+                return TXFundDataAdapter.number(collab.payload["buyer_id"]) == 0 && collab.payload["buyer_name"]?.text == ""
+            }
+        }
         if feature == "business_linked_edit_v61" {
             guard let target = p.body.business_linked_edit_v61 else { return false }
             return target.ledgerReadback(snapshot, date: date)

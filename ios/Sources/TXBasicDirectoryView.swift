@@ -338,7 +338,8 @@ struct TXBasicDirectoryView: View {
             .alert("暂不能新增", isPresented: $showCreateReason) {
                 Button("知道了", role: .cancel) {}
             } message: {
-                Text(verifyingAccess ? "正在核验权限，请同步后重试。" : statusText + " 新增还需服务端授权及相关安卓设备满足版本要求。")
+                Text(verifyingAccess ? "正在核验权限，请同步后重试。" :
+                    (model.formalMasterCreationReason ?? statusText + " 新增还需服务端授权及相关安卓设备满足版本要求。"))
             }
             .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
                 set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in

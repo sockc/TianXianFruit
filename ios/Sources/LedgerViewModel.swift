@@ -963,6 +963,34 @@ extension LedgerViewModel {
         return cap.allows(feature, book: selectedBook)
     }
     func v33Capability(_ feature: String) async -> Bool { cachedV33Allows(feature) }
+    var formalMasterCreationReason: String? {
+        v33Authorized ? ledgerPermission?.formal_master_creation_reason_v63 : nil
+    }
+
+    func v63SavePurchasePlan(_ draft: PurchaseWorkspaceDraft, expectedCursor: Int64) async -> String {
+        do {
+            guard cachedV33Allows("purchase_pending_v63"), currentCursor == expectedCursor,
+                  !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
+                  account?.username.lowercased() == draft.account.lowercased(), selectedBookID == draft.bookID,
+                  draft.lines.allSatisfy({ $0.sourcePlanItemSyncID == nil }) else { throw TXSettlementAtomicError.stale }
+            try PurchaseWorkspaceDraftPolicy.validate(draft, buyers: snapshot.testPartners, fruits: snapshot.testFruits)
+            let existing = snapshot.records.values.filter { $0.tableName == "purchase_plan" && $0.payload["plan_date"]?.text == draft.date }
+            guard existing.count <= 1, let buyer = snapshot.records["partner|" + draft.buyerSyncID] else { throw TXSettlementAtomicError.stale }
+            var body = try v33Body(date: draft.date, lines: nil, allocations: nil)
+            body.plan_sync_id = existing.first?.syncId
+            body.plan_version = existing.first?.rowVersion ?? 0
+            body.pending_lines = try draft.lines.map { line in
+                guard let fruit = snapshot.records["fruit|" + line.fruitSyncID],
+                      fruit.payload["name"]?.text == line.fruitName else { throw TXSettlementAtomicError.stale }
+                return TXPendingPlanLineV63(action: "create", fruit_sync_id: fruit.syncId, fruit_version: fruit.rowVersion,
+                    buyer_sync_id: buyer.syncId, buyer_version: buyer.rowVersion,
+                    quantity: NSDecimalNumber(decimal: try PurchaseDraftPolicy.quantity(line.quantity)).stringValue,
+                    unit: line.unit, unit_weight_jin: NSDecimalNumber(decimal: try PurchaseDraftPolicy.unitWeight(line.unitWeightJin)).stringValue,
+                    estimated_amount: PurchaseDraftPolicy.display(try PurchaseDraftPolicy.subtotal(line)), remark: draft.remark)
+            }
+            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+        } catch { return error.localizedDescription }
+    }
     /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
     func v60UnifiedEligibility(date: String, recordID: String, version: Int64) async -> Bool? {
         guard v33Authorized, !isUsingCachedAuthorization, let name = account?.username,
@@ -1491,7 +1519,7 @@ extension LedgerViewModel {
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalLinkedEditReadbackOnly = recovering && p.feature == "business_linked_edit_v61" && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        let formalPurchaseReadbackOnly = recovering && ["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) && cap.scope == "formal" &&
+        let formalPurchaseReadbackOnly = recovering && (["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) || p.feature == "purchase_pending_v63") && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&

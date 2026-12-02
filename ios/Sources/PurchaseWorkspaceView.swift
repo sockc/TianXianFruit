@@ -139,6 +139,7 @@ struct PurchaseWorkspaceView: View {
     @State private var savedPurchaseToConfirmID: String?
     @State private var selectedPendingPlan: PurchasePlanningRow?
     @State private var showPlanBuyerChooser = false
+    @State private var showBatchBuyerChooser = false
 
     private var day: String { BusinessDates.key(date) }
     private var planning: PurchasePlanningDay {
@@ -203,6 +204,11 @@ struct PurchaseWorkspaceView: View {
                     TXRecentPurchaseDaysView(selectedDate: day)
                 } else {
                     purchaseActions
+                    if model.v33HasPending {
+                        Button("核对未完成的计划或管理操作") {
+                            Task { workspace.message = await model.v33Recover() }
+                        }.disabled(model.isBusy || model.isLedgerV33Busy)
+                    }
                     if let message = workspace.message {
                         Text(message).font(.caption2).foregroundColor(.secondary)
                     }
@@ -298,6 +304,13 @@ struct PurchaseWorkspaceView: View {
         } message: {
             Text("只带入所选采购人的待采购计划；实际数量和单价需要确认。")
         }
+        .confirmationDialog("选择本批实际采购人", isPresented: $showBatchBuyerChooser, titleVisibility: .visible) {
+            ForEach(model.snapshot.testPartners) { buyer in
+                Button(buyer.name) { openBatchEntry(buyer) }
+            }
+        } message: {
+            Text("一次处理同一采购人的待采购项目。请逐项确认实际数量和单价；其他采购人的计划保持待采购。")
+        }
         .alert("确认提交采购计划／订单？", isPresented: $showConfirm) {
             Button("取消", role: .cancel) { pendingCommitID = nil }
             Button("确认提交") {
@@ -373,7 +386,7 @@ struct PurchaseWorkspaceView: View {
         if let bookID = model.selectedBookID, let account = model.account?.username {
             PurchaseWorkspaceEditorView(original: nil, date: date, account: account,
                 bookID: bookID, initialImportSource: initialImportSource,
-                onClose: closeInlineEditor) { item in
+                onClose: closeInlineEditor, allowPlanSave: true) { item in
                     guard inlineEntry, model.selectedBookID == bookID,
                           model.account?.username.lowercased() == account.lowercased(),
                           canEdit else {
@@ -444,6 +457,10 @@ struct PurchaseWorkspaceView: View {
                 Spacer()
                 Text(String(planning.pending.count) + " 种")
                     .font(.caption.bold()).foregroundColor(.green)
+                if !planning.pending.isEmpty && canCommitCloud && model.purchaseCommitCapabilities?.supportsCompletePlan == true {
+                    Button("一键完成采购") { showBatchBuyerChooser = true }
+                        .font(.caption.bold()).disabled(submittingID != nil || model.isBusy || model.v33HasPending)
+                }
             }
             if !planning.hasPlan {
                 notice("这一天还没有同步到采购计划。")
@@ -703,6 +720,31 @@ struct PurchaseWorkspaceView: View {
     private func money(_ value: Double?) -> String {
         guard let value else { return "未核对" }
         return value.formatted(.number.precision(.fractionLength(2)))
+    }
+
+    private func openBatchEntry(_ buyer: TestLookup) {
+        guard canCommitCloud, model.purchaseCommitCapabilities?.supportsCompletePlan == true,
+              request == nil, !inlineEntry, !model.inlineLedgerEditing, submittingID == nil,
+              !model.v33HasPending else { return }
+        let eligible = planning.pending.filter { row in
+            PurchasePlanCompletionPolicy.availableBuyers(for: row, partners: [buyer]).count == 1
+        }
+        guard !eligible.isEmpty, eligible.count <= PurchaseDraftPolicy.maxLines else {
+            workspace.message = "该采购人无待采购商品，或超过单次30项上限，请逐项处理"; return
+        }
+        guard eligible.allSatisfy({ PurchasePlanCompletionPolicy.existingDraft(for: $0.id, drafts: workspace.drafts) == nil }) else {
+            workspace.message = "本批有未处理的本机录入，请先核对原操作，不能重复完成"; return
+        }
+        let events = Array(model.snapshot.records.values)
+        var lines = eligible.compactMap { row in
+            PurchasePlanCompletionPolicy.preparedItem(row.id, buyerSyncID: buyer.id, date: day, events: events)
+        }
+        guard lines.count == eligible.count else {
+            workspace.message = "计划来源或采购人不一致，请先同步核对"; return
+        }
+        // Never use the estimate or zero as an unconfirmed actual price.
+        for i in lines.indices { lines[i].unitPrice = "" }
+        request = PurchaseWorkspaceEditorRequest(original: nil, buyerSyncID: buyer.id, lines: lines)
     }
 
     private func beginPlanEntry(_ item: PurchasePlanningRow) {

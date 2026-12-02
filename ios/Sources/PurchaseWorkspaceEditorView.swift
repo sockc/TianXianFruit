@@ -12,6 +12,9 @@ struct PurchaseWorkspaceEditorView: View {
     let bookID: String
     let onSave: (PurchaseWorkspaceDraft) -> Bool
     private let onClose: (() -> Void)?
+    private let allowPlanSave: Bool
+    @State private var savingPlan = false
+    @State private var initialCursor: Int64?
     private let initialImportSource: Int?
 
     @State private var date: Date
@@ -41,12 +44,14 @@ struct PurchaseWorkspaceEditorView: View {
          initialLines: [PurchaseDraftLine]? = nil,
          initialImportSource: Int? = nil,
          onClose: (() -> Void)? = nil,
+         allowPlanSave: Bool = false,
          onSave: @escaping (PurchaseWorkspaceDraft) -> Bool) {
         self.original = original
         self.account = account
         self.bookID = bookID
         self.onSave = onSave
         self.onClose = onClose
+        self.allowPlanSave = allowPlanSave
         self.initialImportSource = initialImportSource
         let startingDate = original.flatMap { BusinessDates.parse($0.date) } ?? date
         let startingBuyerID = original?.buyerSyncID ?? initialBuyerSyncID ?? ""
@@ -94,6 +99,7 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private func requestClose() {
+        guard !savingPlan else { return }
         if hasUnsavedInput { showDiscardConfirmation = true }
         else { closeEditor() }
     }
@@ -212,7 +218,15 @@ struct PurchaseWorkspaceEditorView: View {
                 Label(errorText, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundColor(.orange)
             }
-            Button(action: save) {
+            HStack(spacing: 8) {
+                if allowPlanSave && original == nil && !hasPlanSource {
+                    Button("计划采购") { savePlan() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                        .disabled(!canEdit || savingPlan || model.isBusy || model.isLedgerV33Busy || model.v33HasPending ||
+                            !model.cachedV33Allows("purchase_pending_v63"))
+                }
+                Button(action: save) {
                 Label(model.selectedBook.map { book in
                           model.purchaseCommitCapabilities?.eligible(book: book) == true
                       } == true
@@ -221,7 +235,12 @@ struct PurchaseWorkspaceEditorView: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canEdit || model.isBusy)
+            .disabled(!canEdit || model.isBusy || savingPlan || model.isLedgerV33Busy || model.v33HasPending)
+            }
+            if savingPlan { ProgressView("正在保存并核对采购计划").font(.caption) }
+            if allowPlanSave && !hasPlanSource && !model.cachedV33Allows("purchase_pending_v63") {
+                Text("计划采购尚未授权；不会把计划写成实际采购。").font(.caption2).foregroundColor(.secondary)
+            }
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
                         ? (onClose == nil || hasPlanSource ? "保存后确认同步。" : "完成采购后直接同步，失败保留本机记录。")
@@ -248,6 +267,7 @@ struct PurchaseWorkspaceEditorView: View {
     var body: some View {
         presentation
         .onAppear {
+            if initialCursor == nil { initialCursor = model.currentCursor }
             if !defaultsApplied {
                 defaultsApplied = true
             if original == nil, initialImportSource == nil,
@@ -305,6 +325,29 @@ struct PurchaseWorkspaceEditorView: View {
                         " 种。采购单价需要实际核实。"
                 }
         }
+    }
+
+    private func savePlan() {
+        guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit,
+              let cursor = initialCursor else { return }
+        do {
+            let buyer = try resolvedBuyer()
+            let now = Date()
+            let draft = PurchaseWorkspaceDraft(id: UUID().uuidString, account: account, bookID: bookID,
+                date: BusinessDates.key(date), buyerSyncID: buyer.id, buyerName: buyer.name,
+                purchaseType: "PLANNED", remark: remark, lines: lines, createdAt: now, updatedAt: now)
+            try PurchaseWorkspaceDraftPolicy.validate(draft, buyers: model.snapshot.testPartners, fruits: model.snapshot.testFruits)
+            savingPlan = true
+            Task {
+                let result = await model.v63SavePurchasePlan(draft, expectedCursor: cursor)
+                savingPlan = false
+                guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
+                if result == "服务端提交成功，已同步核对全部变更记录" {
+                    UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)
+                    closeEditor()
+                } else { errorText = result }
+            }
+        } catch { errorText = error.localizedDescription }
     }
 
     private func save() {
