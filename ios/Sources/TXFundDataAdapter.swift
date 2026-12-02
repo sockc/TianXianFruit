@@ -94,10 +94,14 @@ enum TXFundDataAdapter {
             people[id] = Person(syncID: e.syncId, name: name, enabled: enabled == 1)
         }
         guard !people.isEmpty else { throw Block("未同步合伙人主数据") }
+        guard let historicalNames = TXHistoricalPartnerNames.index(all) else {
+            throw Block("合伙人历史名称归属无法核对")
+        }
         func partner(_ p: [String: JSONValue], _ key: String, _ nameKey: String) throws -> Int64 {
             let id = try identity(p, key)
             guard let person = people[id] else { throw Block("合伙人引用无法唯一关联：" + key) }
-            if let name = p[nameKey]?.text, !name.isEmpty, name != person.name {
+            if let name = p[nameKey]?.text, !name.isEmpty, name != person.name,
+               historicalNames[id]?.contains(name) != true {
                 throw Block("合伙人身份与名称不一致：" + name)
             }
             return id

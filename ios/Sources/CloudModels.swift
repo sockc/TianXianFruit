@@ -182,3 +182,36 @@ struct InventoryRow: Identifiable {
         loss = event.payload["loss_quantity"]?.decimal ?? 0
     }
 }
+
+
+/// Historical labels are supplied by the server from dedicated rename receipts.
+/// Numeric identity remains the join key; overlapping labels fail closed.
+enum TXHistoricalPartnerNames {
+    static let field = "partner_name_history_v63"
+    static func index(_ records: [SyncEvent]) -> [Int64: Set<String>]? {
+        var result: [Int64: Set<String>] = [:]
+        var names: [String: Set<Int64>] = [:]
+        var historical = Set<Int64>()
+        for row in records where row.tableName == "partner" && !row.isDeletion {
+            guard let id = AndroidNumericIdentity.exact(row.payload["id"]), result[id] == nil,
+                  let name = row.payload["name"]?.text, !name.isEmpty else { return nil }
+            var labels: Set<String> = [name]
+            if let value = row.payload[field] {
+                guard case .array(let entries) = value, !entries.isEmpty else { return nil }
+                var verified = Set<String>()
+                for entry in entries {
+                    guard case .string(let label) = entry, !label.isEmpty,
+                          label == label.trimmingCharacters(in: .whitespacesAndNewlines),
+                          verified.insert(label).inserted else { return nil }
+                }
+                guard verified.contains(name) else { return nil }
+                labels = verified
+                historical.insert(id)
+            }
+            result[id] = labels
+            for label in labels { names[label, default: []].insert(id) }
+        }
+        guard !names.values.contains(where: { $0.count > 1 && !$0.isDisjoint(with: historical) }) else { return nil }
+        return result
+    }
+}

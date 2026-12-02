@@ -43,6 +43,24 @@ final class TXDailySettlement092Tests: XCTestCase {
         XCTAssertEqual(t.to, "甲")
         XCTAssertEqual(t.amount, 70)
     }
+    func testHistoricalNameOnlyChangesDisplayNotAmounts() {
+        var s = source()
+        let before = TXDailySettlement092Policy.evaluate(s, date: date)
+        s.apply([SyncEvent(tableName: "partner", syncId: "a", rowVersion: 2, operation: "UPSERT",
+            payload: ["id": .number(1), "name": .string("甲新"), "enabled": .number(1),
+                TXHistoricalPartnerNames.field: .array([.string("甲"), .string("甲新")])])])
+        let after = TXDailySettlement092Policy.evaluate(s, date: date)
+        XCTAssertNil(after.blocker)
+        XCTAssertEqual(before.profit, after.profit)
+        XCTAssertEqual(before.rows.map(\.balance), after.rows.map(\.balance))
+        XCTAssertEqual(before.transfers.map(\.amount), after.transfers.map(\.amount))
+        XCTAssertEqual(after.transfers.first?.to, "甲新")
+        s.apply([SyncEvent(tableName: "partner", syncId: "a", rowVersion: 3, operation: "UPSERT",
+            payload: ["id": .number(1), "name": .string("甲新"), "enabled": .number(1),
+                TXHistoricalPartnerNames.field: .array([.string("甲")])])])
+        XCTAssertNotNil(TXDailySettlement092Policy.evaluate(s, date: date).blocker)
+    }
+
     func testMissingDistributionAndStockDifferenceBlock() {
         let r = TXDailySettlement092Policy.evaluate(source(savedProfit: false), date: date)
         XCTAssertNotNil(r.blocker)

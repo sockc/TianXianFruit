@@ -77,6 +77,20 @@ final class TXFundDataAdapterTests: XCTestCase {
         XCTAssertNil(TXFundDataAdapter.number(.string("invalid")))
     }
 
+    func testReceiptBackedAliasRetainsHistoricalBalance() {
+        var s = source()
+        let before = TXFundDataAdapter.evaluate(s, until: "2026-11-25")
+        s.apply([SyncEvent(tableName: "partner", syncId: "a", rowVersion: 2, operation: "UPSERT",
+            payload: ["id": .number(1), "name": .string("甲新"), "enabled": .number(1),
+                TXHistoricalPartnerNames.field: .array([.string("甲"), .string("甲新")])])])
+        let after = TXFundDataAdapter.evaluate(s, until: "2026-11-25")
+        XCTAssertNil(after.blocker)
+        XCTAssertEqual(before.rows.map(\.balance), after.rows.map(\.balance))
+        XCTAssertEqual(after.rows.first(where: { $0.id == "a" })?.name, "甲新")
+        s.apply([event("partner", "another", ["id": .number(3), "name": .string("甲"), "enabled": .number(1)])])
+        XCTAssertNotNil(TXFundDataAdapter.evaluate(s, until: "2026-11-25").blocker)
+    }
+
     func testMissingPurchaseIdentityBlocksRatherThanGuesses() {
         var s = source()
         s.apply([event("purchase_order", "bad", ["date": .string("2026-11-02"),
