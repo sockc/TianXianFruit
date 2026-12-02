@@ -731,7 +731,7 @@ print("V1.0.2 V2 reservation protects legacy test-book entry PASS")
 
 assert "caps.allows(book: book)" in swift["LedgerViewModel.swift"]
 assert "else if v2Ready" in swift["Views.swift"]
-assert "营业草稿及原操作核对" in swift["Views.swift"]
+assert "营业记录恢复" in swift["Views.swift"] and "showBusinessRecovery" in swift["Views.swift"]
 assert "确认保存营业到正式账本" in v2editor
 print("Build 80 scope-matched capabilities, inline entry and both-scope draft isolation PASS")
 
@@ -1146,3 +1146,18 @@ assert 'model.snapshot.allTestStores.filter { recoverable.contains($0.id) }' in 
 for path in ('business/linked-delete-preview-formal-v62', 'business/linked-reentry-candidates-formal-v62', 'business/linked-delete-formal-v62', 'business/linked-reentry-formal-v62', 'purchase/items-formal-v62', 'purchase/history-test', 'purchase/plan-edit-preview-test', 'purchase/plan-delete-preview-test', 'purchase/plan-edit-test', 'purchase/plan-delete-test'):
     assert 'path == "/api/v1/ledger-v33/' + path + '"' in regular, path
 print("Build 125 master lifecycle and exact transport whitelist PASS")
+
+# Build 127: compact business recovery is still reachable without deleting reservations.
+views127 = swift["Views.swift"]
+assert "@State private var showBusinessRecovery = false" in views127
+assert "DisclosureGroup(isExpanded: $showBusinessRecovery)" in views127
+assert views127.index("TXBusinessLinkedReentryPanel(date: selectedKey)") < views127.index("            businessRecoverySection\n")
+assert "if try outbox.load(scope) != nil" in views127
+assert "if try TXBusinessV2DraftStore.load(scope) != nil" in views127
+purchase127 = swift["PurchaseWorkspaceView.swift"]
+assert "dailyOrderCard(order)" in purchase127
+assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in purchase127
+assert "ForEach(detail.items)" in purchase127
+assert 'Label("订单操作"' in purchase127
+assert "detail.status != .matched" in purchase127
+print("Build 127 inline daily purchases and compact non-destructive business recovery PASS")

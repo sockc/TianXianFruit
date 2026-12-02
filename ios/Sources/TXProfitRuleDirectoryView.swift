@@ -98,7 +98,12 @@ struct TXProfitRuleDirectoryView: View {
                     .font(.caption).foregroundColor(.secondary)
                 if canManageRules {
                     Button("新增／修改／删除利润规则") { lifecycleEditing = true }
-                } else if canEdit { Button("编辑利润分配规则", action: openEditor) }
+                } else if canEdit {
+                    Button("编辑利润分配规则", action: openEditor)
+                    Text("新增或删除规则尚未授权。").font(.caption2).foregroundColor(.secondary)
+                } else {
+                    Text("规则写入未授权，或历史利润分配未满足保护条件。").font(.caption2).foregroundColor(.orange)
+                }
                 if model.v33HasPending {
                     Button("核对上次操作") { Task { message = await model.v33Recover(); await verify() } }
                         .disabled(model.isBusy || model.isLedgerV33Busy)

@@ -26,6 +26,7 @@ on:
       - feature/joint-v1.4.7.139-build124-formal-rules-history
       - feature/joint-v1.4.7.139-build125-master-lifecycle
       - feature/joint-v1.4.7.140-build126-sync-recovery
+      - feature/joint-v1.4.7.140-build127-daily-ui
   workflow_dispatch:
     inputs:
       publish_release:

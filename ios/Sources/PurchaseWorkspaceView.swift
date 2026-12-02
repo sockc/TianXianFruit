@@ -694,26 +694,58 @@ struct PurchaseWorkspaceView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             ForEach(dailyOrders) { order in
-                NavigationLink(destination: PurchaseCloudDetailView(
-                    order: order, bookID: model.selectedBookID ?? "")) {
-                    HStack {
-                        Text(order.buyer).font(.subheadline)
-                        Spacer()
-                        Text(order.totalCost.formatted(.number.precision(.fractionLength(2))))
-                            .font(.subheadline.bold())
-                        Image(systemName: "chevron.right")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    .padding(10)
-                    .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 11))
-                }
-                .buttonStyle(.plain)
+                dailyOrderCard(order)
             }
             if dailyOrders.isEmpty {
                 notice("当天暂无已同步采购订单")
             }
         }
+    }
+
+    // Render the same safe cloud-detail projection inline; keep a separate
+    // navigation action only for editing/recovery, not for reading quantities.
+    private func dailyOrderCard(_ order: PurchaseOrderRow) -> some View {
+        let detail = CloudPurchaseDetail(order: order, snapshot: model.snapshot)
+        let remark = model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text(order.buyer).font(.subheadline.bold())
+                Spacer()
+                Text(money(order.totalCost)).font(.subheadline.bold())
+                NavigationLink(destination: PurchaseCloudDetailView(
+                    order: order, bookID: model.selectedBookID ?? "")) {
+                    Label("订单操作", systemImage: "square.and.pencil")
+                        .font(.caption).foregroundColor(TXTheme.primary)
+                }.buttonStyle(.plain)
+            }
+            if !remark.isEmpty {
+                Text(remark).font(.caption).foregroundColor(.secondary)
+            }
+            if !detail.items.isEmpty {
+                Divider()
+                HStack {
+                    Text("商品").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("数量").frame(width: 70, alignment: .trailing)
+                    Text("单价").frame(width: 55, alignment: .trailing)
+                    Text("金额").frame(width: 65, alignment: .trailing)
+                }.font(.caption2).foregroundColor(.secondary)
+                ForEach(detail.items) { item in
+                    HStack(alignment: .top, spacing: 5) {
+                        Text(item.name).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(item.quantity.map { String(format: "%g", $0) + item.unit } ?? "—")
+                            .frame(width: 70, alignment: .trailing)
+                        Text(money(item.unitPrice)).frame(width: 55, alignment: .trailing)
+                        Text(money(item.subtotal)).frame(width: 65, alignment: .trailing)
+                    }.font(.caption).monospacedDigit()
+                }
+            }
+            if detail.status != .matched {
+                Text(detail.note).font(.caption2).foregroundColor(.orange)
+            }
+        }
+        .padding(9)
+        .background(Color(UIColor.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 9))
     }
 
     private func notice(_ text: String) -> some View {

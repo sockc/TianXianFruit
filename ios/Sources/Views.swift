@@ -393,6 +393,7 @@ private struct BusinessPage: View {
     @State private var visibleDays = 14
     @State private var showFilters = false
     @State private var showBusinessInventory = false
+    @State private var showBusinessRecovery = false
     @State private var showLocalEntry = false
     @State private var preferredStoreID: String?
     @State private var entryAccount = ""
@@ -635,14 +636,18 @@ private struct BusinessPage: View {
     @ViewBuilder private var businessRecoverySection: some View {
         let recoverable = Set(v2LocalStores)
         if canEnterBusiness && !recoverable.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("营业草稿及原操作核对").font(.caption.bold())
-                ForEach(model.snapshot.allTestStores.filter { recoverable.contains($0.id) }) { store in
-                    Button { openV2(storeID: store.id, name: store.name) } label: {
-                        HStack { Text(store.name); Spacer(); Text("打开核对"); Image(systemName: "chevron.right") }
-                    }.font(.caption)
-                }
-            }.padding(8).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+            DisclosureGroup(isExpanded: $showBusinessRecovery) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("仅用于继续未完成录入或核对保存结果；已保留的原操作不会自动删除。").font(.caption2).foregroundColor(.secondary)
+                    ForEach(model.snapshot.allTestStores.filter { recoverable.contains($0.id) }) { store in
+                        Button { openV2(storeID: store.id, name: store.name) } label: {
+                            HStack { Text(store.name); Spacer(); Text("继续／核对"); Image(systemName: "chevron.right") }
+                        }.font(.caption)
+                    }
+                }.padding(.top, 5)
+            } label: {
+                Text("营业记录恢复").font(.caption).foregroundColor(.secondary)
+            }.padding(.vertical, 4)
         }
     }
 
@@ -836,12 +841,12 @@ private struct BusinessPage: View {
             if period != "单日" { businessFilters; businessSummary }
             businessRecordList
             if period == "单日" { businessPositionBar }
-            businessRecoverySection
             businessDraftSection
             businessInventoryAndHistory
             if period == "单日" { businessFilters }
             TXBusinessRestorePanel(date: selectedKey)
             TXBusinessLinkedReentryPanel(date: selectedKey)
+            businessRecoverySection
         }
     }
 
@@ -874,13 +879,15 @@ private struct BusinessPage: View {
             .txCorePagePadding()
         }
         .txCoreKeyboardDismiss()
-        .onChange(of: selectedDate) { _ in visibleDays = 14 }
+        .onChange(of: selectedDate) { _ in visibleDays = 14; showBusinessRecovery = false }
         .onChange(of: model.selectedBookID) { _ in
+            showBusinessRecovery = false
             if showLocalEntry { closeBusinessEditor(selectedDate) }
             if v2EditorScope != nil { closeV2() }
             if existingRecordID != nil { closeExistingRecord() }
         }
         .onChange(of: model.account?.username) { _ in
+            showBusinessRecovery = false
             if showLocalEntry { closeBusinessEditor(selectedDate) }
             if v2EditorScope != nil { closeV2() }
             if existingRecordID != nil { closeExistingRecord() }

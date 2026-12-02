@@ -200,6 +200,16 @@ struct TXBasicDirectoryView: View {
                 Text("当前显示缓存资料").font(.caption).foregroundColor(.orange)
             }
             Text(statusText).font(.caption).foregroundColor(.secondary)
+            HStack(spacing: 12) {
+                Label("新增", systemImage: (canCreateMaster || canCreatePartner) ? "checkmark.circle" : "lock")
+                Label("修改", systemImage: editable ? "checkmark.circle" : "lock")
+                Label("删除", systemImage: canDelete ? "checkmark.circle" : "lock")
+            }.font(.caption2).foregroundColor(.secondary)
+            if !canCreateMaster && !canCreatePartner && !editable && !canDelete &&
+                model.lastSyncAt != nil && !model.isUsingCachedAuthorization && model.errorMessage == nil {
+                Text("当前账本未取得相关写入授权，或历史资料受保护。请核对服务器版本与账本成员权限。")
+                    .font(.caption2).foregroundColor(.orange)
+            }
             if canDelete {
                 Text("仅可申请删除未引用资料；服务端核对现有及历史关联。已有历史时优先停用。")
                     .font(.caption2).foregroundColor(.secondary)
