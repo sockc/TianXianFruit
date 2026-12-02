@@ -2,9 +2,9 @@
 
 用于水果经营的 Android / iOS 账本：采购、库存盘点、营业收款、合伙人资金结算、统计、天气和云同步。
 
-当前 Android 源码版本：**V1.4.7.139**，versionCode **177**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
+当前 Android 源码版本：**V1.4.7.140**，versionCode **178**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 121**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。本次发布使用 Build 116 已通过 CI 的原 APK 与 IPA；线上 V1.0.61 已完成隔离 PostgreSQL 验收及精确配对授权。iOS Build 116 尚未收到双端实机验收结果，部分正式历史修改仍受服务器限制。V56 默认规则权限继续关闭。安装包以 GitHub Releases 实际发布状态为准。
+当前 iOS 源码版本：**V1.0.7 Build 126**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。RC11 为联合开发候选，线上仍为 V1.0.61；隔离 PostgreSQL 和双端实机验收尚未完成。安装包以 GitHub Releases 实际发布状态为准。
 
 ## 经营口径
 
