@@ -193,13 +193,19 @@ struct PurchaseWorkspaceView: View {
                 dateHeader.disabled(inlineEntry)
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
                 metrics
+                if submittingID != nil {
+                    Label("正在保存采购并核对云端记录…", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption).foregroundColor(TXTheme.primary)
+                }
                 if inlineEntry {
                     inlineEditor
                     Divider()
-                    dailyOrderSection
                     TXRecentPurchaseDaysView(selectedDate: day)
                 } else {
                     purchaseActions
+                    if let message = workspace.message {
+                        Text(message).font(.caption2).foregroundColor(.secondary)
+                    }
                     // Pending operations remain visible ahead of normal history.
                     if !visibleDrafts.isEmpty || (canEdit && !canCommitCloud) {
                         localDraftSection
@@ -221,17 +227,11 @@ struct PurchaseWorkspaceView: View {
                     .background(Color(UIColor.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 8))
                     }
-                    dailyOrderSection
+                    Divider()
+                    TXRecentPurchaseDaysView(selectedDate: day)
                     DisclosureGroup("采购与库存利润预估", isExpanded: $showInventoryEstimate) {
                         TXInventory096Overview(date: day, compact: true)
                     }.font(.caption)
-                    // Seven distinct preceding purchase days, from actual cloud orders.
-                    Divider()
-                    TXRecentPurchaseDaysView(selectedDate: day)
-                    if let message = workspace.message {
-                        Label(message, systemImage: "info.circle")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
                     if !canCommitCloud {
                         Text("采购云端写入未授权，本机录入不计入结算。")
                             .font(.caption2).foregroundColor(.orange)
@@ -333,7 +333,8 @@ struct PurchaseWorkspaceView: View {
     }
 
     private func openInlineEditor() {
-        guard canEdit, request == nil, !inlineEntry, !model.inlineLedgerEditing else { return }
+        guard canEdit, request == nil, !inlineEntry, !model.inlineLedgerEditing,
+              submittingID == nil, !showConfirm else { return }
         savedPurchaseToConfirmID = nil
         initialImportSource = nil
         model.inlinePurchaseEditing = true
@@ -351,16 +352,21 @@ struct PurchaseWorkspaceView: View {
         initialImportSource = nil
         inlineEntry = false
         model.inlinePurchaseEditing = false
-        // The exact persisted draft is offered for confirmation only after closing.
-        // No HTTP request is made until the existing confirm action is tapped.
-        if let id = savedPurchaseToConfirmID,
+        // The completion tap is explicit consent for an ordinary new order.
+        // Only the persisted draft enters the existing guarded atomic submit.
+        let savedID = savedPurchaseToConfirmID
+        savedPurchaseToConfirmID = nil
+        if let id = savedID,
            let draft = workspace.drafts.first(where: { $0.id == id }),
            canCommitCloud {
             date = BusinessDates.parse(draft.date) ?? date
-            pendingCommitID = id
-            showConfirm = true
+            if draft.lines.contains(where: { $0.sourcePlanItemSyncID != nil }) {
+                pendingCommitID = id
+                showConfirm = true
+            } else {
+                Task { await submitPurchase(draft) }
+            }
         }
-        savedPurchaseToConfirmID = nil
     }
 
     @ViewBuilder private var inlineEditor: some View {
@@ -691,29 +697,6 @@ struct PurchaseWorkspaceView: View {
                 }
             }
         }
-    }
-
-    private var dailyOrderSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("当日采购订单").font(.headline)
-                Spacer()
-                Text(String(dailyOrders.count) + " 单")
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            ForEach(dailyOrders) { order in
-                dailyOrderCard(order)
-            }
-            if dailyOrders.isEmpty {
-                notice("当天暂无已同步采购订单")
-            }
-        }
-    }
-
-    // Render the same safe cloud-detail projection inline; keep a separate
-    // navigation action only for editing/recovery, not for reading quantities.
-    private func dailyOrderCard(_ order: PurchaseOrderRow) -> some View {
-        TXCompactPurchaseOrderCard(order: order)
     }
 
     private func notice(_ text: String) -> some View {

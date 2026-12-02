@@ -44,6 +44,10 @@ struct TXFastNumericField: UIViewRepresentable {
 
         let toolbar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 0, height: 44))
         toolbar.items = [
+            UIBarButtonItem(title: "清空", style: .plain, target: context.coordinator,
+                            action: #selector(Coordinator.clearField)),
+            UIBarButtonItem(title: "下一项", style: .plain, target: context.coordinator,
+                            action: #selector(Coordinator.nextField)),
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace,
                             target: nil, action: nil),
             UIBarButtonItem(title: "完成", style: .done,
@@ -70,9 +74,11 @@ struct TXFastNumericField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: TXFastNumericField
+        private weak var activeField: UITextField?
         init(_ parent: TXFastNumericField) { self.parent = parent }
 
         func textFieldDidBeginEditing(_ textField: UITextField) {
+            activeField = textField
             guard TXFastEntryPolicy.shouldSelectOnFocus(textField.text ?? "") else { return }
             DispatchQueue.main.async { [weak textField] in
                 guard let textField, textField.isFirstResponder else { return }
@@ -98,6 +104,34 @@ struct TXFastNumericField: UIViewRepresentable {
         func textFieldDidEndEditing(_ textField: UITextField) {
             let current = textField.text ?? ""
             if parent.text != current { parent.text = current }
+        }
+
+        @objc func clearField() {
+            guard let field = activeField, field.isFirstResponder, field.isEnabled else { return }
+            field.text = ""
+            parent.text = ""
+        }
+
+        @objc func nextField() {
+            guard let field = activeField, field.isFirstResponder else { return }
+            var ancestor = field.superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let root = ancestor else { finishEditing(); return }
+            func fields(_ view: UIView) -> [UITextField] {
+                guard !view.isHidden, view.alpha > 0.01 else { return [] }
+                if let input = view as? UITextField {
+                    return input.isEnabled && input.keyboardType == .decimalPad && input.window == field.window ? [input] : []
+                }
+                return view.subviews.flatMap(fields)
+            }
+            let candidates = fields(root).sorted { lhs, rhs in
+                let a = lhs.convert(lhs.bounds, to: root), b = rhs.convert(rhs.bounds, to: root)
+                let ay = (a.midY / 12).rounded(), by = (b.midY / 12).rounded()
+                return ay == by ? a.minX < b.minX : ay < by
+            }
+            guard let index = candidates.firstIndex(where: { $0 === field }),
+                  candidates.indices.contains(index + 1) else { finishEditing(); return }
+            candidates[index + 1].becomeFirstResponder()
         }
 
         @objc func finishEditing() {

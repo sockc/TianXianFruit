@@ -25,6 +25,10 @@ struct PurchaseWorkspaceEditorView: View {
     @State private var openedInitialImport = false
     @State private var importNotice: String?
     @State private var showDiscardConfirmation = false
+    @State private var defaultsApplied = false
+    @State private var automaticBuyerID = ""
+    @State private var automaticLines: [PurchaseDraftLine]?
+    private var buyerPreferenceKey: String { "tx.purchase.lastBuyer." + account.lowercased() + "|" + bookID.lowercased() }
     private let originalDateKey: String
     private let originalBuyerID: String
     private let originalPurchaseType: String
@@ -74,13 +78,11 @@ struct PurchaseWorkspaceEditorView: View {
     private var hasUnsavedInput: Bool {
         let changedFields = BusinessDates.key(date) != originalDateKey ||
             purchaseType != originalPurchaseType ||
-            remark != originalRemark || lines != originalLines
+            remark != originalRemark || lines != (automaticLines ?? originalLines)
         if changedFields { return true }
         // Do not warn merely because the only available buyer was autofilled.
         return buyerSyncID != originalBuyerID &&
-            !(originalBuyerID.isEmpty &&
-              model.snapshot.testPartners.count == 1 &&
-              model.snapshot.testPartners[0].id == buyerSyncID)
+            !(originalBuyerID.isEmpty && automaticBuyerID == buyerSyncID)
     }
     private var hasPlanSource: Bool {
         lines.contains { $0.sourcePlanItemSyncID != nil }
@@ -222,7 +224,7 @@ struct PurchaseWorkspaceEditorView: View {
             .disabled(!canEdit || model.isBusy)
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
-                        ? "保存后确认同步，云端核对成功才算完成。"
+                        ? (onClose == nil || hasPlanSource ? "保存后确认同步。" : "完成采购后直接同步，失败保留本机记录。")
                         : "未授权云端写入，本机录入不计入结算。"
                  } ?? "请先选择账本")
                 .font(.caption2).foregroundColor(.secondary)
@@ -246,16 +248,26 @@ struct PurchaseWorkspaceEditorView: View {
     var body: some View {
         presentation
         .onAppear {
+            if !defaultsApplied {
+                defaultsApplied = true
             if original == nil, initialImportSource == nil,
                lines.count == 1, lines[0].fruitSyncID.isEmpty,
                model.snapshot.testFruits.filter({ $0.name == "总价" }).count == 1,
                let placeholder = model.snapshot.testFruits.first(where: { $0.name == "总价" }) {
                 lines[0].fruitSyncID = placeholder.id
                 lines[0].fruitName = placeholder.name
+                automaticLines = lines
             }
-            if original == nil, buyerSyncID.isEmpty,
-               model.snapshot.testPartners.count == 1 {
-                buyerSyncID = model.snapshot.testPartners[0].id
+            if original == nil, buyerSyncID.isEmpty {
+                let buyers = model.snapshot.testPartners
+                if let remembered = UserDefaults.standard.string(forKey: buyerPreferenceKey),
+                   buyers.contains(where: { $0.id == remembered }) {
+                    buyerSyncID = remembered
+                } else if buyers.count == 1 {
+                    buyerSyncID = buyers[0].id
+                }
+                automaticBuyerID = buyerSyncID
+            }
             }
             if !openedInitialImport, let initialImportSource, canEdit, !hasPlanSource {
                 openedInitialImport = true
@@ -316,6 +328,7 @@ struct PurchaseWorkspaceEditorView: View {
             guard onSave(proposed) else {
                 throw PurchaseWorkspaceStoreError.invalid
             }
+            UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)
             closeEditor()
         } catch {
             errorText = error.localizedDescription
@@ -338,7 +351,9 @@ private struct PurchaseWorkspaceLineCard: View {
     let purchaseDate: String
     let canDelete: Bool
     let onDelete: () -> Void
-    @State private var showTotalEditor = false
+    @State private var enteredTotal: String?
+    @State private var showFruitPicker = false
+    @State private var fruitQuery = ""
 
     private var subtotal: Decimal? {
         try? PurchaseDraftPolicy.subtotal(line)
@@ -355,23 +370,26 @@ private struct PurchaseWorkspaceLineCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Picker("商品", selection: $line.fruitSyncID) {
-                    Text("请选择商品").tag("")
-                    ForEach(fruits) { fruit in
-                        Text(fruit.name).tag(fruit.id)
-                    }
-                }
-                .pickerStyle(MenuPickerStyle())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 8).frame(minHeight: 34)
-                .background(TXTheme.header, in: Capsule())
-                .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
+                Button {
+                    fruitQuery = ""
+                    showFruitPicker = true
+                } label: {
+                    HStack {
+                        Text(line.fruitName.isEmpty ? "选择商品" : line.fruitName)
+                            .font(.subheadline.bold())
+                            .foregroundColor(line.fruitName == "总价" ? .orange : TXTheme.primary)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, 10).frame(minHeight: 36)
+                    .overlay(Capsule().stroke(Color.secondary.opacity(0.5)))
+                }.buttonStyle(.plain)
                 .disabled(line.sourcePlanItemSyncID != nil)
                 .onChange(of: line.fruitSyncID) { next in
                     // Different goods must not inherit the previous goods'
                     // unit price. A valid historical price is optional and
                     // only copied via the explicit "填入" action below.
+                    enteredTotal = nil
                     line.unitPrice = "0"
                     line.fruitName = fruits.first { $0.id == next }?.name ?? ""
                     line.sourcePlanItemSyncID = nil
@@ -380,6 +398,7 @@ private struct PurchaseWorkspaceLineCard: View {
                     // "件" and "箱" may have completely different unit costs.
                     // Retain quantity and weight, but require the new price
                     // to be explicitly entered or selected from its own unit.
+                    enteredTotal = nil
                     line.unitPrice = "0"
                     line.sourcePlanItemSyncID = nil
                 }
@@ -434,6 +453,10 @@ private struct PurchaseWorkspaceLineCard: View {
                     .font(.caption2)
                 }
             }
+            if let enteredTotal, !enteredTotal.isEmpty, line.unitPrice.isEmpty {
+                Text("总价无法精确反算为两位小数单价，请核对数量或单价。")
+                    .font(.caption2).foregroundColor(.orange)
+            }
             if sizeCategory.isAccessibilityCategory {
                 Text("重量为每件重量（斤）").font(.caption2).foregroundColor(.secondary)
             }
@@ -441,10 +464,30 @@ private struct PurchaseWorkspaceLineCard: View {
         .padding(6)
         .background(Color(UIColor.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 8))
-        .sheet(isPresented: $showTotalEditor) {
-            TXPurchaseLineTotalEditor(line: line, initialTotal: subtotal.map(PurchaseDraftPolicy.display) ?? "") { price in
-                line.unitPrice = price
+        .onChange(of: line.quantity) { _ in enteredTotal = nil }
+        .onChange(of: line.unitPrice) { next in
+            if let raw = enteredTotal, !next.isEmpty,
+               (try? PurchaseDraftPolicy.unitPriceForExactLineTotal(raw, line: line)) != next {
+                enteredTotal = nil
             }
+        }
+        .sheet(isPresented: $showFruitPicker) {
+            NavigationView {
+                List(fruits.filter { fruitQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(fruitQuery) }) { fruit in
+                    Button {
+                        line.fruitSyncID = fruit.id
+                        showFruitPicker = false
+                    } label: {
+                        HStack {
+                            Text(fruit.name).foregroundColor(.primary)
+                            Spacer()
+                            if line.fruitSyncID == fruit.id { Image(systemName: "checkmark").foregroundColor(TXTheme.primary) }
+                        }
+                    }
+                }.searchable(text: $fruitQuery, prompt: "搜索商品")
+                .navigationTitle("选择商品").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showFruitPicker = false } } }
+            }.navigationViewStyle(.stack)
         }
     }
 
@@ -464,29 +507,20 @@ private struct PurchaseWorkspaceLineCard: View {
     private var totalField: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("总价").font(.caption2).foregroundColor(.secondary)
-            if line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" &&
-                line.quantity == "1" {
+            if line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" && line.quantity == "1" {
                 TXFastNumericField(text: $line.unitPrice, label: "整单总价")
                     .frame(height: TXCoreLayout.compactFieldHeight)
             } else {
-            Button {
-                showTotalEditor = true
-            } label: {
-                HStack(spacing: 3) {
-                    Spacer(minLength: 0)
-                    Text(subtotal.map { PurchaseDraftPolicy.display($0) } ?? "待核对")
-                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                    Image(systemName: "pencil").font(.caption2)
-                }
-                .font(.subheadline.bold())
-                .foregroundColor(subtotal == nil ? .orange : TXTheme.primary)
-                .padding(.horizontal, 5)
-                .frame(height: TXCoreLayout.compactFieldHeight)
-                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
-            }.buttonStyle(.plain)
-            .disabled(line.fruitSyncID.isEmpty || line.fruitName.trimmingCharacters(in: .whitespacesAndNewlines) == "总价")
-            .accessibilityLabel("编辑商品总价")
+                TXFastNumericField(text: Binding(
+                    get: { enteredTotal ?? subtotal.map(PurchaseDraftPolicy.display) ?? "" },
+                    set: { raw in
+                        enteredTotal = raw
+                        // Invalid intermediate input invalidates canonical price.
+                        // The original strict draft validation blocks save.
+                        line.unitPrice = (try? PurchaseDraftPolicy.unitPriceForExactLineTotal(raw, line: line)) ?? ""
+                    }), label: "商品总价",
+                    enabled: !line.fruitSyncID.isEmpty && line.fruitName != "总价", distinguishEmpty: true)
+                    .frame(height: TXCoreLayout.compactFieldHeight)
             }
         }.frame(maxWidth: .infinity)
     }
@@ -509,54 +543,5 @@ private struct PurchaseWorkspaceLineCard: View {
             }
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-/// Explicit confirmation keeps incomplete/invalid totals from leaking into a
-/// persisted draft; existing order construction still sums quantity × price.
-private struct TXPurchaseLineTotalEditor: View {
-    @Environment(\.dismiss) private var dismiss
-    let line: PurchaseDraftLine
-    let onApply: (String) -> Void
-    @State private var amount: String
-
-    init(line: PurchaseDraftLine, initialTotal: String, onApply: @escaping (String) -> Void) {
-        self.line = line
-        self.onApply = onApply
-        _amount = State(initialValue: initialTotal)
-    }
-
-    private var result: Result<String, Error> {
-        Result { try PurchaseDraftPolicy.unitPriceForExactLineTotal(amount, line: line) }
-    }
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section {
-                    Text(line.fruitName + " · " + line.quantity + line.unit)
-                    HStack {
-                        Text("商品总价")
-                        Spacer()
-                        TXFastNumericField(text: $amount, label: "商品总价").frame(width: 125, height: 36)
-                    }
-                    switch result {
-                    case .success(let price):
-                        Text("反算单价 " + price + "/" + line.unit).foregroundColor(TXTheme.primary)
-                    case .failure:
-                        Text("请填写有效总价；两位小数单价必须能精确对应总价，不自动改变实付金额。")
-                            .font(.caption).foregroundColor(.orange)
-                    }
-                }
-                Button("确定并填入单价") {
-                    guard case .success(let price) = result else { return }
-                    onApply(price)
-                    dismiss()
-                }.disabled((try? result.get()) == nil)
-            }
-            .navigationTitle("修改商品总价")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-        }.navigationViewStyle(StackNavigationViewStyle())
     }
 }

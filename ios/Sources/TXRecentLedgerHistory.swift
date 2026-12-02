@@ -24,6 +24,14 @@ enum TXRecentLedgerHistoryPolicy {
         }
     }
 
+    static func selectedAndPreviousDays<Row>(_ rows: [Row], selectedDate: String,
+                                             date: (Row) -> String) -> [TXRecentHistoryDay<Row>] {
+        guard BusinessDates.parse(selectedDate) != nil else { return [] }
+        let selected = rows.filter { date($0) == selectedDate }
+        let prior = previousDays(rows, before: selectedDate, date: date)
+        return selected.isEmpty ? prior : [TXRecentHistoryDay(date: selectedDate, rows: selected)] + prior
+    }
+
     static func weekdayLabel(_ key: String) -> String {
         guard let date = BusinessDates.parse(key) else { return key }
         let day = BusinessDates.calendar.component(.weekday, from: date)
@@ -85,7 +93,7 @@ struct TXRecentBusinessDaysView: View {
                                         }.buttonStyle(.plain)
                                             .contextMenu {
                                                 Button { onSelectRecord(record) } label: { Label("载入营业记录", systemImage: "pencil") }
-                                                if let onRequestDelete, BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                                                if let onRequestDelete, model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
                                                     record: model.snapshot.records["store_daily_record|" + record.id], events: Array(model.snapshot.records.values),
                                                     cachedAuthorization: model.isUsingCachedAuthorization) {
                                                     Button(role: .destructive) { onRequestDelete(record) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
@@ -149,15 +157,14 @@ struct TXRecentBusinessDaysView: View {
     }
 }
 
-/// Android's selected-day orders are already above this view. The seven
-/// following groups are distinct prior PURCHASE days, not calendar days.
+/// Selected date and seven distinct prior PURCHASE days in one list.
 struct TXRecentPurchaseDaysView: View {
     @EnvironmentObject private var model: LedgerViewModel
     let selectedDate: String
 
     private var groups: [TXRecentHistoryDay<PurchaseOrderRow>] {
-        TXRecentLedgerHistoryPolicy.previousDays(
-            model.snapshot.purchases, before: selectedDate, date: { $0.date })
+        TXRecentLedgerHistoryPolicy.selectedAndPreviousDays(
+            model.snapshot.purchases, selectedDate: selectedDate, date: { $0.date })
     }
     private var hasSelectedDayOrders: Bool {
         model.snapshot.purchases.contains { $0.date == selectedDate }
@@ -178,13 +185,13 @@ struct TXRecentPurchaseDaysView: View {
             }
             .padding(.top, 4)
             if groups.isEmpty {
-                Text("所选日期之前暂无已同步采购记录")
+                Text("暂无当天及此前已同步采购记录")
                     .font(.caption).foregroundColor(.secondary)
             } else {
                 ForEach(groups, id: \.date) { day in
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 5) {
-                            Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date))
+                            Text(String(day.date.prefix(4)) + "-" + TXRecentLedgerHistoryPolicy.weekdayLabel(day.date))
                                 .font(.subheadline.bold())
                             Spacer(minLength: 4)
                             Text("\(day.rows.count)单 · " +
