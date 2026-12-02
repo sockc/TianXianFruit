@@ -637,84 +637,344 @@ struct FinanceReadOnlyView: View {
     }
 }
 
-struct BusinessStatsView: View {
-    @EnvironmentObject private var model: LedgerViewModel
-    @State private var days = 7
-    @State private var location = ""
-    @State private var metric = "revenue"
+enum TXStatsMetric: String, CaseIterable, Identifiable {
+    case revenue, purchase, profit
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .revenue: return "营业额"
+        case .purchase: return "采购额"
+        case .profit: return "利润"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .revenue: return .blue
+        case .purchase: return Color(red: 0.72, green: 0.51, blue: 0.04)
+        case .profit: return TXTheme.primary
+        }
+    }
+    func color(_ value: Double) -> Color {
+        self == .profit && value < 0 ? .red : tint
+    }
+}
 
-    private var dates: [String] { BusinessDates.recentDays(days) }
-    private struct StatDay: Identifiable {
+/// Read-only calendar projection. Match Android's whole-book purchase on
+/// the selected location's actual operating days, never allocate stock cost.
+enum TXStatsCalendarPolicy {
+    struct Day: Identifiable {
         let date: String
-        let value: Double
-        let count: Int
+        let amounts: [TXStatsMetric: Double]
         var id: String { date }
     }
 
-    private var values: [StatDay] {
-        dates.map { date in
-            let sales = model.snapshot.business.filter {
-                $0.date == date && (location.isEmpty || $0.storeName == location)
-            }
-            return StatDay(date: date,
-                           value: sales.reduce(0) { $0 + (metric == "revenue" ? $1.revenue : $1.profit) },
-                           count: sales.count)
+    static func dates(in month: Date) -> [String] {
+        let cal = BusinessDates.calendar
+        guard let interval = cal.dateInterval(of: .month, for: month),
+              let range = cal.range(of: .day, in: .month, for: month) else { return [] }
+        return range.compactMap { day in
+            cal.date(byAdding: .day, value: day - 1, to: interval.start).map(BusinessDates.key)
         }
+    }
+
+    private static func sum(_ rows: [SyncEvent], _ field: String) -> Double? {
+        guard !rows.isEmpty else { return nil }
+        let amounts = rows.compactMap { TXFundDataAdapter.number($0.payload[field]) }
+        return amounts.count == rows.count ? TXFundAccumulator.roundMoney(amounts.reduce(0,+)) : nil
+    }
+
+    /// Require exact collector identities and a reconciled total. If old
+    /// receipt details cannot be verified, the selected person's value is unknown.
+    private static func collected(_ row: SyncEvent, partner: Int64) -> Double? {
+        let p = row.payload
+        guard let revenue = TXFundDataAdapter.number(p["revenue"]), revenue >= 0 else { return nil }
+        var total = 0.0, selected = 0.0
+        if let raw = p["receipt_splits_json"]?.text, !raw.isEmpty {
+            guard let data = raw.data(using: .utf8),
+                  let splits = try? JSONDecoder().decode([[String: JSONValue]].self, from: data)
+            else { return nil }
+            if !splits.isEmpty {
+                for split in splits {
+                    let channels = ["wechat_income", "alipay_income", "cash_income"].compactMap { TXFundDataAdapter.number(split[$0]) }
+                    guard channels.count == 3, channels.allSatisfy({ $0 >= 0 }) else { return nil }
+                    let channelTotal = TXFundAccumulator.roundMoney(channels.map { TXFundAccumulator.roundMoney($0) }.reduce(0,+))
+                    let amount: Double
+                    if channelTotal > 0.005 { amount = channelTotal }
+                    else {
+                        guard let legacy = TXFundDataAdapter.number(split["amount"]), legacy >= 0 else { return nil }
+                        amount = TXFundAccumulator.roundMoney(legacy)
+                    }
+                    if amount <= 0.005 { continue }
+                    guard let id = AndroidNumericIdentity.exact(split["partner_id"]), id > 0 else { return nil }
+                    total += amount
+                    if id == partner { selected += amount }
+                }
+                return abs(total - revenue) < 0.005 ? TXFundAccumulator.roundMoney(selected) : nil
+            }
+        }
+        for channel in ["wechat", "alipay", "cash"] {
+            guard let amount = TXFundDataAdapter.number(p[channel + "_income"]), amount >= 0 else { return nil }
+            if amount <= 0.005 { continue }
+            guard p[channel + "_collector_name"]?.text != "多人收款",
+                  let id = AndroidNumericIdentity.exact(p[channel + "_collector_id"]), id > 0 else { return nil }
+            total += amount
+            if id == partner { selected += amount }
+        }
+        return abs(total - revenue) < 0.005 ? TXFundAccumulator.roundMoney(selected) : nil
+    }
+
+    static func days(_ snapshot: ReadOnlySnapshot, month: Date, location: String,
+                     partnerSyncID: String, metrics: Set<TXStatsMetric>) -> [Day] {
+        let dateKeys = dates(in: month)
+        let keys = Set(dateKeys)
+        let events = snapshot.records.values.filter { !$0.isDeletion && keys.contains($0.payload["date"]?.text ?? "") }
+        let groups = Dictionary(grouping: events, by: { $0.payload["date"]?.text ?? "" })
+        var person: Int64?
+        if location.isEmpty && !partnerSyncID.isEmpty {
+            guard let partner = snapshot.records["partner|" + partnerSyncID],
+                  let id = AndroidNumericIdentity.exact(partner.payload["id"]), id > 0,
+                  snapshot.records.values.filter({ $0.tableName == "partner" && !$0.isDeletion &&
+                      AndroidNumericIdentity.exact($0.payload["id"]) == id }).count == 1
+            else { return dateKeys.map { Day(date: $0, amounts: [:]) } }
+            person = id
+        }
+        return dateKeys.map { date in
+            let rows = groups[date] ?? []
+            let allSales = rows.filter { $0.tableName == "store_daily_record" }
+            let sales = allSales.filter { location.isEmpty || $0.payload["store_name"]?.text == location }
+            let orders = rows.filter { $0.tableName == "purchase_order" }
+            var amounts: [TXStatsMetric: Double] = [:]
+            if metrics.contains(.revenue) {
+                if let person {
+                    let values = sales.compactMap { collected($0, partner: person) }
+                    if !sales.isEmpty, values.count == sales.count {
+                        let amount = TXFundAccumulator.roundMoney(values.reduce(0,+))
+                        if abs(amount) > 0.005 { amounts[.revenue] = amount }
+                    }
+                } else { amounts[.revenue] = sum(sales, "revenue") }
+            }
+            if metrics.contains(.purchase), location.isEmpty || !sales.isEmpty {
+                if let person {
+                    if orders.allSatisfy({ AndroidNumericIdentity.exact($0.payload["buyer_id"]) != nil }) {
+                        amounts[.purchase] = sum(orders.filter { AndroidNumericIdentity.exact($0.payload["buyer_id"]) == person }, "total_cost")
+                    }
+                } else { amounts[.purchase] = sum(orders, "total_cost") }
+            }
+            if metrics.contains(.profit), location.isEmpty {
+                if let person {
+                    let shares = rows.filter { $0.tableName == "profit_distribution" }
+                    if shares.allSatisfy({ AndroidNumericIdentity.exact($0.payload["partner_id"]) != nil }) {
+                        let matches = shares.filter { AndroidNumericIdentity.exact($0.payload["partner_id"]) == person }
+                        if matches.count == 1 { amounts[.profit] = sum(matches, "allocated_profit") }
+                    }
+                } else {
+                    amounts[.profit] = TXInventory096Analysis.recordedDailyProfit(events: allSales, orders: orders)
+                }
+            }
+            return Day(date: date, amounts: amounts)
+        }
+    }
+}
+
+struct BusinessStatsView: View {
+    @EnvironmentObject private var model: LedgerViewModel
+    @State private var month: Date
+    @State private var selectedDay: String
+    @State private var location = ""
+    @State private var partner = ""
+    @State private var metrics = Set(TXStatsMetric.allCases)
+    @State private var showDailyDetails = false
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 7)
+
+    init(initialDate: Date = Date()) {
+        let day = TXWorkDayPolicy.clamped(initialDate, allowFuture: false)
+        _month = State(initialValue: day)
+        _selectedDay = State(initialValue: BusinessDates.key(day))
+    }
+
+    private var monthTitle: String {
+        let formatter = DateFormatter()
+        formatter.calendar = BusinessDates.calendar
+        formatter.timeZone = BusinessDates.calendar.timeZone
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月"
+        return formatter.string(from: month)
+    }
+
+    private var days: [TXStatsCalendarPolicy.Day] {
+        TXStatsCalendarPolicy.days(model.snapshot, month: month, location: location,
+                                   partnerSyncID: partner, metrics: metrics)
+    }
+
+    private var activeMetrics: [TXStatsMetric] {
+        TXStatsMetric.allCases.filter { metrics.contains($0) }
+    }
+
+    private func selectLocation(_ name: String) {
+        location = name
+        if !name.isEmpty {
+            partner = ""
+            metrics.remove(.profit)
+            if metrics.isEmpty { metrics = [.revenue] }
+        }
+    }
+
+    private func step(_ count: Int) {
+        let calendar = BusinessDates.calendar
+        guard let start = calendar.dateInterval(of: .month, for: month)?.start,
+              let next = calendar.date(byAdding: .month, value: count, to: start),
+              next <= Date() else { return }
+        month = next
+        selectedDay = BusinessDates.key(next)
+    }
+
+    private var filters: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Menu {
+                    Button("全部位置") { selectLocation("") }
+                    ForEach(model.snapshot.locations, id: \.self) { name in
+                        Button(name) { selectLocation(name) }
+                    }
+                } label: { Label(location.isEmpty ? "全部位置" : location, systemImage: "mappin").lineLimit(1) }
+                Spacer()
+                if location.isEmpty {
+                    Menu {
+                        Button("全部合伙人") { partner = "" }
+                        ForEach(model.snapshot.testPartners) { person in
+                            Button(person.name) { partner = person.id }
+                        }
+                    } label: {
+                        Label(model.snapshot.testPartners.first { $0.id == partner }?.name ?? "全部合伙人", systemImage: "person.2")
+                            .lineLimit(1)
+                    }
+                }
+            }.font(.subheadline)
+            HStack(spacing: 5) {
+                ForEach(TXStatsMetric.allCases) { metric in
+                    if location.isEmpty || metric != .profit {
+                        Button {
+                            if metrics.contains(metric) {
+                                if metrics.count > 1 { metrics.remove(metric) }
+                            } else { metrics.insert(metric) }
+                        } label: {
+                            Text(metric == .purchase && !location.isEmpty ? "共用采购" : metric.title)
+                                .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                                .foregroundColor(metric.tint)
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .background(metrics.contains(metric) ? metric.tint.opacity(0.15) : Color.clear, in: Capsule())
+                                .overlay(Capsule().stroke(metric.tint.opacity(metrics.contains(metric) ? 0.8 : 0.25)))
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+            if !location.isEmpty {
+                Text("采购为该位置营业日的全账本共用采购，不是该位置独立成本。单位置不显示利润。").font(.caption2).foregroundColor(.secondary)
+            } else if !partner.isEmpty {
+                Text("营业额按已核对收款人归属；采购按采购人；利润仅显示已保存分配，不推算。").font(.caption2).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private func monthHeader() -> some View {
+        HStack {
+            Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 38, height: 36) }
+            Spacer()
+            Text(monthTitle).font(.headline).monospacedDigit()
+            Spacer()
+            Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 38, height: 36) }
+                .disabled(BusinessDates.key(month).prefix(7) >= BusinessDates.key(Date()).prefix(7))
+        }.buttonStyle(.plain)
+    }
+
+    private func cell(_ day: TXStatsCalendarPolicy.Day) -> some View {
+        let future = day.date > BusinessDates.key(Date())
+        return Button {
+            selectedDay = day.date
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(day.date.suffix(2))).font(.caption.bold())
+                    .foregroundColor(future ? .secondary : .primary)
+                ForEach(activeMetrics) { metric in
+                    if let amount = day.amounts[metric], !future {
+                        Text(amount.formatted(.number.precision(.fractionLength(0))))
+                            .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.55).foregroundColor(metric.color(amount))
+                    } else {
+                        Text("—").font(.system(size: 10)).foregroundColor(.secondary.opacity(0.55))
+                    }
+                }
+                Spacer(minLength: 0)
+            }.padding(4).frame(maxWidth: .infinity, minHeight: CGFloat(26 + activeMetrics.count * 13), alignment: .topLeading)
+                .background(selectedDay == day.date ? TXTheme.primary.opacity(0.13) : TXTheme.header, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(selectedDay == day.date ? TXTheme.primary : Color.clear))
+        }.buttonStyle(.plain).disabled(future).accessibilityLabel(day.date + " " + activeMetrics.map { metric in
+            metric.title + " " + (day.amounts[metric].map { money($0) } ?? "无可核对记录")
+        }.joined(separator: " "))
+    }
+
+    private func calendarGrid(_ rows: [TXStatsCalendarPolicy.Day]) -> some View {
+        let first = rows.first.flatMap { BusinessDates.parse($0.date) }
+        let leading = first.map { (BusinessDates.calendar.component(.weekday, from: $0) + 5) % 7 } ?? 0
+        return LazyVGrid(columns: columns, spacing: 4) {
+            ForEach(["一","二","三","四","五","六","日"], id: \.self) { Text($0).font(.caption2).foregroundColor(.secondary) }
+            ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 1) }
+            ForEach(rows) { day in cell(day) }
+        }
+    }
+
+    private func monthlyTotals(_ rows: [TXStatsCalendarPolicy.Day]) -> some View {
+        HStack(spacing: 5) {
+            ForEach(activeMetrics) { metric in
+                let known = rows.filter { $0.date <= BusinessDates.key(Date()) }.compactMap { $0.amounts[metric] }
+                TXCompactMetric(title: metric.title + " · " + String(known.count) + "日",
+                    value: known.isEmpty ? "—" : money(known.reduce(0,+)), tint: metric.tint)
+            }
+        }
+    }
+
+    private func selectedDetail(_ day: TXStatsCalendarPolicy.Day) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(day.date).font(.subheadline.bold())
+            ForEach(activeMetrics) { metric in
+                HStack {
+                    Text(metric.title)
+                    Spacer()
+                    Text(day.amounts[metric].map { money($0) } ?? "无可核对记录").monospacedDigit()
+                        .foregroundColor(day.amounts[metric].map { metric.color($0) } ?? .secondary)
+                }.font(.subheadline)
+            }
+        }.padding(9).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 9))
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Picker("时间", selection: $days) {
-                        Text("近7天").tag(7)
-                        Text("近30天").tag(30)
-                    }.pickerStyle(SegmentedPickerStyle())
-                    Picker("位置", selection: $location) {
-                        Text("全部位置").tag("")
-                        ForEach(model.snapshot.locations, id: \.self) { Text($0).tag($0) }
-                    }.pickerStyle(MenuPickerStyle())
-                }
-                Picker("指标", selection: $metric) {
-                    Text("营业额").tag("revenue")
-                    Text("利润").tag("profit")
-                }.pickerStyle(SegmentedPickerStyle())
-                Text(metric == "revenue" ? "逐日已存营业额" : "逐日已存利润")
-                    .font(.headline)
-                let maximum = max(1, values.map { abs($0.value) }.max() ?? 1)
-                LazyVStack(spacing: 12) {
-                    ForEach(values) { row in
-                        HStack(spacing: 8) {
-                            Text(String(row.date.suffix(5))).font(.caption)
-                                .frame(width: 42, alignment: .leading)
-                            GeometryReader { geometry in
-                                HStack(spacing: 0) {
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(row.value < 0 ? Color.red : Color.green)
-                                        .frame(width: max(2, geometry.size.width *
-                                            CGFloat(abs(row.value) / maximum)))
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .frame(height: 12)
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(money(row.value)).font(.caption.bold())
-                                Text("\(row.count) 个位置记录")
-                                    .font(.caption2).foregroundColor(.secondary)
-                            }
-                            .frame(width: 100, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 9) {
+                filters
+                monthHeader()
+                if model.lastSyncAt == nil {
+                    Text("尚未读取云端经营记录").font(.caption).foregroundColor(.secondary)
+                } else {
+                    let rows = days
+                    monthlyTotals(rows)
+                    calendarGrid(rows)
+                    if let day = rows.first(where: { $0.date == selectedDay }) { selectedDetail(day) }
+                    DisclosureGroup("逐日明细", isExpanded: $showDailyDetails) {
+                        ForEach(rows.filter { !$0.amounts.isEmpty && $0.date <= BusinessDates.key(Date()) }.reversed()) { day in
+                            selectedDetail(day)
                         }
-                    }
+                    }.font(.subheadline)
+                    Text("蓝色营业额 · 黄色采购额 · 绿色利润 · 红色负利润。空白指标表示无可核对记录；金额仅来自已同步账务。").font(.caption2).foregroundColor(.secondary)
                 }
-                .padding(12)
-                .background(Color(UIColor.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 12))
-                Text("仅依据正式营业记录，不包括未保存数据。没有记录的日期显示 0 条，不代表该日期没有营业；利润不重新计算。")
-                    .font(.caption2).foregroundColor(.secondary)
-            }
-            .padding(12)
+                if model.isUsingCachedAuthorization || model.errorMessage != nil {
+                    Text("显示上次同步数据").font(.caption).foregroundColor(.orange)
+                }
+            }.padding(9)
         }
-        .navigationBarTitle("经营统计", displayMode: .inline)
+        .navigationBarTitle("经营统计日历", displayMode: .inline)
+        .onChange(of: model.selectedBookID) { _ in
+            location = ""; partner = ""; metrics = Set(TXStatsMetric.allCases)
+        }
     }
 }
 

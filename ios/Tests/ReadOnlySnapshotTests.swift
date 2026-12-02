@@ -62,4 +62,33 @@ final class ReadOnlySnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.totalRevenue, 0)
         XCTAssertEqual(snapshot.totalProfit, 0)
     }
+    func testCalendarUsesSharedPurchasesAndActualRecordedProfit() throws {
+        let key = "2026-11-18"
+        let month = try XCTUnwrap(BusinessDates.parse(key))
+        var snapshot = ReadOnlySnapshot()
+        snapshot.apply([
+            SyncEvent(tableName: "store_daily_record", syncId: "a", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(key), "store_name": .string("A"), "revenue": .number(400),
+                                "expense": .number(0), "opening_stock_value": .number(0), "stock_left_value": .number(0)]),
+            SyncEvent(tableName: "store_daily_record", syncId: "b", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(key), "store_name": .string("B"), "revenue": .number(200),
+                                "expense": .number(0), "opening_stock_value": .number(0), "stock_left_value": .number(0)]),
+            SyncEvent(tableName: "purchase_order", syncId: "p", rowVersion: 1, operation: "UPSERT",
+                      payload: ["date": .string(key), "total_cost": .number(300), "buyer_id": .number(1)])
+        ])
+        let metrics = Set(TXStatsMetric.allCases)
+        let all = TXStatsCalendarPolicy.days(snapshot, month: month, location: "", partnerSyncID: "", metrics: metrics)
+        let day = try XCTUnwrap(all.first { $0.date == key })
+        XCTAssertEqual(day.amounts[.revenue], 600)
+        XCTAssertEqual(day.amounts[.purchase], 300)
+        XCTAssertEqual(day.amounts[.profit], 300)
+        XCTAssertTrue(all.first { $0.date == "2026-11-17" }?.amounts.isEmpty == true)
+        let onlyA = try XCTUnwrap(TXStatsCalendarPolicy.days(snapshot, month: month, location: "A", partnerSyncID: "", metrics: metrics).first { $0.date == key })
+        XCTAssertEqual(onlyA.amounts[.revenue], 400)
+        XCTAssertEqual(onlyA.amounts[.purchase], 300)
+        XCTAssertNil(onlyA.amounts[.profit])
+        let unknown = try XCTUnwrap(TXStatsCalendarPolicy.days(snapshot, month: month, location: "", partnerSyncID: "unknown", metrics: metrics).first { $0.date == key })
+        XCTAssertTrue(unknown.amounts.isEmpty)
+    }
+
 }
