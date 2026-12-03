@@ -711,7 +711,7 @@ assert "TXBusinessV2Preparation.adjusted" in v2editor
 assert "TXBusinessV2Preparation.canonical" in v2editor
 assert "previousRevision: pair.0.revision" in v2editor
 assert "未发送" in v2editor and "commitBusiness(" not in v2editor and "/v2/commit" not in v2editor
-assert 'Menu {' in swift["Views.swift"] and "TXBusinessV2DraftEditor(scope: scope, onClose: closeV2)" in swift["Views.swift"]
+assert 'Menu {' in swift["Views.swift"] and "TXBusinessV2DraftEditor(scope: scope, onClose: closeV2," in swift["Views.swift"]
 assert (root.parent / "Tests" / "BusinessV2DraftTests.swift").exists()
 print("V1.0.2 isolated V2 input draft and preview guard PASS")
 
@@ -1294,3 +1294,17 @@ assert (root.parent / "Tests" / "TXPurchasePrice133Tests.swift").exists()
 assert 'initialDate: date, initialTransferID: item.id' in settlement_ui
 assert 'TXSettlementPreparationPolicy.canEditSavedTransfer(' in settlement_ui
 print("Build 133 explicit purchase price suggestion and direct saved transfer entry PASS")
+
+# Build 133 post-save counts continuation uses the existing V57 writer only
+# after the original V2 ledger and customer streams have verified.
+assert 'onSavedForCounts(recordID)' in v2editor
+assert v2editor.index('try await model.submitBusinessV2(request, draft: draft)') < v2editor.index('onSavedForCounts(recordID)')
+assert 'recordID == BusinessUploadPolicy.androidSyncID(date: scope.date, storeSyncID: scope.storeID)' in swift["Views.swift"]
+assert 'v2EditorScope == scope, scope.permits(model.account, model.selectedBook)' in swift["Views.swift"]
+assert 'preferredFormalMode = .counts' in swift["Views.swift"]
+assert 'model.v57SubmitBusinessCounts' not in v2editor
+assert 'model.v57SubmitBusinessCounts(target, date: date, expectedScope: original)' in swift["BusinessCloudDetailView.swift"]
+assert 'if let preferredMode, !reserved, result.contains(preferredMode)' in swift["BusinessCloudDetailView.swift"]
+assert 'showRecordActions: model.cachedV33Allows("purchase_plan_delete")' in purchase132
+assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID)' in swift["PurchaseCloudDetailView.swift"]
+print("Build 133 verified post-save counts and existing whole-order restore entry PASS")
