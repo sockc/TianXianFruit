@@ -32,6 +32,7 @@ on:
       - feature/joint-v1.4.7.140-build130-inventory-master-ui
       - feature/joint-v1.4.7.140-build131-insights-calendar
       - feature/joint-v1.4.7.140-build132-pending-purchase
+      - feature/ios-v1.0.7-build133-core-parity
   workflow_dispatch:
     inputs:
       publish_release:
