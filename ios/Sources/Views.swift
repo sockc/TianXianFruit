@@ -71,14 +71,12 @@ private struct LoginView: View {
 private struct DashboardView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var selectedTab: TXMainTab = .home
-    @State private var showSyncDetails = false
     @State private var keyboardVisible = false
 
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                if model.books.count != 1 || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true ||
-                    (selectedTab != .purchase && selectedTab != .business) {
+                if selectedTab == .home {
                     compactBookBar
                 }
                 Group {
@@ -130,7 +128,7 @@ private struct DashboardView: View {
                 .font(.subheadline.bold())
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .disabled(model.inlineLedgerEditing)
+                .disabled(model.inlineLedgerEditing || model.isBusy || model.isCustomerBusy)
             } else {
                 Text(model.selectedBook?.name ?? "无可用账本")
                     .font(.subheadline.bold())
@@ -145,34 +143,7 @@ private struct DashboardView: View {
                                 in: Capsule())
             }
             Spacer(minLength: 4)
-            Button { showSyncDetails = true } label: {
-            HStack(spacing: 4) {
-                Circle().fill(model.isUsingCachedAuthorization || model.errorMessage != nil || model.lastSyncAt == nil ? Color.orange : TXTheme.primary)
-                    .frame(width: 6, height: 6)
-                Text(model.isBusy ? "同步中" :
-                     model.isUsingCachedAuthorization ? "离线" :
-                     model.errorMessage != nil ? "同步异常" :
-                     model.lastSyncAt == nil ? "待同步" : "已同步")
-                    .font(.caption2).foregroundColor(.secondary)
-            }
-            }.buttonStyle(.plain)
-                .accessibilityLabel("查看同步状态")
-                .popover(isPresented: $showSyncDetails) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("同步状态").font(.headline)
-                        TXCloudSyncStatusBar()
-                        SyncFooter()
-                        Button("关闭") { showSyncDetails = false }
-                    }.padding(16).frame(minWidth: 260)
-                }
-            Button {
-                Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await model.refreshCustomer() }
-            } label: {
-                if model.isBusy { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise") }
-            }
-            .disabled(model.isBusy || model.selectedBookID == nil)
-            .accessibilityLabel("同步账本")
+
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 40)
@@ -266,7 +237,10 @@ private struct HomePage: View {
                     Text(today == BusinessDates.key(Date()) ? "今日概览" : "历史经营")
                         .font(.caption).foregroundColor(.secondary)
                 }
-                TXDayBar(date: $model.workDate, label: "经营日期", allowFuture: false)
+                HStack(spacing: 6) {
+                    TXDayBar(date: $model.workDate, label: "经营日期", allowFuture: false)
+                    TXCoreSyncControl()
+                }
                 if model.lastSyncAt == nil {
                     EmptyStateView(title: "尚未读取云端账本", icon: "icloud.and.arrow.down",
                                    detail: "点击右上角刷新；首次成功后可离线查看")
@@ -551,6 +525,7 @@ private struct BusinessPage: View {
 
     private func requestDeleteRecord(_ row: StoreDailyRow) {
         guard !model.inlineLedgerEditing,
+              !model.isUsingCachedAuthorization,
               model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
                 record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
                 cachedAuthorization: model.isUsingCachedAuthorization) else { return }
@@ -770,11 +745,9 @@ private struct BusinessPage: View {
     }
 
     private func businessHistoryRow(_ row: StoreDailyRow) -> some View {
-        let canDelete = model.cachedV33Allows("business_linked_delete_v62") ||
-            BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
-                record: model.snapshot.records["store_daily_record|" + row.id],
-                events: Array(model.snapshot.records.values),
-                cachedAuthorization: model.isUsingCachedAuthorization)
+        let canDelete = !model.isUsingCachedAuthorization &&
+            (model.cachedV33Allows("business_linked_delete_v62") ||
+             model.selectedBook?.name.hasPrefix("iOS_TEST_") == true)
         return HStack(alignment: .top, spacing: 5) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
@@ -857,7 +830,7 @@ private struct BusinessPage: View {
     }
 
     private var businessInventoryAndHistory: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: 6) {
             // Android: selected day above, then the previous seven
             // actual BUSINESS days. Other date-range modes already show
             // those days in the main filtered list, so don't duplicate.
@@ -876,7 +849,7 @@ private struct BusinessPage: View {
     }
 
     private var historyContent: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        LazyVStack(alignment: .leading, spacing: 9) {
             if period != "单日" { businessFilters; businessSummary }
             businessRecordList
             if period == "单日" { businessPositionBar }
@@ -890,12 +863,13 @@ private struct BusinessPage: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            LazyVStack(alignment: .leading, spacing: 7) {
                 TXCoreOperatingHeader(title: "营业", date: $model.workDate)
                     .disabled(showLocalEntry || v2EditorScope != nil || existingRecordID != nil)
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
-                    TXCloudSyncStatusBar().disabled(model.inlineLedgerEditing)
+                    TXCloudSyncStatusBar(showRefresh: false)
                 }
                 if !showLocalEntry && v2EditorScope == nil { businessWeatherStrip }
                 if let recordID = existingRecordID {
@@ -921,6 +895,13 @@ private struct BusinessPage: View {
             .txCorePagePadding()
         }
         .txCoreKeyboardDismiss()
+        .onChange(of: existingRecordID) { id in
+            if let id {
+                let target = id + "|" + String(existingDeleteMode)
+                DispatchQueue.main.async { proxy.scrollTo(target, anchor: .top) }
+            }
+        }
+        }
         .onChange(of: selectedDate) { _ in visibleDays = 14; showBusinessRecovery = false }
         .onChange(of: model.selectedBookID) { _ in
             showBusinessRecovery = false
@@ -1257,7 +1238,7 @@ private struct SearchField: View {
 /// describes only last completed pull; it never grants write permission.
 struct TXCloudSyncStatusBar: View {
     @EnvironmentObject private var model: LedgerViewModel
-
+    var showRefresh = true
     var body: some View {
         HStack(spacing: 8) {
             if model.isBusy {
@@ -1279,14 +1260,16 @@ struct TXCloudSyncStatusBar: View {
                     .foregroundColor(.secondary).font(.caption2)
             }
             Spacer(minLength: 0)
-            Button {
-                Task { await model.refresh() }
-            } label: {
-                Label("刷新云端", systemImage: "arrow.clockwise")
-                    .font(.caption)
+            if showRefresh {
+                Button {
+                    Task { await model.refresh(); await model.refreshCustomer(); await model.refreshAllTestWriteCapabilities() }
+                } label: {
+                    Label("刷新云端", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                }
+                .disabled(model.isBusy || model.isCustomerBusy || model.inlineLedgerEditing ||
+                          model.account == nil || model.selectedBookID == nil)
             }
-            .disabled(model.isBusy || model.account == nil ||
-                      model.selectedBookID == nil)
         }
     }
 }
