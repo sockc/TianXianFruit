@@ -11120,10 +11120,10 @@ private fun SessionScreen(
         OvernightReceiptDraftStore(receiptContext, currentBook.id)
     }
     var overnightTick by remember(currentBook.id) { mutableIntStateOf(0) }
-    val overnightSnapshots = remember(dataVersion, overnightTick, date, currentBook.id) {
+    val overnightAuditRevision = OvernightReceiptRefresh.revision.intValue
+    val overnightSnapshots = remember(dataVersion, overnightTick, overnightAuditRevision, date, currentBook.id) {
         overnightStore.snapshots()
     }
-    val overnightAuditRevision = OvernightReceiptRefresh.revision.intValue
     val overnightAuditSales = remember(todayRecords) {
         todayRecords.flatMap { saved ->
             val exactSplits = saved.receiptSplits.filter {
@@ -11398,21 +11398,28 @@ private fun SessionScreen(
         receiptRows.indices.forEach { index ->
             val saved = receiptRows[index]
             val partner = saved.partnerId
-            val source = partner?.let { overnightStore.findNatural(r.date,r.storeId,it) }
+            val source = partner?.let { pid ->
+                overnightStore.naturalDrafts().filter {
+                    it.businessDate == r.date && it.partnerId == pid &&
+                        !OvernightReceiptDeletionPolicy.isClearedNatural(it)
+                }.singleOrNull()?.takeIf { it.storeId == r.storeId }
+            }
             val projected = source?.let {
                 OvernightReceiptPolicy.adjustment(it,overnightStore.snapshots())
             }
             val referenceWechat=source?.savedWechat ?: projected?.adjustedWechat
             val referenceAlipay=source?.savedAlipay ?: projected?.adjustedAlipay
             val referenceCash=source?.savedCash ?: projected?.adjustedCash
-            val matches = referenceWechat!=null && referenceAlipay!=null &&
+            val matches = source != null &&
+                !OvernightReceiptPolicy.hasDuplicateMorning(source, overnightStore.snapshots()) &&
+                referenceWechat!=null && referenceAlipay!=null &&
                 referenceCash!=null &&
                 kotlin.math.abs((saved.wechat.toDoubleOrNull() ?: 0.0) -
-                    referenceWechat)<0.02 &&
+                    referenceWechat)<0.005 &&
                 kotlin.math.abs((saved.alipay.toDoubleOrNull() ?: 0.0) -
-                    referenceAlipay)<0.02 &&
+                    referenceAlipay)<0.005 &&
                 kotlin.math.abs((saved.cash.toDoubleOrNull() ?: 0.0) -
-                    referenceCash)<0.02
+                    referenceCash)<0.005
             if (matches && source != null) {
                 receiptRows[index] = saved.copy(
                     wechat=cleanNumber(source.wechat),
