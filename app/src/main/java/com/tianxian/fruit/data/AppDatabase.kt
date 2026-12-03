@@ -4196,8 +4196,11 @@ class AppDatabase(
                 check(localVersion < version || (localVersion == version && deleted)) {
                     V64FinanceCorrection.blocked
                 }
-                check(getPendingSyncChangesExcludingTables(syncableTables().toSet() - setOf(table), limit = 1,
-                    allowedOperations = null).none { it.recordSyncId == id }) { V64FinanceCorrection.blocked }
+                val pending = db.rawQuery(
+                    "SELECT 1 FROM sync_change_log WHERE uploaded=0 AND table_name=? AND record_sync_id=? LIMIT 1",
+                    arrayOf(table, id)
+                ).use { it.moveToFirst() }
+                check(!pending) { V64FinanceCorrection.blocked }
             }
             applyRemoteSyncEvent(table, id, version, "DELETE", payload, modifiedBy)
             db.setTransactionSuccessful()
