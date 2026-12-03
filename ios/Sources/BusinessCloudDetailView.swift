@@ -92,7 +92,7 @@ struct TXBusinessManualCountsView: View {
         .alert("客户统计说明", isPresented: $explain) {
             Button("确定", role: .cancel) {}
         } message: {
-            Text("只显示安卓营业记录已保存的手工新客、老客；不是付款笔数或账单识别人数。缺失显示 —，明确的零显示 0。本版不修改客户数。")
+            Text("这里只展示已保存的手工新客、老客；不是付款笔数或账单识别人数。缺失显示 —，明确的零显示 0。已授权的修改需另行保存。")
         }
     }
 }
@@ -389,6 +389,7 @@ struct TXInlineBusinessHistory: View {
     let date: String
     let onClose: () -> Void
     var deleteRequested = false
+    var preferredFormalMode: TXFormalBusinessWorkspaceMode? = nil
     @State private var confirmDelete = false
     @State private var authorizedScope = ""
     @State private var target: TXBusinessHistoryTarget?
@@ -487,7 +488,8 @@ struct TXInlineBusinessHistory: View {
                 }.disabled(model.isBusinessCommitBusy || model.isLedgerV33Busy)
             }
             if !deleteRequested, let record, model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
-                TXFormalBusinessWorkspace(record: record, bookID: bookID, date: date)
+                TXFormalBusinessWorkspace(record: record, bookID: bookID, date: date,
+                    preferredMode: preferredFormalMode)
                     .id(bookID + "|" + recordID + "|" + (model.account?.username ?? ""))
             }
             if model.v33HasPending && !saving {
@@ -613,6 +615,8 @@ private struct TXFormalBusinessCountsPanel: View {
     let record: SyncEvent
     let bookID: String
     let date: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var fresh = ""
     @State private var returning = ""
@@ -639,7 +643,21 @@ private struct TXFormalBusinessCountsPanel: View {
         let original = scope
         authorizedScope = ""
         if await model.v33Capability("business_counts_v57"), !Task.isCancelled,
-           scope == original, model.selectedBookID == bookID { authorizedScope = original }
+           scope == original, model.selectedBookID == bookID {
+            authorizedScope = original
+            if autoStart && !attemptedAutoStart && permitted {
+                attemptedAutoStart = true
+                load()
+            }
+        }
+    }
+    private func load() {
+        guard permitted, !editing, !saving,
+              model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == record.rowVersion else { return }
+        fresh = TXBusinessManualCountPolicy.count(record.payload["new_customer"]).map { String($0) } ?? ""
+        returning = TXBusinessManualCountPolicy.count(record.payload["old_customer"]).map { String($0) } ?? ""
+        version = record.rowVersion
+        editing = true
     }
     private func submit() async {
         guard permitted, !saving, let target else { return }
@@ -661,12 +679,7 @@ private struct TXFormalBusinessCountsPanel: View {
             if !editing {
                 TXBusinessManualCountsView(record: record)
                 if permitted {
-                    Button("修改客户数") {
-                        fresh = TXBusinessManualCountPolicy.count(record.payload["new_customer"]).map { String($0) } ?? ""
-                        returning = TXBusinessManualCountPolicy.count(record.payload["old_customer"]).map { String($0) } ?? ""
-                        version = record.rowVersion
-                        editing = true
-                    }.font(.caption)
+                    Button("修改客户数", action: load).font(.caption)
                 }
             } else {
                 HStack(alignment: .bottom, spacing: 5) {
@@ -704,6 +717,8 @@ private struct TXFormalBusinessDetailsPanel: View {
     let record: SyncEvent
     let bookID: String
     let date: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var start = ""
     @State private var end = ""
@@ -733,9 +748,17 @@ private struct TXFormalBusinessDetailsPanel: View {
         let original = scope
         authorizedScope = ""
         if await model.v33Capability("business_details_v58"), !Task.isCancelled,
-           scope == original, model.selectedBookID == bookID { authorizedScope = original }
+           scope == original, model.selectedBookID == bookID {
+            authorizedScope = original
+            if autoStart && !attemptedAutoStart && permitted {
+                attemptedAutoStart = true
+                load()
+            }
+        }
     }
     private func load() {
+        guard permitted, !editing, !saving,
+              model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == record.rowVersion else { return }
         start = record.payload["actual_start_time"]?.text ?? ""
         end = record.payload["actual_end_time"]?.text ?? ""
         expense = TXFundDataAdapter.number(record.payload["expense"]).map {
@@ -1153,6 +1176,7 @@ private struct TXFormalBusinessWorkspace: View {
     let record: SyncEvent
     let bookID: String
     let date: String
+    var preferredMode: TXFormalBusinessWorkspaceMode? = nil
     @State private var modes: [TXFormalBusinessWorkspaceMode] = []
     @State private var active: TXFormalBusinessWorkspaceMode?
     @State private var checking = true
@@ -1183,7 +1207,12 @@ private struct TXFormalBusinessWorkspace: View {
         guard !Task.isCancelled, scope == original, model.selectedBookID == bookID else { return }
         modes = result; billReservation = reserved
         if active == nil && !model.v33HasPending {
-            active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)
+            // Locked bill recovery takes priority over an optional navigation request.
+            if let preferredMode, !reserved, result.contains(preferredMode) {
+                active = preferredMode
+            } else {
+                active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)
+            }
         }
     }
     @ViewBuilder private func editor(_ mode: TXFormalBusinessWorkspaceMode) -> some View {
@@ -1195,9 +1224,9 @@ private struct TXFormalBusinessWorkspace: View {
         case .bill:
             TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)
         case .details:
-            TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date)
+            TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date, autoStart: true)
         case .counts:
-            TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date)
+            TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date, autoStart: true)
         }
     }
     var body: some View {
