@@ -163,29 +163,86 @@ struct WeatherAlertsView: View {
 struct WeatherHomeSummary: View {
     @EnvironmentObject private var model: LedgerViewModel
 
+    private func temperature(_ value: Double?) -> String {
+        value.map { String(format: "%.0f°", $0) } ?? "—"
+    }
+    private func symbol(_ risk: WeatherBusinessRisk) -> String {
+        risk.rain ? "cloud.rain.fill" : (risk.cooling ? "thermometer.snowflake" : "cloud.sun")
+    }
+
     var body: some View {
-        NavigationLink(destination: WeatherAlertsView()) {
-            HStack(spacing: 10) {
-                Image(systemName: model.weatherRisks.contains(where: { $0.rain }) ?
-                      "cloud.rain.fill" : "cloud.sun.fill")
-                    .foregroundColor(model.weatherHeadline == nil ? .green : .orange)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("未来7天经营天气").font(.subheadline.bold())
-                    Text(model.weatherHeadline ?? (model.weatherRisks.isEmpty ?
-                         "尚未加载预报 · 点击查看" : "当前没有雨天或明显降温提示"))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
-                }
+        let risks = model.weatherRisks
+        let today = BusinessDates.key(Date())
+        let days = BusinessDates.recentDays(1) + (1..<7).map { offset in
+            BusinessDates.key(BusinessDates.calendar.date(byAdding: .day, value: offset, to: Date()) ?? Date())
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("经营天气").font(.headline)
                 Spacer()
-                Image(systemName: "chevron.right")
+                if !model.snapshot.weatherLocations.isEmpty {
+                    Menu {
+                        ForEach(model.snapshot.weatherLocations) { store in
+                            Button(store.name) { model.chooseWeatherLocation(store.id) }
+                        }
+                    } label: {
+                        Label(model.selectedWeatherLocation?.name ?? "选择位置", systemImage: "mappin")
+                            .font(.caption.bold()).lineLimit(1)
+                    }.disabled(model.weatherBusy)
+                }
+            }
+            if let risk = risks.first(where: { $0.day.date == today }) {
+                HStack(spacing: 8) {
+                    Image(systemName: symbol(risk)).font(.title2).foregroundColor(risk.isAlert ? .orange : TXTheme.primary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(temperature(risk.day.tempMin) + " / " + temperature(risk.day.tempMax))
+                            .font(.title3.bold()).monospacedDigit()
+                        Text(risk.label).font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer(minLength: 3)
+                    if let probability = risk.day.precipitationProbability {
+                        Text("降雨 " + String(format: "%.0f%%", probability)).font(.caption)
+                    }
+                }
+                HStack(spacing: 2) {
+                    ForEach(Array(days.enumerated()), id: \.element) { i, key in
+                        let day = risks.first(where: { $0.day.date == key })
+                        VStack(spacing: 4) {
+                            Text(i == 0 ? "今天" : (i == 1 ? "明天" : String(key.dropFirst(5))))
+                                .font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
+                            if let day {
+                                Image(systemName: symbol(day)).font(.caption)
+                                    .foregroundColor(day.isAlert ? .orange : TXTheme.primary)
+                                Text(temperature(day.day.tempMax)).font(.caption2).monospacedDigit()
+                            } else {
+                                Text("—").font(.caption)
+                                Text("—").font(.caption2)
+                            }
+                        }.frame(maxWidth: .infinity)
+                    }
+                }.padding(.vertical, 3)
+                Text("日级预报 · 非营业时段逐小时天气").font(.caption2).foregroundColor(.secondary)
+            } else {
+                Text(model.weatherBusy ? "正在更新天气…" : (model.selectedWeatherLocation == nil ?
+                    "营业位置尚未设置经纬度" : "尚未取得今日预报"))
                     .font(.caption).foregroundColor(.secondary)
             }
-            .padding(11)
-            .background(Color(UIColor.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 11))
+            if let error = model.weatherError {
+                Text(error).font(.caption2).foregroundColor(.orange).lineLimit(2)
+            }
+            if let headline = model.weatherHeadline {
+                Label(headline, systemImage: "exclamationmark.triangle")
+                    .font(.caption.bold()).foregroundColor(.orange).lineLimit(2)
+            }
+            HStack {
+                Text(model.weatherCheckedAt.map { "更新 " + $0.formatted(date: .omitted, time: .shortened) } ?? "未来7天 · 降雨与降温")
+                    .font(.caption2).foregroundColor(.secondary)
+                Spacer()
+                NavigationLink(destination: WeatherAlertsView()) { Text("天气详情 ›").font(.caption) }
+            }
         }
-        .buttonStyle(PlainButtonStyle())
+        .padding(10)
+        .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 11))
         .onAppear { Task { await model.refreshWeather() } }
     }
 }
