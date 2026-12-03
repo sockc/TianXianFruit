@@ -544,8 +544,10 @@ struct PurchaseWorkspaceView: View {
                                    $0.id == item.linkedOrderID
                                }) {
                                 NavigationLink(destination: PurchaseCloudDetailView(
-                                    order: order, bookID: model.selectedBookID ?? "")) {
-                                    Label("查看关联采购单",
+                                    order: order, bookID: model.selectedBookID ?? "",
+                                    showRecordActions: model.cachedV33Allows("purchase_plan_delete"))) {
+                                    Label(model.cachedV33Allows("purchase_plan_delete")
+                                          ? "采购单操作 · 整单恢复待采购" : "查看关联采购单",
                                           systemImage: "doc.text.magnifyingglass")
                                         .font(.caption)
                                 }
