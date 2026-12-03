@@ -1342,3 +1342,18 @@ assert 'reserved == nil, billPlan == nil, billReserved == nil, !working' in v2ed
 assert 'try outbox.reserve(immutable)' in swift["LedgerViewModel.swift"]
 assert 'guard input.matchesSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
 print("Build 133 automatic overnight source binding, preserved replacement conflict and request lock PASS")
+
+# The row-specific settlement entry cannot fall back to another transfer.
+entry133 = swift["SettlementTestPreparation.swift"]
+assert 'if let fixedEntry { transferID = fixedEntry.transferID; return }' in entry133
+assert '(fixedEntry == nil || $0.id == fixedEntry?.transferID)' in entry133
+assert 'fixedScopeMatches &&' in entry133
+assert 'account: account, bookID: bookID))' in settlement_ui
+assert 'TXDailyTransferReadout(transfers: currentDailyTransfers).label' in settlement_ui
+assert (root.parent / "Tests" / "TXSavedTransferEntry133Tests.swift").exists()
+assert '.task(id: loaded) { await autoRefreshSourcesIfNeeded() }' in v2editor
+auto133 = v2editor.split("private func autoRefreshSourcesIfNeeded() async {", 1)[1].split("private func refreshSources() async {", 1)[0]
+assert 'attemptedAutomaticSourceRefresh = true' in auto133
+assert 'refreshAllTestWriteCapabilities' not in auto133
+assert 'await model.refreshCustomer()' in auto133
+print("Build 133 fixed transfer entry and one automatic overnight sync PASS")
