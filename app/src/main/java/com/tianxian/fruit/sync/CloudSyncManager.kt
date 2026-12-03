@@ -8,6 +8,7 @@ import com.tianxian.fruit.data.SyncConflictRecord
 import com.tianxian.fruit.data.StoreDailyRecoveryPolicy
 import com.tianxian.fruit.data.SyncDeletePolicy
 import com.tianxian.fruit.data.SyncTablePolicy
+import com.tianxian.fruit.data.V64FinanceCorrection
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -1930,6 +1931,22 @@ class CloudSyncManager(
         }
     }
 
+    private fun refreshV64FinanceCorrection(current: CloudSession, db: AppDatabase, book: LedgerBook): V64FinanceCorrection {
+        val prior = db.v64FinanceCorrection()
+        val path = "/api/v1/ledger-v33/purchase/android-rebuild-status-v64?book_id=" + URLEncoder.encode(book.id, "UTF-8")
+        val response = try {
+            requestJson(current.baseUrl, "GET", path, null, current.token) as JSONObject
+        } catch (error: CloudApiException) {
+            // V63 has no endpoint. Never erase previously observed correction identities.
+            if (error.statusCode in setOf(403, 404) && prior.dates.isEmpty()) return prior
+            throw error
+        }
+        check(db.ledgerId == book.id && session()?.username == current.username &&
+            session()?.baseUrl == current.baseUrl) { "账本或账号已切换" }
+        return db.rememberV64FinanceCorrection(response)
+    }
+
+    @Synchronized
     fun syncCurrentBook(
         db: AppDatabase,
         book: LedgerBook
@@ -1988,6 +2005,13 @@ class CloudSyncManager(
 
         if (canEdit) {
             db.prepareCloudIdRanges()
+        }
+
+        // V64 must be checked before either generic conflict resolution or push.
+        if (cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
+            cloudBook.permissions.any { it in setOf("profit.view", "settlement.view", "profit.edit", "settlement.edit") } ||
+            db.v64FinanceCorrection().dates.isNotEmpty()) {
+            db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
 
         // V1.4.7.62：普通版本冲突不再打断用户。按记录 updated_at 判定最新内容，
@@ -2136,6 +2160,7 @@ class CloudSyncManager(
                     pushResult.conflicts
                         .isNotEmpty()
                 ) {
+                    db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
                     autoResolveStoredConflicts(
                         current = current,
                         db = db,
@@ -2475,8 +2500,18 @@ class CloudSyncManager(
                     cursor
                 )
 
+            // A correction may race with the preceding status fetch. Read
+            // authenticated identities again before applying any finance delete.
+            if (pull.events.any { it.tableName in V64FinanceCorrection.tables && it.operation == "DELETE" }) {
+                db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(session, db, book))
+            }
             pull.events.forEach {
                 event ->
+                if (event.operation == "DELETE" && event.tableName in V64FinanceCorrection.tables &&
+                    db.applyV64FinanceTombstone(event.tableName, event.syncId, event.rowVersion, event.payload, event.modifiedBy)) {
+                    pendingRemoteDeletes.remove(event.tableName + "|" + event.syncId)
+                    return@forEach
+                }
                 if (SyncTablePolicy.isLocalOnly(event.tableName)) {
                     // Old server rows may still exist from earlier app versions.
                     // Advance the cursor but do not let derived/cache data
