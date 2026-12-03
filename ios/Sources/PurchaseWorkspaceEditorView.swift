@@ -428,23 +428,6 @@ private struct PurchaseWorkspaceLineCard: View {
                     .overlay(Capsule().stroke(Color.secondary.opacity(0.5)))
                 }.buttonStyle(.plain)
                 .disabled(line.sourcePlanItemSyncID != nil)
-                .onChange(of: line.fruitSyncID) { next in
-                    // Different goods must not inherit the previous goods'
-                    // unit price. A valid historical price is optional and
-                    // only copied via the explicit "填入" action below.
-                    enteredTotal = nil
-                    line.unitPrice = "0"
-                    line.fruitName = fruits.first { $0.id == next }?.name ?? ""
-                    line.sourcePlanItemSyncID = nil
-                }
-                .onChange(of: line.unit) { _ in
-                    // "件" and "箱" may have completely different unit costs.
-                    // Retain quantity and weight, but require the new price
-                    // to be explicitly entered or selected from its own unit.
-                    enteredTotal = nil
-                    line.unitPrice = "0"
-                    line.sourcePlanItemSyncID = nil
-                }
                 if !sizeCategory.isAccessibilityCategory {
                     stockField.frame(maxWidth: 52)
                 }
@@ -465,8 +448,7 @@ private struct PurchaseWorkspaceLineCard: View {
                 HStack(spacing: 6) {
                     stockField
                     input("数量", value: $line.quantity)
-                    input("单位", value: $line.unit, numeric: false,
-                          editable: line.sourcePlanItemSyncID == nil)
+                    unitField
                 }
                 HStack(spacing: 6) {
                     input("重量", value: $line.unitWeightJin)
@@ -476,8 +458,7 @@ private struct PurchaseWorkspaceLineCard: View {
             } else {
                 HStack(alignment: .bottom, spacing: 4) {
                     input("数量", value: $line.quantity)
-                    input("单位", value: $line.unit, numeric: false,
-                          editable: line.sourcePlanItemSyncID == nil).frame(maxWidth: 46)
+                    unitField.frame(maxWidth: 46)
                     input("重量", value: $line.unitWeightJin)
                     input("单价", value: $line.unitPrice)
                     totalField
@@ -491,9 +472,10 @@ private struct PurchaseWorkspaceLineCard: View {
                         .font(.caption2).foregroundColor(.secondary)
                     Spacer(minLength: 0)
                     Button("填入") {
-                        // Never auto-overwrite a user's real input.
+                        // Explicit user action; the exact same unit is required.
+                        enteredTotal = nil
                         line.unitPrice = String(
-                            format: "%.2f", lastPrice.price)
+                            format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), lastPrice.price)
                     }
                     .font(.caption2)
                 }
@@ -520,7 +502,7 @@ private struct PurchaseWorkspaceLineCard: View {
             NavigationView {
                 List(fruits.filter { fruitQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(fruitQuery) }) { fruit in
                     Button {
-                        line.fruitSyncID = fruit.id
+                        selectFruit(fruit)
                         showFruitPicker = false
                     } label: {
                         HStack {
@@ -534,6 +516,58 @@ private struct PurchaseWorkspaceLineCard: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showFruitPicker = false } } }
             }.navigationViewStyle(.stack)
         }
+    }
+
+    // Only explicit identity changes may seed a historical price. Loading,
+    // importing, refreshing, or re-rendering an existing draft does not.
+    private func selectFruit(_ fruit: TestLookup) {
+        guard line.sourcePlanItemSyncID == nil, fruit.id != line.fruitSyncID else { return }
+        enteredTotal = nil
+        line.fruitSyncID = fruit.id
+        line.fruitName = fruit.name
+        applyPriceForNewIdentity()
+    }
+
+    private func selectUnit(_ unit: String) {
+        guard line.sourcePlanItemSyncID == nil, unit != line.unit else { return }
+        enteredTotal = nil
+        line.unit = unit
+        // A per-piece weight from a different unit is not interchangeable.
+        line.unitWeightJin = "0"
+        applyPriceForNewIdentity()
+    }
+
+    private func applyPriceForNewIdentity() {
+        line.unitPrice = "0"
+        guard !model.isUsingCachedAuthorization, model.lastSyncAt != nil,
+              model.errorMessage == nil, line.fruitName != "总价",
+              let hint = PurchaseLastPricePolicy.unambiguousSuggestion(
+                fruitSyncID: line.fruitSyncID, unit: line.unit,
+                records: Array(model.snapshot.records.values), onOrBefore: purchaseDate) else { return }
+        line.unitPrice = hint
+    }
+
+    private var unitField: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("单位").font(.caption2).foregroundColor(.secondary)
+            Menu {
+                ForEach(["箱", "筐", "件", "袋"], id: \.self) { unit in
+                    Button(unit) { selectUnit(unit) }
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    Text(line.unit.isEmpty ? "单位" : line.unit)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    Image(systemName: "chevron.down").font(.system(size: 8))
+                }
+                .font(.subheadline)
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity, minHeight: TXCoreLayout.compactFieldHeight)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.4)))
+            }
+            .disabled(line.sourcePlanItemSyncID != nil)
+            .accessibilityLabel("单位 " + line.unit)
+        }.frame(maxWidth: .infinity)
     }
 
     // Reference only. Missing stock is unknown, never fabricated as zero.
