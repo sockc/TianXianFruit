@@ -57,7 +57,9 @@ struct TXBusinessV2CollectorInput: Codable, Equatable, Identifiable {
         if replaceFollowing {
             guard boundFollowingRevision == following else { return false }
         } else {
-            guard channels.allSatisfy({ $0.morning.isEmpty }) else { return false }
+            // Earlier drafts may retain inactive values after cancelling a
+            // replacement. These values are not part of the submitted request.
+            wechat.morning = ""; alipay.morning = ""; cash.morning = ""
         }
         acknowledge(previous: previous, following: following)
         return true
@@ -357,7 +359,6 @@ struct TXBusinessV2DraftEditor: View {
     }
     private func prepare() {
         prepared = nil
-        bindInitialSources()
         guard billPlan == nil, billReserved == nil else { message = TXBillPlanError.pending.localizedDescription; return }
         guard sourcesReady, reserved == nil, !working, let account = model.account, let book = model.selectedBook else {
             message = "请先完成在线营业及凌晨同步"; return
@@ -685,8 +686,8 @@ struct TXBusinessV2DraftEditor: View {
     private var observedContent: some View {
         editorContent
             .onAppear(perform: load)
-            .task {
-                guard loaded, permitted, !sourcesReady, !attemptedAutomaticSourceRefresh,
+            .task(id: loaded) {
+                guard loaded, permitted, storageError == nil, !sourcesReady, !attemptedAutomaticSourceRefresh,
                       reserved == nil, billPlan == nil, billReserved == nil,
                       !model.isUsingCachedAuthorization, !model.isBusy, !model.isCustomerBusy else { return }
                 attemptedAutomaticSourceRefresh = true
@@ -700,6 +701,9 @@ struct TXBusinessV2DraftEditor: View {
             .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
             .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil; bindInitialSources() }
             .onChange(of: model.currentCursor) { _ in prepared = nil; billPrepared = nil }
+            .onChange(of: working) { busy in
+                if !busy { bindInitialSources() }
+            }
     }
 
     private var guardedContent: some View {
