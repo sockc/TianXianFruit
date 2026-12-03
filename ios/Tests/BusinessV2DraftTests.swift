@@ -38,6 +38,24 @@ final class BusinessV2DraftTests: XCTestCase {
         XCTAssertEqual(edited.wechat.morning, "12")
     }
 
+    func testAutomaticSourceBindingPreservesLocalReplacementAndRevisionGuard() throws {
+        var input = TXBusinessV2CollectorInput()
+        input.partner = partner
+        XCTAssertTrue(input.bindCurrentSources(previous: 1, following: 2))
+        XCTAssertTrue(input.bindCurrentSources(previous: 2, following: 3))
+        XCTAssertNoThrow(try input.request(previousRevision: 2, followingRevision: 3))
+        input.replaceFollowing = true
+        input.wechat.morning = "15"
+        XCTAssertTrue(input.bindCurrentSources(previous: 4, following: 3))
+        XCTAssertFalse(input.bindCurrentSources(previous: 4, following: 4))
+        XCTAssertEqual(input.wechat.morning, "15")
+        XCTAssertThrowsError(try input.request(previousRevision: 4, followingRevision: 4))
+        input.replaceFollowing = false; input.wechat.morning = ""
+        XCTAssertTrue(input.bindCurrentSources(previous: 4, following: 4))
+        XCTAssertNil(try input.request(previousRevision: 4, followingRevision: 4).following)
+        XCTAssertFalse(input.bindCurrentSources(previous: -1, following: 4))
+    }
+
     func testNewEntryDefaultsRespectStoreHours() {
         let row = SyncEvent(tableName: "store", syncId: scope.storeID, rowVersion: 1, operation: "UPSERT",
             payload: ["default_start_time": .string("17:30"), "default_end_time": .string("24:00")])
