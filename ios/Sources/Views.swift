@@ -206,13 +206,21 @@ private struct HomePage: View {
     }
 
     private func customerCounts(_ summary: TXHomeReadout) -> some View {
-        let total = summary.newCustomers.flatMap { a in summary.oldCustomers.map { a + $0 } }
+        let totalText: String
+        if let fresh = summary.newCustomers, let returning = summary.oldCustomers {
+            let total: Int64 = fresh + returning
+            totalText = String(total) + "人"
+        } else {
+            totalText = "—"
+        }
+        let freshText = summary.newCustomers.map { String($0) } ?? "—"
+        let returningText = summary.oldCustomers.map { String($0) } ?? "—"
+        let splitText = "新 " + freshText + " · 老 " + returningText
         return HStack(spacing: 6) {
             Label("客户", systemImage: "person.2").font(.caption.bold())
-            Text(total.map { String($0) + "人" } ?? "—").font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+            Text(totalText).font(.subheadline.bold()).foregroundColor(TXTheme.primary)
             Spacer(minLength: 3)
-            Text("新 " + (summary.newCustomers.map { String($0) } ?? "—") +
-                 " · 老 " + (summary.oldCustomers.map { String($0) } ?? "—"))
+            Text(splitText)
                 .font(.caption).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.75)
         }.padding(9).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         .accessibilityHint("营业记录已保存的手工人数，缺失不视为零")
