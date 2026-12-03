@@ -1164,8 +1164,9 @@ enum TXFormalBusinessWorkspaceMode: String, CaseIterable, Identifiable {
         case .counts: return "客户数"
         }
     }
-    static func initial(_ available: [Self], billReservation: Bool) -> Self? {
-        if billReservation && available.contains(.bill) { return .bill }
+    static func initial(_ available: [Self], billReservation: Bool, preferred: Self? = nil) -> Self? {
+        if billReservation { return available.contains(.bill) ? .bill : nil }
+        if let preferred, available.contains(preferred) { return preferred }
         if available.contains(.unified) { return .unified }
         return nil
     }
@@ -1208,11 +1209,7 @@ private struct TXFormalBusinessWorkspace: View {
         modes = result; billReservation = reserved
         if active == nil && !model.v33HasPending {
             // Locked bill recovery takes priority over an optional navigation request.
-            if let preferredMode, !reserved, result.contains(preferredMode) {
-                active = preferredMode
-            } else {
-                active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)
-            }
+            active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode)
         }
     }
     @ViewBuilder private func editor(_ mode: TXFormalBusinessWorkspaceMode) -> some View {
