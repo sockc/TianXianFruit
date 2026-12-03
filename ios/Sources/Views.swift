@@ -770,38 +770,34 @@ private struct BusinessPage: View {
     }
 
     private func businessHistoryRow(_ row: StoreDailyRow) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Button { openExistingRecord(row) } label: {
+        let canDelete = model.cachedV33Allows("business_linked_delete_v62") ||
+            BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+                record: model.snapshot.records["store_daily_record|" + row.id],
+                events: Array(model.snapshot.records.values),
+                cachedAuthorization: model.isUsingCachedAuthorization)
+        return HStack(alignment: .top, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
                     Text(row.storeName).font(.headline).foregroundColor(.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
-                    .contextMenu {
-                        Button { openExistingRecord(row) } label: { Label("载入营业记录", systemImage: "pencil") }
-                        if model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
-                            record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
-                            cachedAuthorization: model.isUsingCachedAuthorization) {
-                            Button(role: .destructive) { requestDeleteRecord(row) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
-                        }
-                    }
-                TXBusinessCustomerShortcut(recordSyncID: row.id).disabled(model.inlineLedgerEditing)
-                Button { openExistingRecord(row) } label: {
+                    Spacer(minLength: 3)
                     Text("营业额 " + row.revenue.formatted(.number.precision(.fractionLength(2))))
                         .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
                         .lineLimit(1).minimumScaleFactor(0.75)
-                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
-            }
-            if let channels = businessChannelText(row) {
-                Button { openExistingRecord(row) } label: {
+                }
+                if let channels = businessChannelText(row) {
                     Text(channels).font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
+                }
+                if existingRecordID == row.id {
+                    Text("已载入此营业记录 · 在下方核对或修改")
+                        .font(.caption).foregroundColor(TXTheme.primary)
+                }
             }
-            if existingRecordID == row.id {
-                Text("已载入此营业记录 · 在下方核对或修改")
-                    .font(.caption).foregroundColor(TXTheme.primary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .txHistoryPress(canDelete: canDelete, edit: { openExistingRecord(row) },
+                            delete: { requestDeleteRecord(row) })
+            .disabled(model.inlineLedgerEditing)
+            TXBusinessCustomerShortcut(recordSyncID: row.id).disabled(model.inlineLedgerEditing)
         }
         .padding(10)
         .background(existingRecordID == row.id ? Color.green.opacity(0.10) : TXTheme.header,
