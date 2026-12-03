@@ -138,6 +138,8 @@ struct TXPurchaseItemsPanel: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
     let bookID: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var authorized = ""
     @State private var preservingStock = false
     @State private var editing = false
@@ -183,7 +185,14 @@ struct TXPurchaseItemsPanel: View {
             }
             if eligible && !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id:key) { await verify() }
+        .task(id:key) {
+            await verify()
+            if autoStart && !attemptedAutoStart && active,
+               let target = TXPurchaseItemsTarget.from(order: order, snapshot: model.snapshot) {
+                attemptedAutoStart = true
+                selection = target; editing = true
+            }
+        }
         .onChange(of:scope) { _ in editing = false; selection = nil; message = "" }
         .sheet(isPresented:$editing) {
             if let target = selection {
