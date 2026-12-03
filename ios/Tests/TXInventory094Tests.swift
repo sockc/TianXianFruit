@@ -77,4 +77,22 @@ final class TXInventory094Tests: XCTestCase {
             XCTAssertFalse(TXInventory094DraftStore.valid(value))
         }
     }
+    func testCollaborativeOrphanCannotBorrowUnrelatedNumericParent() throws {
+        var s = fixture()
+        s.apply([purchase("collab-item-missing", parent: 9, unit: "件", qty: 20, cost: 5, total: 100)])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertFalse(report.issues.isEmpty)
+        let row = try XCTUnwrap(report.rows.first { $0.key.unit == "件" })
+        XCTAssertEqual(row.purchased, 4)
+    }
+
+    func testCollaborativePairWithMissingNumericIDUsesExplicitParent() throws {
+        var s = fixture()
+        s.apply([e("purchase_order", "collab-order-plan", ["date": .string("2026-11-25")]),
+                 purchase("collab-item-plan", parent: 9, unit: "件", qty: 2, cost: 5, total: 10)])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(report.issues.isEmpty)
+        let row = try XCTUnwrap(report.rows.first { $0.key.unit == "件" })
+        XCTAssertEqual(row.purchased, 6)
+    }
 }

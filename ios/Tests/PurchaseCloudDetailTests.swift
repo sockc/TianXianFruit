@@ -82,4 +82,41 @@ final class PurchaseCloudDetailTests: XCTestCase {
         XCTAssertEqual(result.status, .ambiguous)
         XCTAssertTrue(result.items.isEmpty)
     }
+    func testCollaborativePairWithoutNumericParentID() throws {
+        let parent = event("purchase_order", "collab-order-plan", [
+            "date": .string("2026-11-20"), "total_cost": .number(240)
+        ])
+        let child = event("purchase_item", "collab-item-plan", [
+            "order_id": .number(800), "total_cost": .number(240)
+        ])
+        let (ordinary, snapshot) = makeSnapshot([child], otherOrders: [parent])
+        let detail = CloudPurchaseDetail(order: try XCTUnwrap(PurchaseOrderRow(parent)), snapshot: snapshot)
+        XCTAssertEqual(detail.status, .matched)
+        XCTAssertEqual(detail.items.map(\.id), ["collab-item-plan"])
+        XCTAssertEqual(CloudPurchaseDetail(order: ordinary, snapshot: snapshot).status, .incomplete)
+    }
+
+    func testCollaborativeOrphanDoesNotAttachToOrdinaryOrder() {
+        let child = event("purchase_item", "collab-item-missing", [
+            "order_id": .number(800), "total_cost": .number(240)
+        ])
+        let (order, snapshot) = makeSnapshot([child])
+        let detail = CloudPurchaseDetail(order: order, snapshot: snapshot)
+        XCTAssertEqual(detail.status, .incomplete)
+        XCTAssertTrue(detail.items.isEmpty)
+    }
+
+    func testExactLargeStringParentID() throws {
+        let parent = event("purchase_order", "large", [
+            "id": .string("9007199254740993"), "date": .string("2026-11-20"),
+            "total_cost": .number(240)
+        ])
+        let child = event("purchase_item", "large-line", [
+            "order_id": .exactInteger(9007199254740993), "total_cost": .number(240)
+        ])
+        let (_, snapshot) = makeSnapshot([child], otherOrders: [parent])
+        let result = CloudPurchaseDetail(order: try XCTUnwrap(PurchaseOrderRow(parent)), snapshot: snapshot)
+        XCTAssertEqual(result.status, .matched)
+        XCTAssertEqual(result.items.map(\.id), ["large-line"])
+    }
 }

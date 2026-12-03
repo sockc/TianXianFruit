@@ -87,12 +87,8 @@ enum TXInventory094Policy {
             let p = item.payload
             let name = p["fruit_name"]?.text ?? ""
             let parents: [SyncEvent]
-            if item.syncId.hasPrefix("collab-item-") {
-                let expected = "collab-order-" + String(item.syncId.dropFirst("collab-item-".count))
-                let linked = orders.filter { $0.syncId == expected }
-                if linked.isEmpty {
-                    parents = orders.filter { AndroidNumericIdentity.same($0.payload["id"], p["order_id"]) }
-                } else { parents = linked }
+            if let expected = TXPurchaseParentIdentity.collaborationParent(item) {
+                parents = orders.filter { $0.syncId == expected }
             } else {
                 parents = orders.filter { AndroidNumericIdentity.same($0.payload["id"], p["order_id"]) }
             }
