@@ -40,6 +40,43 @@ enum TXRecentLedgerHistoryPolicy {
     }
 }
 
+/// A record has one gesture outcome: long press never also opens the editor.
+private struct TXHistoryPressModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    let edit: () -> Void
+    let delete: () -> Void
+    let canDelete: Bool
+
+    func body(content: Content) -> some View {
+        content.contentShape(Rectangle())
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.5, maximumDistance: 10)
+                    .exclusively(before: TapGesture())
+                    .onEnded { outcome in
+                        guard isEnabled else { return }
+                        switch outcome {
+                        case .first:
+                            if canDelete { delete() }
+                        case .second:
+                            edit()
+                        }
+                    })
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if isEnabled { edit() } }
+            .accessibilityAction(named: Text("删除记录")) {
+                if isEnabled && canDelete { delete() }
+            }
+    }
+}
+
+extension View {
+    func txHistoryPress(canDelete: Bool, edit: @escaping () -> Void,
+                        delete: @escaping () -> Void) -> some View {
+        modifier(TXHistoryPressModifier(edit: edit, delete: delete, canDelete: canDelete))
+    }
+}
+
 /// Mirrors Android's recent-seven BUSINESS day list directly below the
 /// selected day's business records. Reads only server-backed snapshot rows.
 struct TXRecentBusinessDaysView: View {
@@ -85,36 +122,23 @@ struct TXRecentBusinessDaysView: View {
                                 .lineLimit(1).minimumScaleFactor(0.75)
                         }
                         ForEach(day.rows) { record in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 5) {
-                                    if let onSelectRecord {
-                                        Button { onSelectRecord(record) } label: {
-                                            Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
-                                        }.buttonStyle(.plain)
-                                            .contextMenu {
-                                                Button { onSelectRecord(record) } label: { Label("载入营业记录", systemImage: "pencil") }
-                                                if let onRequestDelete, model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
-                                                    record: model.snapshot.records["store_daily_record|" + record.id], events: Array(model.snapshot.records.values),
-                                                    cachedAuthorization: model.isUsingCachedAuthorization) {
-                                                    Button(role: .destructive) { onRequestDelete(record) } label: { Label("删除营业（核验权限）", systemImage: "trash") }
-                                                }
-                                            }
-                                    } else {
-                                        NavigationLink(destination: BusinessCloudDetailView(
-                                            recordSyncID: record.id, bookID: model.selectedBookID ?? "")) {
-                                            Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
-                                        }.buttonStyle(.plain)
-                                    }
-                                    TXBusinessCustomerShortcut(recordSyncID: record.id)
-                                    Spacer(minLength: 3)
-                                    Text("营业额 " + record.revenue.formatted(.number.precision(.fractionLength(2))))
-                                        .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
-                                        .lineLimit(1).minimumScaleFactor(0.75)
+                            HStack(alignment: .top, spacing: 5) {
+                                if let onSelectRecord {
+                                    businessContent(record)
+                                        .txHistoryPress(canDelete: canDelete(record), edit: {
+                                            onSelectRecord(record)
+                                        }, delete: {
+                                            onRequestDelete?(record)
+                                        })
+                                        .disabled(model.inlineLedgerEditing)
+                                } else {
+                                    NavigationLink(destination: BusinessCloudDetailView(
+                                        recordSyncID: record.id, bookID: model.selectedBookID ?? "")) {
+                                        businessContent(record)
+                                    }.buttonStyle(.plain)
                                 }
-                                if let channels = channelSummary(record) {
-                                    Text(channels).font(.caption).foregroundColor(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
+                                TXBusinessCustomerShortcut(recordSyncID: record.id)
+                                    .disabled(model.inlineLedgerEditing)
                             }
                             if record.id != day.rows.last?.id { Divider() }
                         }
@@ -124,9 +148,34 @@ struct TXRecentBusinessDaysView: View {
                                 in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            Text("按实际营业日分组；点位置载入营业记录。修改权限以服务器核验为准。")
+            Text("点击记录编辑 · 长按删除")
                 .font(.caption2).foregroundColor(.secondary)
         }
+    }
+
+    private func canDelete(_ record: StoreDailyRow) -> Bool {
+        onRequestDelete != nil && !model.inlineLedgerEditing &&
+        (model.cachedV33Allows("business_linked_delete_v62") ||
+         BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+            record: model.snapshot.records["store_daily_record|" + record.id],
+            events: Array(model.snapshot.records.values),
+            cachedAuthorization: model.isUsingCachedAuthorization))
+    }
+
+    private func businessContent(_ record: StoreDailyRow) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text(record.storeName).font(.subheadline.bold()).foregroundColor(.primary)
+                Spacer(minLength: 3)
+                Text("营业额 " + record.revenue.formatted(.number.precision(.fractionLength(2))))
+                    .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }
+            if let channels = channelSummary(record) {
+                Text(channels).font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func channelSummary(_ row: StoreDailyRow) -> String? {
@@ -207,7 +256,7 @@ struct TXRecentPurchaseDaysView: View {
                     .padding(.vertical, 2)
                 }
             }
-            // All available order lines are already visible; tap an order to manage it.
+            Text("点击记录编辑 · 长按删除").font(.caption2).foregroundColor(.secondary)
         }
     }
 
@@ -219,6 +268,7 @@ struct TXRecentPurchaseDaysView: View {
 struct TXCompactPurchaseOrderCard: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
+    @State private var request: TXPurchaseHistoryRequest?
 
     private var detail: CloudPurchaseDetail {
         CloudPurchaseDetail(order: order, snapshot: model.snapshot)
@@ -228,12 +278,36 @@ struct TXCompactPurchaseOrderCard: View {
         model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
     }
 
+    private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
+
+    private var canDelete: Bool {
+        !model.inlineLedgerEditing && (model.cachedV33Allows("purchase_history_delete") ||
+            model.cachedV33Allows("purchase_plan_delete"))
+    }
+
+    private func open(_ action: TXPurchaseHistoryEntry) {
+        guard !model.inlineLedgerEditing, !model.isBusy, request == nil,
+              let account = model.account?.username, let bookID = model.selectedBookID,
+              model.snapshot.purchases.contains(where: { $0.id == order.id && $0.date == order.date })
+        else { return }
+        guard action != .delete || canDelete else { return }
+        request = TXPurchaseHistoryRequest(entry: action, account: account, bookID: bookID)
+    }
+
     var body: some View {
-        NavigationLink(destination: PurchaseCloudDetailView(order: order, bookID: model.selectedBookID ?? "")) {
-            TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("打开订单操作")
+        TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
+            .txHistoryPress(canDelete: canDelete, edit: { open(.edit) }, delete: { open(.delete) })
+            .disabled(model.inlineLedgerEditing)
+            .accessibilityHint("点击编辑，长按删除")
+            .background(
+                NavigationLink(isActive: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
+                    if let request {
+                        PurchaseCloudDetailView(order: order, bookID: request.bookID,
+                            showRecordActions: true, historyRequest: request)
+                    }
+                } label: { EmptyView() }.hidden()
+            )
+            .onChange(of: scope) { _ in request = nil }
     }
 }
 
