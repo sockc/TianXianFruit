@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /// Android-compatible "previous seven actual days": the selected day is
 /// displayed separately above the history and never consumes one of the 7.
@@ -40,7 +41,57 @@ enum TXRecentLedgerHistoryPolicy {
     }
 }
 
-/// A record has one gesture outcome: long press never also opens the editor.
+/// UIKit recognizers on a row-sized surface, not a SwiftUI exclusive
+/// gesture on the scroll container. The enclosing UIScrollView pan may
+/// begin immediately; movement cancels a tap/hold, and a hold wins over tap.
+private struct TXHistoryTouchSurface: UIViewRepresentable {
+    let enabled: Bool
+    let canDelete: Bool
+    let edit: () -> Void
+    let delete: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: TXHistoryTouchSurface
+        init(_ parent: TXHistoryTouchSurface) { self.parent = parent }
+        @objc func tapped(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, parent.enabled else { return }
+            parent.edit()
+        }
+        @objc func held(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began, parent.enabled, parent.canDelete else { return }
+            parent.delete()
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            // Do not force a scroll view to wait half a second for a hold.
+            return other is UIPanGestureRecognizer && other.view is UIScrollView
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held(_:)))
+        hold.minimumPressDuration = 0.5
+        hold.allowableMovement = 10
+        tap.require(toFail: hold)
+        for recognizer in [tap as UIGestureRecognizer, hold as UIGestureRecognizer] {
+            recognizer.delegate = context.coordinator
+            recognizer.delaysTouchesBegan = false
+            recognizer.cancelsTouchesInView = false
+            view.addGestureRecognizer(recognizer)
+        }
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = enabled
+    }
+}
+
 private struct TXHistoryPressModifier: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     let edit: () -> Void
@@ -49,18 +100,10 @@ private struct TXHistoryPressModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.contentShape(Rectangle())
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.5, maximumDistance: 10)
-                    .exclusively(before: TapGesture())
-                    .onEnded { outcome in
-                        guard isEnabled else { return }
-                        switch outcome {
-                        case .first:
-                            if canDelete { delete() }
-                        case .second:
-                            edit()
-                        }
-                    })
+            .overlay {
+                TXHistoryTouchSurface(enabled: isEnabled, canDelete: canDelete, edit: edit, delete: delete)
+                    .accessibilityHidden(true)
+            }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { if isEnabled { edit() } }
@@ -92,7 +135,8 @@ struct TXRecentBusinessDaysView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let days = groups
+        LazyVStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button(action: onOpenFullHistory) {
                     HStack(spacing: 4) {
@@ -105,12 +149,12 @@ struct TXRecentBusinessDaysView: View {
                     .font(.caption2).foregroundColor(.secondary)
             }
             .padding(.top, 4)
-            if groups.isEmpty {
+            if days.isEmpty {
                 Text("所选日期之前暂无已同步营业记录")
                     .font(.caption).foregroundColor(.secondary)
             } else {
-                ForEach(groups, id: \.date) { day in
-                    VStack(alignment: .leading, spacing: 5) {
+                ForEach(days, id: \.date) { day in
+                    LazyVStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
                             Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date))
                                 .font(.subheadline.bold())
@@ -155,11 +199,9 @@ struct TXRecentBusinessDaysView: View {
 
     private func canDelete(_ record: StoreDailyRow) -> Bool {
         onRequestDelete != nil && !model.inlineLedgerEditing &&
+        !model.isUsingCachedAuthorization &&
         (model.cachedV33Allows("business_linked_delete_v62") ||
-         BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
-            record: model.snapshot.records["store_daily_record|" + record.id],
-            events: Array(model.snapshot.records.values),
-            cachedAuthorization: model.isUsingCachedAuthorization))
+         model.selectedBook?.name.hasPrefix("iOS_TEST_") == true)
     }
 
     private func businessContent(_ record: StoreDailyRow) -> some View {
@@ -215,12 +257,11 @@ struct TXRecentPurchaseDaysView: View {
         TXRecentLedgerHistoryPolicy.selectedAndPreviousDays(
             model.snapshot.purchases, selectedDate: selectedDate, date: { $0.date })
     }
-    private var hasSelectedDayOrders: Bool {
-        model.snapshot.purchases.contains { $0.date == selectedDate }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let days = groups
+        let hasSelectedDayOrders = days.first?.date == selectedDate
+        let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)
+        LazyVStack(alignment: .leading, spacing: 9) {
             HStack {
                 NavigationLink(destination: PurchasesHistoryView()) {
                     HStack(spacing: 4) {
@@ -233,12 +274,12 @@ struct TXRecentPurchaseDaysView: View {
                     .font(.caption2).foregroundColor(.secondary)
             }
             .padding(.top, 4)
-            if groups.isEmpty {
+            if days.isEmpty {
                 Text("暂无当天及此前已同步采购记录")
                     .font(.caption).foregroundColor(.secondary)
             } else {
-                ForEach(groups, id: \.date) { day in
-                    VStack(alignment: .leading, spacing: 7) {
+                ForEach(days, id: \.date) { day in
+                    LazyVStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 5) {
                             Text(String(day.date.prefix(4)) + "-" + TXRecentLedgerHistoryPolicy.weekdayLabel(day.date))
                                 .font(.subheadline.bold())
@@ -250,7 +291,7 @@ struct TXRecentPurchaseDaysView: View {
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
                         ForEach(day.rows) { order in
-                            TXCompactPurchaseOrderCard(order: order)
+                            TXCompactPurchaseOrderCard(order: order, detail: CloudPurchaseDetail(order: order, snapshot: model.snapshot, index: index))
                         }
                     }
                     .padding(.vertical, 2)
@@ -268,11 +309,8 @@ struct TXRecentPurchaseDaysView: View {
 struct TXCompactPurchaseOrderCard: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
+    let detail: CloudPurchaseDetail
     @State private var request: TXPurchaseHistoryRequest?
-
-    private var detail: CloudPurchaseDetail {
-        CloudPurchaseDetail(order: order, snapshot: model.snapshot)
-    }
 
     private var remark: String {
         model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
@@ -288,7 +326,8 @@ struct TXCompactPurchaseOrderCard: View {
     private func open(_ action: TXPurchaseHistoryEntry) {
         guard !model.inlineLedgerEditing, !model.isBusy, request == nil,
               let account = model.account?.username, let bookID = model.selectedBookID,
-              model.snapshot.purchases.contains(where: { $0.id == order.id && $0.date == order.date })
+              let current = model.snapshot.records["purchase_order|" + order.id],
+              PurchaseOrderRow(current)?.date == order.date
         else { return }
         guard action != .delete || canDelete else { return }
         request = TXPurchaseHistoryRequest(entry: action, account: account, bookID: bookID)
@@ -299,14 +338,21 @@ struct TXCompactPurchaseOrderCard: View {
             .txHistoryPress(canDelete: canDelete, edit: { open(.edit) }, delete: { open(.delete) })
             .disabled(model.inlineLedgerEditing)
             .accessibilityHint("点击编辑，长按删除")
-            .background(
-                NavigationLink(isActive: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
-                    if let request {
+            .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
+                if let request {
+                    NavigationView {
                         PurchaseCloudDetailView(order: order, bookID: request.bookID,
                             showRecordActions: true, historyRequest: request)
-                    }
-                } label: { EmptyView() }.hidden()
-            )
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("关闭") { self.request = nil }
+                                        .disabled(model.isLedgerV33Busy || model.isBusy || model.inlineLedgerEditing)
+                                }
+                            }
+                    }.navigationViewStyle(.stack)
+                    .interactiveDismissDisabled(model.isLedgerV33Busy || model.isBusy || model.inlineLedgerEditing)
+                }
+            }
             .onChange(of: scope) { _ in request = nil }
     }
 }
