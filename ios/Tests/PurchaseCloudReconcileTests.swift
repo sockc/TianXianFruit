@@ -89,6 +89,31 @@ final class PurchaseCloudReconcileTests: XCTestCase {
         XCTAssertFalse(report.isConfirmedCloudOrder)
     }
 
+    func testAdditionalIndependentOrderWithDifferentAmountIsAllowed() {
+        var next = draft()
+        next.lines[0].unitPrice = "17"
+        XCTAssertEqual(PurchaseCloudReconcilePolicy.inspect(next, events: catalog()).status, .potentialDuplicate)
+        XCTAssertTrue(PurchaseCloudReconcilePolicy.allowsAdditionalOrder(next, events: catalog()))
+        XCTAssertFalse(PurchaseCloudReconcilePolicy.allowsAdditionalOrder(draft(), events: catalog()))
+    }
+
+    func testAdditionalOrderWithAmbiguousParentOrBuyerRemainsBlocked() {
+        var next = draft()
+        next.lines[0].unitPrice = "17"
+        let alias = event("purchase_order", "alias", ["id": .number(808), "date": .string("2026-11-19")])
+        XCTAssertFalse(PurchaseCloudReconcilePolicy.allowsAdditionalOrder(next, events: catalog() + [alias]))
+        let buyerAlias = event("partner", "alias-buyer", ["id": .number(55), "name": .string("乙")])
+        XCTAssertFalse(PurchaseCloudReconcilePolicy.allowsAdditionalOrder(next, events: catalog() + [buyerAlias]))
+    }
+
+    func testSameTotalDifferentLinesStillBlocked() {
+        var next = draft()
+        next.lines[0].unitPrice = "16"
+        next.lines[1].unitPrice = "18"
+        XCTAssertEqual(PurchaseCloudReconcilePolicy.inspect(next, events: catalog()).status, .potentialDuplicate)
+        XCTAssertFalse(PurchaseCloudReconcilePolicy.allowsAdditionalOrder(next, events: catalog()))
+    }
+
     func testMissingFruitIdentityAndDeletedBuyerRejectsComparison() {
         let noFruit = catalog().filter { $0.syncId != "fruit-a" }
         XCTAssertEqual(PurchaseCloudReconcilePolicy.inspect(

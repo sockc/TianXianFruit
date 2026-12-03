@@ -854,8 +854,13 @@ struct PurchaseWorkspaceView: View {
                 review.status == .potentialDuplicate &&
                 PurchasePlanCompletionPolicy.pendingSources(
                     draft, events: events)
+            // New independent orders can follow earlier purchases by the
+            // same person. Only distinct, verified amounts qualify; outbox,
+            // server idempotency and the same-total guard remain unchanged.
+            let independentAdditionalOrder = PurchaseCloudReconcilePolicy.allowsAdditionalOrder(
+                draft, events: events)
             guard review.status == .absentFromLatestCloud ||
-                  anotherOrderIsUnrelated else {
+                  anotherOrderIsUnrelated || independentAdditionalOrder else {
                 workspace.message = review.message
                 return
             }

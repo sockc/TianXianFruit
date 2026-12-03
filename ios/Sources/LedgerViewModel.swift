@@ -77,6 +77,24 @@ final class LedgerViewModel: ObservableObject {
         guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization else { return false }
         return businessV2Permission?.allows(book: book) == true
     }
+    /// Refresh only on the explicit new-entry action if presentation cached
+    /// V2 authorization is missing. Never route a network failure to V1.
+    func refreshBusinessV2ForEntry() async throws -> Bool {
+        guard let token = accessToken, let book = selectedBook,
+              let username = account?.username, !isUsingCachedAuthorization else {
+            throw BusinessAtomicError.scope
+        }
+        let epoch = permissionEpoch
+        let caps = try await api.businessV2Capabilities(token: token, bookID: book.id)
+        guard permissionEpoch == epoch, accessToken == token, selectedBookID == book.id,
+              account?.username == username, !isUsingCachedAuthorization else {
+            throw BusinessAtomicError.scope
+        }
+        businessV2Permission = caps
+        permissionRevision += 1
+        return caps.allows(book: book)
+    }
+
     var billV3PresentationAllowed: Bool {
         guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization,
               book.name.hasPrefix("iOS_TEST_") else { return false }

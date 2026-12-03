@@ -499,6 +499,8 @@ private struct BusinessPage: View {
     @State private var existingRecordID: String?
     @State private var existingDeleteMode = false
     @State private var preferredFormalMode: TXFormalBusinessWorkspaceMode?
+    @State private var checkingBusinessEntry = false
+    @State private var businessEntryMessage = ""
     private var v2Ready: Bool { model.businessV2PresentationAllowed }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
@@ -595,6 +597,37 @@ private struct BusinessPage: View {
         entryBookID = bookID
         model.inlineBusinessEditing = true
         showLocalEntry = true
+    }
+
+    private func openNewBusinessEditor() async {
+        guard canEnterBusiness, !model.inlineLedgerEditing, !checkingBusinessEntry else { return }
+        let originalBook = model.selectedBookID, originalAccount = model.account?.username
+        let originalDate = selectedKey, originalPosition = position
+        checkingBusinessEntry = true
+        businessEntryMessage = ""
+        defer { checkingBusinessEntry = false }
+        do {
+            let allowed = try await model.refreshBusinessV2ForEntry()
+            guard originalBook == model.selectedBookID, originalAccount == model.account?.username,
+                  originalDate == selectedKey, originalPosition == position,
+                  !model.inlineLedgerEditing else { return }
+            if allowed {
+                let available = Set(v2NewStores)
+                let stores = model.snapshot.testStores.filter { available.contains($0.id) }
+                if stores.count == 1, let store = stores.first {
+                    openV2(storeID: store.id, name: store.name)
+                } else if stores.isEmpty {
+                    businessEntryMessage = "没有可新增的位置，请检查当天记录或恢复原草稿。"
+                } else {
+                    businessEntryMessage = "凌晨收款已启用，请选择营业位置。"
+                }
+            } else {
+                businessEntryMessage = "当前账号未获凌晨收款授权；仅可录入普通营业。"
+                openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)
+            }
+        } catch {
+            businessEntryMessage = "无法确认凌晨收款权限，请同步后重试。"
+        }
     }
 
     private func closeBusinessEditor(_ day: Date) {
@@ -726,7 +759,7 @@ private struct BusinessPage: View {
         }
     }
 
-    private var businessPositionBar: some View {
+    @ViewBuilder private var businessPositionBar: some View {
         Group {
             if model.snapshot.testStores.isEmpty {
                 Text("没有启用的营业位置").font(.caption).foregroundColor(.secondary)
@@ -737,17 +770,20 @@ private struct BusinessPage: View {
                 if !v2NewStores.isEmpty { v2EntryMenu }
             } else {
                 Button {
-                    openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)
+                    Task { await openNewBusinessEditor() }
                 } label: {
-                    Label("新增营业记录", systemImage: "plus")
+                    Label(checkingBusinessEntry ? "正在确认营业权限" : "新增营业记录", systemImage: "plus")
                         .font(.subheadline.bold())
                         .frame(maxWidth: .infinity, minHeight: 42)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canEnterBusiness)
+                .disabled(!canEnterBusiness || checkingBusinessEntry)
             }
         }
         .frame(maxWidth: .infinity)
+        if !businessEntryMessage.isEmpty {
+            Text(businessEntryMessage).font(.caption2).foregroundColor(.secondary)
+        }
     }
 
     @ViewBuilder private var businessRecoverySection: some View {
