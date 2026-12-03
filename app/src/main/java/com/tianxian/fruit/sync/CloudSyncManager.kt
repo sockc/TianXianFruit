@@ -2109,7 +2109,7 @@ class CloudSyncManager(
 
         // V64 must be checked before either generic conflict resolution or push.
         if (cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
-            cloudBook.permissions.any { it in setOf("profit.view", "settlement.view", "profit.edit", "settlement.edit") } ||
+            cloudBook.permissions.any { it in setOf("profit.view", "settlement.view", "report.view", "profit.edit", "settlement.edit") } ||
             db.v64FinanceCorrection().dates.isNotEmpty()) {
             db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
