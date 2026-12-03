@@ -1077,7 +1077,12 @@ assert 'TXBusinessContributionView(date: scope.date' in v2editor
 assert 'excludedPartnerIDs: Set<String>' in v2editor
 assert 'deleteRequested ? "delete" : "edit"' in swift["BusinessCloudDetailView.swift"]
 assert 'deleteRequested: existingDeleteMode' in business_ui85
-assert 'BusinessCorrectionEntryPolicy.allowed' in swift["TXRecentLedgerHistory.swift"]
+# Full eligibility is now checked once on the requested record, not on every rendered row.
+delete_entry = swift["Views.swift"].split("private func requestDeleteRecord(", 1)[1].split("private func ", 1)[0]
+assert 'BusinessCorrectionEntryPolicy.allowed' in delete_entry
+assert 'model.cachedV33Allows("business_linked_delete_v62")' in delete_entry
+assert '!model.inlineLedgerEditing' in delete_entry and '!model.isUsingCachedAuthorization' in delete_entry
+assert 'onRequestDelete?(record)' in swift["TXRecentLedgerHistory.swift"]
 print("Build 116 contribution and guarded history actions PASS")
 
 # Build 117 production presentation: no network permission check on tab appearance.
