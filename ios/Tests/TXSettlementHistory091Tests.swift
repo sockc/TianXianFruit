@@ -60,6 +60,21 @@ final class TXSettlementHistory091Tests: XCTestCase {
         XCTAssertEqual(loose.state, .full)
         XCTAssertEqual(list.first(where: { $0.id == "single|old" })?.state, .invalid)
     }
+    func testLegacyMissingCenterMarkerPreservesHistoryClassification() throws {
+        var s = snapshot()
+        s.apply([transfer("loose", parent: 0, amount: 40, paid: 40, stamp: 10),
+                 transfer("old", parent: 0, kind: "LEGACY", amount: 40, paid: 40,
+                          from: 2, to: 3, stamp: 10)])
+        let before = entries(s)
+        s.apply([SyncEvent(tableName: "profit_rule", syncId: "r", rowVersion: 2, operation: "UPSERT",
+            payload: ["id": .number(1), "partner_id": .number(1)])])
+        let after = entries(s)
+        XCTAssertEqual(before.map(\.id), after.map(\.id))
+        XCTAssertEqual(before.map(\.kind), after.map(\.kind))
+        XCTAssertEqual(before.map(\.state), after.map(\.state))
+        XCTAssertEqual(before.map(\.registered), after.map(\.registered))
+    }
+
     func testCancelledBatchAndMissingParent() throws {
         var s = snapshot()
         s.apply([transfer("a", parent: 0, kind: "CUTOFF_CENTER", batch: "k", paid: 0, stamp: 5),

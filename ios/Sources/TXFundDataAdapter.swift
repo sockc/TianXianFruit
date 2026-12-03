@@ -58,6 +58,16 @@ enum TXFundDataAdapter {
         return result
     }
 
+    /// Match Android's legacy default and the server ledger/fund reader:
+    /// absent key means zero, not an explicit center. Explicit malformed
+    /// values (including JSON null) remain rejected by the server and iOS.
+    /// This is read-side normalization only; it never updates a profit rule.
+    static func settlementCenterMarker(_ value: JSONValue?) -> Double? {
+        guard let value else { return 0 }
+        guard let marker = number(value), marker == 0 || marker == 1 else { return nil }
+        return marker
+    }
+
     static func evaluate(_ snapshot: ReadOnlySnapshot, until: String) -> Report {
         do {
             return Report(rows: try calculate(snapshot, until: until), blocker: nil)
@@ -118,8 +128,8 @@ enum TXFundDataAdapter {
             guard seenRules.insert(id).inserted else { throw Block("同一合伙人存在多份利润规则") }
             let ratio = try required(p, "percent") / 100
             guard ratio >= 0 else { throw Block("利润比例异常") }
-            let marker = number(p["is_settlement_center"])
-            guard marker == 0 || marker == 1 else { throw Block("资金中心标记不完整") }
+            guard let marker = settlementCenterMarker(p["is_settlement_center"])
+            else { throw Block("资金中心标记无效，请核对利润分配设置") }
             rules.append(Rule(person: id, order: order, ratio: ratio, center: marker == 1))
         }
         guard Set(rules.map(\.order)).count == rules.count else { throw Block("利润规则ID重复") }

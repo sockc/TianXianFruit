@@ -167,8 +167,8 @@ enum TXDailySettlement092Policy {
             guard seenRules.insert(id).inserted else { throw Block("同一合伙人存在多份利润规则") }
             let ratio = try required(p, "percent") / 100
             guard ratio >= 0 else { throw Block("利润比例异常") }
-            let marker = number(p["is_settlement_center"])
-            guard marker == 0 || marker == 1 else { throw Block("资金中心标记不完整") }
+            guard let marker = TXFundDataAdapter.settlementCenterMarker(p["is_settlement_center"])
+            else { throw Block("资金中心标记无效，请核对利润分配设置") }
             rules.append(Rule(person: id, order: order, ratio: ratio, center: marker == 1))
         }
         guard Set(rules.map(\.order)).count == rules.count else { throw Block("利润规则ID重复") }

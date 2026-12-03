@@ -71,8 +71,8 @@ enum TXSettlementHistory091Policy {
                   seen.contains(person) else { return nil }
             guard enabled.contains(person) else { continue }
             guard let id = numericID(r.payload, "id"),
-                  let flag = amount(r.payload, "is_settlement_center"),
-                  flag == 0 || flag == 1 else { return nil }
+                  let flag = TXFundDataAdapter.settlementCenterMarker(r.payload["is_settlement_center"])
+            else { return nil }
             rules.append((id, person, flag == 1))
         }
         guard Set(rules.map { $0.id }).count == rules.count else { return nil }
