@@ -51,6 +51,7 @@ enum TXWorkDayPolicy {
 
 struct TXDayBar: View {
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.isEnabled) private var isEnabled
     @Binding var date: Date
     let label: String
     var allowFuture = true
@@ -152,7 +153,9 @@ struct TXDayBar: View {
                         Button("确定") {
                             let next = TXWorkDayPolicy.clamped(calendarDraft, allowFuture: allowFuture)
                             showCalendar = false
-                            date = next
+                            if isEnabled && BusinessDates.key(next) != BusinessDates.key(date) {
+                                date = next
+                            }
                         }
                     }
                 }
@@ -161,11 +164,13 @@ struct TXDayBar: View {
     }
 
     private func openCalendar() {
+        guard isEnabled else { return }
         calendarDraft = TXWorkDayPolicy.clamped(date, allowFuture: allowFuture)
         showCalendar = true
     }
 
     private func step(_ days: Int) {
+        guard isEnabled else { return }
         let next = TXWorkDayPolicy.shifted(date, days: days, allowFuture: allowFuture)
         guard BusinessDates.key(next) != BusinessDates.key(date) else { return }
         date = next
