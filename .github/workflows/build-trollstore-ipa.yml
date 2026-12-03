@@ -3,6 +3,9 @@ name: Build TrollStore IPA (no Apple certificate)
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/ios-v1.0.7-build133-core-parity
 
 permissions:
   contents: read
