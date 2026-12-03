@@ -110,6 +110,11 @@ struct TXHomeSettingsView: View {
     @State private var pickingImage = false
     @State private var imageError: String?
 
+    init(draft: TXHomePreferences, onSave: @escaping (TXHomePreferences) -> Void) {
+        _draft = State(initialValue: draft)
+        self.onSave = onSave
+    }
+
     var body: some View {
         NavigationView {
             Form {
