@@ -82,6 +82,15 @@ private struct DashboardView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
+                if let issue = model.localWriteSyncIssue {
+                    HStack(spacing: 8) {
+                        Label(issue, systemImage: "exclamationmark.icloud")
+                            .font(.caption2).foregroundColor(.orange)
+                        Spacer(minLength: 4)
+                        Button("重试") { model.requestLocalWriteSync() }
+                            .font(.caption.bold()).disabled(model.localWriteSyncBusy)
+                    }.padding(.horizontal, 9).padding(.vertical, 5)
+                }
                 Group {
                     switch selectedTab {
                     case .home: HomePage(selectedTab: $selectedTab)

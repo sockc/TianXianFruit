@@ -55,6 +55,10 @@ final class LedgerViewModel: ObservableObject {
     private var restoring = false
     @Published private(set) var sessionVerificationPending = false
     @Published private(set) var startupLoading = false
+    @Published private(set) var localWriteSyncBusy = false
+    @Published private(set) var localWriteSyncIssue: String?
+    @Published private(set) var localWriteSyncRevision = 0
+    private var localWriteWorkerID: UUID?
     // Memory-only presentation permissions; live write checks remain mandatory.
     @Published private(set) var permissionRevision = 0
     @Published private(set) var businessV2Permission: TXBusinessV2Capabilities?
@@ -230,6 +234,7 @@ final class LedgerViewModel: ObservableObject {
         await refreshSettlementCapabilities()
         guard sameScope() else { return }
         permissionRevision += 1
+        requestLocalWriteSync()
     }
 
     private func businessV2Scope(_ scope: TXBusinessV2EditorScope, token: String) -> Bool {
@@ -689,6 +694,7 @@ final class LedgerViewModel: ObservableObject {
     private func activateBook(_ bookID: String) {
         guard books.contains(where: { $0.id == bookID && $0.isAvailable }), let account else { return }
         TXLastBookPreference.save(bookID, account: account.username)
+        localWriteSyncIssue = nil
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         selectedBookID = bookID
@@ -790,6 +796,117 @@ final class LedgerViewModel: ObservableObject {
 
     func refreshSessionIfNeeded() async {
         if sessionVerificationPending { await restoreSession() }
+        requestLocalWriteSync()
+    }
+
+    /// The worker belongs to the account-scoped model, not to a page.
+    /// Only explicitly saved new drafts are eligible; older drafts do not
+    /// become new orders on upgrade. All writes use the existing atomic API.
+    func requestLocalWriteSync() {
+        guard localWriteWorkerID == nil, !sessionVerificationPending,
+              !isUsingCachedAuthorization, !isBusy, !isCustomerBusy,
+              !isPurchaseCommitBusy, !isBusinessCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
+              let user = account, let book = selectedBook, let token = accessToken,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: user) else { return }
+        let worker = UUID()
+        localWriteWorkerID = worker
+        localWriteSyncBusy = true
+        localWriteSyncIssue = nil
+        Task { @MainActor in
+            func sameScope() -> Bool {
+                self.localWriteWorkerID == worker && self.accessToken == token &&
+                self.account?.username == user.username && self.selectedBookID == book.id &&
+                !self.isUsingCachedAuthorization
+            }
+            defer {
+                if self.localWriteWorkerID == worker {
+                    self.localWriteWorkerID = nil
+                    self.localWriteSyncBusy = false
+                    self.localWriteSyncRevision += 1
+                }
+            }
+            do {
+                let store = try PurchaseWorkspaceStore()
+                var visited = Set<String>()
+                while sameScope() {
+                    let candidates = try store.load(account: user.username, bookID: book.id)
+                    guard let draft = candidates.first(where: { $0.autoSyncRequested == true && !visited.contains($0.id) }) else { break }
+                    visited.insert(draft.id)
+                    if try store.attempt(id: draft.id, account: user.username, bookID: book.id)?.phase == .confirmed { continue }
+                    do {
+                        try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token)
+                    } catch {
+                        if sameScope() { self.localWriteSyncIssue = "采购 " + draft.date + " " + draft.buyerName + "：已保存本机，" + error.localizedDescription }
+                    }
+                    if sameScope() { self.localWriteSyncRevision += 1 }
+                }
+            } catch {
+                if sameScope() { self.localWriteSyncIssue = error.localizedDescription }
+            }
+        }
+    }
+
+    private func syncLocalPurchase(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
+                                   account user: Account, book: CloudBook, token: String) async throws {
+        func requireScope() throws {
+            guard accessToken == token, account?.username == user.username,
+                  selectedBookID == book.id, !isUsingCachedAuthorization else { throw PurchaseAtomicError.scopeChanged }
+        }
+        try requireScope()
+        let existing = try store.attempt(id: draft.id, account: user.username, bookID: book.id)
+        var attempt: PurchaseCommitAttempt
+        let receipt: PurchaseCommitReceipt
+        if let existing {
+            if existing.phase == .confirmed { return }
+            attempt = existing
+            // Unknown outcome: only GET the original operation. No new POST.
+            if let saved = existing.receipt { receipt = saved }
+            else {
+                guard let found = try await findPurchaseCommit(existing.proposal) else {
+                    throw CloudAPIError(status: 0, message: "原采购提交结果尚未确认，请核对原操作")
+                }
+                receipt = found
+            }
+        } else {
+            let before = lastSyncAt
+            await refresh(forceFull: true)
+            try requireScope()
+            guard errorMessage == nil, let after = lastSyncAt, before == nil || after > before! else { throw PurchaseAtomicError.scopeChanged }
+            let events = Array(snapshot.records.values)
+            let review = PurchaseCloudReconcilePolicy.inspect(draft, events: events)
+            let additional = review.status == .potentialDuplicate &&
+                PurchasePlanCompletionPolicy.pendingSources(draft, events: events)
+            guard review.status == .absentFromLatestCloud || additional ||
+                  PurchaseCloudReconcilePolicy.allowsAdditionalOrder(draft, events: events) else {
+                throw CloudAPIError(status: 409, message: review.message)
+            }
+            await refreshPurchaseCommitCapabilities()
+            try requireScope()
+            guard let caps = purchaseCommitCapabilities, caps.eligible(book: book),
+                  try store.load(account: user.username, bookID: book.id).first(where: { $0.id == draft.id }) == draft,
+                  try store.attempt(id: draft.id, account: user.username, bookID: book.id) == nil else { throw PurchaseAtomicError.staleDraft }
+            let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)
+            guard caps.allows(book: book, proposal: proposal) else { throw PurchaseAtomicError.unsupported }
+            attempt = try store.reserve(proposal, account: user.username, bookID: book.id)
+            guard attempt.phase == .prepared else { throw PurchaseAtomicError.blockedByAttempt }
+            do { receipt = try await commitPurchase(proposal) }
+            catch {
+                attempt.phase = .unknown; attempt.updatedAt = Date()
+                try? store.updateAttempt(attempt, account: user.username, bookID: book.id)
+                throw error
+            }
+        }
+        attempt.phase = .accepted; attempt.receipt = receipt; attempt.updatedAt = Date()
+        try store.updateAttempt(attempt, account: user.username, bookID: book.id)
+        try requireScope()
+        await refresh(forceFull: true)
+        try requireScope()
+        guard errorMessage == nil, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+            records: Array(snapshot.records.values)) else {
+            throw CloudAPIError(status: 0, message: "原采购回执已保存，云端明细等待核对")
+        }
+        attempt.phase = .confirmed; attempt.updatedAt = Date()
+        try store.updateAttempt(attempt, account: user.username, bookID: book.id)
     }
 
     func signIn(username: String, password: String) async {
@@ -820,7 +937,7 @@ final class LedgerViewModel: ObservableObject {
 
     func selectBook(_ bookID: String) {
         guard !inlineLedgerEditing else { return }
-        guard !isBusy, !isCustomerBusy, books.contains(where: { $0.id == bookID && $0.isAvailable }), selectedBookID != bookID else { return }
+        guard !localWriteSyncBusy, !isBusy, !isCustomerBusy, books.contains(where: { $0.id == bookID && $0.isAvailable }), selectedBookID != bookID else { return }
         errorMessage = nil
         activateBook(bookID)
         // If an earlier refresh is in progress the user may press refresh
@@ -910,6 +1027,9 @@ final class LedgerViewModel: ObservableObject {
     private func reset() {
         sessionVerificationPending = false
         startupLoading = false
+        localWriteWorkerID = nil
+        localWriteSyncBusy = false
+        localWriteSyncIssue = nil
         clearSessionPermissions()
         purchaseCommitError = nil
         inlinePurchaseEditing = false

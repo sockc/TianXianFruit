@@ -162,6 +162,8 @@ struct PurchaseWorkspaceDraft: Codable, Equatable, Identifiable {
     var lines: [PurchaseDraftLine]
     let createdAt: Date
     var updatedAt: Date
+    // Nil in pre-upgrade drafts: only a new explicit save opts into upload.
+    var autoSyncRequested: Bool? = nil
 
     var total: Decimal? { try? PurchaseDraftPolicy.total(lines) }
 }

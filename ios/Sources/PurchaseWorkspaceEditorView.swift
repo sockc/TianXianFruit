@@ -235,7 +235,7 @@ struct PurchaseWorkspaceEditorView: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canEdit || model.isBusy || savingPlan || model.isLedgerV33Busy || model.v33HasPending)
+            .disabled(!canEdit || savingPlan)
             }
             if savingPlan { ProgressView("正在保存并核对采购计划").font(.caption) }
             if allowPlanSave && !hasPlanSource && !model.cachedV33Allows("purchase_pending_v63") {
@@ -243,7 +243,7 @@ struct PurchaseWorkspaceEditorView: View {
             }
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
-                        ? (onClose == nil || hasPlanSource ? "保存后确认同步。" : "完成采购后直接同步，失败保留本机记录。")
+                        ? "先保存本机，再后台同步；失败保留本机记录。"
                         : "未授权云端写入，本机录入不计入结算。"
                  } ?? "请先选择账本")
                 .font(.caption2).foregroundColor(.secondary)

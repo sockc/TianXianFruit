@@ -224,7 +224,7 @@ assert "purchase_workspace_draft" not in regular
 assert (root.parent / "Tests" / "PurchaseWorkspaceTests.swift").exists()
 reconcile = swift["PurchaseCloudReconcile.swift"]
 last_price = swift["PurchaseLastPricePolicy.swift"]
-assert "PurchaseCloudReconcilePolicy.inspect" in workspace
+assert "PurchaseCloudReconcilePolicy.inspect" in swift["LedgerViewModel.swift"]
 assert "model.refresh(forceFull: true)" in workspace
 assert "model.isUsingCachedAuthorization" in workspace
 assert "PurchaseLastPricePolicy.latest" in editor
@@ -1194,7 +1194,7 @@ assert 'UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)' in purc
 assert 'account.lowercased() + "|" + bookID.lowercased()' in purchase_editor_ui
 assert 'Task { await submitPurchase(draft) }' in purchase127
 assert 'workspace.save(item, account: account, bookID: bookID)' in purchase127
-assert 'try workspace.reserve(' in purchase127
+assert 'try store.reserve(proposal, account: user.username, bookID: book.id)' in swift["LedgerViewModel.swift"]
 assert 'func nextField()' in swift["FastEntryFields.swift"]
 assert 'if permitted { onClose(); return }' in v2editor
 assert '.task(id: previewKey)' in settlement86
@@ -1435,3 +1435,9 @@ assert 'v.row_version + 1' in finance134 and 'operation == "DELETE"' in finance1
 assert 'Set(live.map(\\.logicalKey))' in finance134
 assert (root.parent / "Tests" / "TXPurchaseFinanceV64Tests.swift").exists()
 print("Build 134 explicit V64 finance proof, exact readback and GET-only recovery PASS")
+
+# Local-first purchase intent: old unqueued drafts cannot upload automatically.
+assert "var autoSyncRequested: Bool? = nil" in swift["PurchaseWorkspaceModels.swift"]
+assert "queued.autoSyncRequested = true" in purchase127
+assert "$0.autoSyncRequested == true" in swift["LedgerViewModel.swift"]
+assert "findPurchaseCommit(existing.proposal)" in swift["LedgerViewModel.swift"]
