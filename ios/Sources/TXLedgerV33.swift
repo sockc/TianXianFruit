@@ -1526,10 +1526,11 @@ enum TXLedgerV33Policy {
     static func inventory(snapshot: ReadOnlySnapshot, date: String,
                           stocks: [TXInventory094Draft], prices: [TXInventory095PriceDraft]) throws -> [TXLedgerV33Line] {
         let report = TXInventory094Policy.evaluate(snapshot, date: date)
-        guard report.issues.isEmpty else { throw TXSettlementAtomicError.stale }
+        guard !report.hasGlobalIssues else { throw TXSettlementAtomicError.stale }
         var lines: [TXLedgerV33Line] = []
         for draft in stocks {
-            guard let row = report.rows.first(where: { $0.key == draft.key }),
+            guard !report.quarantines(draft),
+                  let row = report.rows.first(where: { $0.key == draft.key }),
                   row.basis == draft.basis,
                   TXInventory094DraftStore.valid(draft.remaining),
                   TXInventory094DraftStore.valid(draft.loss),
@@ -1543,7 +1544,8 @@ enum TXLedgerV33Policy {
                 amount: draft.remaining, loss: draft.loss))
         }
         for draft in prices {
-            guard draft.date == date, TXInventory095PriceDraft.valid(draft.value),
+            guard !report.quarantines(draft),
+                  draft.date == date, TXInventory095PriceDraft.valid(draft.value),
                   let row = report.rows.first(where: { $0.key.product == draft.product &&
                       (draft.kind == .retail || $0.key.unit == draft.unit) }),
                   draft.basis == (draft.kind == .cost ? row.manualBasis : row.retailBasis),

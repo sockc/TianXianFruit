@@ -1060,8 +1060,15 @@ extension LedgerViewModel {
             let scope = [name, book, date].joined(separator: "|")
             guard !automatic || (expectedScope == scope && expectedCursor == currentCursor)
             else { throw TXSettlementAtomicError.stale }
-            let stocks = try TXInventory094DraftStore.load(scope: scope)
-            let prices = try TXInventory095PriceStore.load(scope: scope)
+            let allStocks = try TXInventory094DraftStore.load(scope: scope)
+            let allPrices = try TXInventory095PriceStore.load(scope: scope)
+            let report = TXInventory094Policy.evaluate(snapshot, date: date)
+            guard !report.hasGlobalIssues else { throw TXSettlementAtomicError.stale }
+            // Only exclude explicitly quarantined keys. Stale drafts on otherwise
+            // valid keys still fail normal revision validation. Receipt cleanup
+            // removes only the exact submitted drafts, not the quarantined ones.
+            let stocks = allStocks.filter { !report.quarantines($0) }
+            let prices = allPrices.filter { !report.quarantines($0) }
             let lines = try TXLedgerV33Policy.inventory(snapshot: snapshot, date: date, stocks: stocks, prices: prices)
             let p = TXLedgerV33Proposal(feature: "inventory",
                 body: try v33Body(date: date, lines: lines, allocations: nil),

@@ -69,7 +69,7 @@ struct TXInventory094Page: View {
         scope + "|" + String(model.currentCursor) + "|" + String(model.lastSyncAt?.timeIntervalSince1970 ?? 0)
     }
     private var editable: Bool {
-        loadedScope == scope && loadedRevision == revision && storageOK && !model.isLedgerV33Busy && !model.v33HasPending && report?.issues.isEmpty == true &&
+        loadedScope == scope && loadedRevision == revision && storageOK && !model.isLedgerV33Busy && !model.v33HasPending && report?.hasGlobalIssues == false &&
         (TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
                                      offline: model.isUsingCachedAuthorization) ||
          (model.v34LocalCandidate && cloudInventoryAllowed && capabilityRevision == revision))
@@ -81,14 +81,21 @@ struct TXInventory094Page: View {
         if model.isUsingCachedAuthorization { return "离线缓存 · 暂停编辑" }
         if !storageOK { return "库存草稿不可用或尚未加载" }
         if report == nil || loadedRevision != revision { return "等待库存同步" }
-        if report?.issues.isEmpty == false { return "历史数据异常 · 暂停编辑" }
+        if report?.hasGlobalIssues == true { return "库存数据归属不明 · 暂停编辑" }
         if !model.v34LocalCandidate { return "当前账号无库存编辑权限" }
         if !editable {
             return capabilityRevision != revision ? "正在确认库存授权" : "服务端库存写入未授权"
         }
-        let count = drafts.count + prices.count
-        if count > 0 { return "\(count) 项待同步" }
+        let count = eligibleDraftCount
+        if count > 0 { return "\(count) 项可同步" }
+        if report?.issues.isEmpty == false { return "异常商品已隔离 · 正常商品可编辑" }
         return "已读取云端库存"
+    }
+
+    private var eligibleDraftCount: Int {
+        guard let report, !report.hasGlobalIssues, loadedRevision == revision else { return 0 }
+        return drafts.filter { !report.quarantines($0) }.count +
+            prices.filter { !report.quarantines($0) }.count
     }
 
     private func reload() {
@@ -138,7 +145,7 @@ struct TXInventory094Page: View {
     }
 
     private func save(_ draft: TXInventory094Draft) {
-        guard editable, TXInventory094DraftStore.valid(draft.remaining),
+        guard editable, report?.quarantines(draft) == false, TXInventory094DraftStore.valid(draft.remaining),
               TXInventory094DraftStore.valid(draft.loss),
               report?.rows.contains(where: { $0.key == draft.key && $0.basis == draft.basis }) == true else { return }
         var next = drafts.filter { $0.key != draft.key }
@@ -155,7 +162,8 @@ struct TXInventory094Page: View {
         }
         var next = prices
         for value in values {
-            guard value.date == date, TXInventory095PriceDraft.valid(value.value),
+            guard report?.quarantines(value) == false,
+                  value.date == date, TXInventory095PriceDraft.valid(value.value),
                   let row = report?.rows.first(where: { $0.key.product == value.product &&
                       (value.kind == .retail || $0.key.unit == value.unit) }),
                   value.basis == (value.kind == .cost ? row.manualBasis : row.retailBasis)
@@ -247,7 +255,12 @@ struct TXInventory094Page: View {
                     if editable && autoEnabled { Text("自动保存").foregroundColor(TXTheme.primary) }
                 }.font(.caption2).foregroundColor(.secondary)
                 if !error.isEmpty { Text(error).font(.caption).foregroundColor(.red) }
-                TXLedgerV33InventoryActions(date: date, count: drafts.count + prices.count, onReload: reload)
+                TXLedgerV33InventoryActions(date: date, count: eligibleDraftCount, onReload: reload)
+                if let report, !report.hasGlobalIssues,
+                   eligibleDraftCount < drafts.count + prices.count {
+                    Text("异常商品草稿原样保留，仅提交未受影响的记录。")
+                        .font(.caption2).foregroundColor(.orange)
+                }
                 if autoEnabled && !freshAutosaveSession && (!drafts.isEmpty || !prices.isEmpty) {
                     Text("有上次遗留草稿，请手动核对并同步")
                         .font(.caption2).foregroundColor(.secondary)
@@ -275,7 +288,9 @@ struct TXInventory094Page: View {
                             .font(.caption2).foregroundColor(.orange)
                     }
                     if !report.issues.isEmpty {
-                        DisclosureGroup("存在库存数据缺口，已暂停草稿编辑") {
+                        DisclosureGroup(report.hasGlobalIssues ?
+                            "存在归属不明的库存缺口，已暂停草稿编辑" :
+                            "已隔离 \(report.quarantinedKeys.count) 项异常商品，正常商品可盘点") {
                             ForEach(report.issues, id: \.self) { Text($0).font(.caption) }
                         }.foregroundColor(.orange).font(.caption.bold())
                     }
@@ -311,7 +326,13 @@ struct TXInventory094Page: View {
                             TXInventory094Card(row: row, draft: drafts.first { $0.key == row.key },
                                                 editable: editable, onSave: save,
                                                 onInvalid: { autosaveDelay?.cancel() },
-                                                onPrice: { priceEditor = row })
+                                                onPrice: {
+                                                    guard !report.quarantinedKeys.contains(where: { $0.product == row.key.product }) else {
+                                                        error = "该商品其他单位存在异常，暂不能修改价格"
+                                                        return
+                                                    }
+                                                    priceEditor = row
+                                                })
                                 .id(revision + "|" + row.key.product + "|" + row.key.unit)
                         }
                     }
