@@ -6,7 +6,13 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.account == nil {
+            if model.account == nil && model.startupLoading {
+                VStack(spacing: 12) {
+                    Text("天鲜账本").font(.title2.bold())
+                    ProgressView()
+                    Text("正在恢复账本").font(.caption).foregroundColor(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.account == nil {
                 LoginView()
             } else {
                 DashboardView()

@@ -53,6 +53,8 @@ final class LedgerViewModel: ObservableObject {
     private var cache: LocalLedgerCache?
     private var accessToken: String?
     private var restoring = false
+    @Published private(set) var sessionVerificationPending = false
+    @Published private(set) var startupLoading = false
     // Memory-only presentation permissions; live write checks remain mandatory.
     @Published private(set) var permissionRevision = 0
     @Published private(set) var businessV2Permission: TXBusinessV2Capabilities?
@@ -111,6 +113,20 @@ final class LedgerViewModel: ObservableObject {
         catch {
             cacheAvailable = false
             errorMessage = error.localizedDescription
+        }
+        // Previously verified identity is available before the first render.
+        // It is not a grant to perform a cloud write.
+        if let token = SecureStore.read("access-token"), !token.isEmpty {
+            accessToken = token
+            sessionVerificationPending = true
+            if let profile = cachedProfile() {
+                account = profile.account
+                books = profile.books.filter(\.isAvailable)
+                isUsingCachedAuthorization = true
+                restorePreferredBook(for: profile.account)
+            } else {
+                startupLoading = true
+            }
         }
     }
 
@@ -714,30 +730,46 @@ final class LedgerViewModel: ObservableObject {
     }
 
     func restoreSession() async {
-        guard !restoring, account == nil,
-              let token = SecureStore.read("access-token") else { return }
+        guard !restoring, sessionVerificationPending, let token = accessToken,
+              SecureStore.read("access-token") == token else { return }
         restoring = true
-        isBusy = true
-        defer { restoring = false; isBusy = false }
-
+        defer { restoring = false; startupLoading = false }
         do {
             let verifiedAccount = try await api.account(token: token)
             let cloudBooks = try await api.books(token: token)
-            let verified = VerifiedProfile(account: verifiedAccount, books: cloudBooks)
-            // Credential is already stored; profile update failure must not
-            // result in an incorrectly authorized cross-user cached view.
-            try saveProfile(verified)
-            accessToken = token
+            guard accessToken == token, sessionVerificationPending else { return }
+            if let current = account, current.username != verifiedAccount.username {
+                reset()
+                SecureStore.erase("access-token")
+                SecureStore.erase("verified-profile")
+                errorMessage = "登录身份已变化，请重新登录"
+                return
+            }
+            try saveProfile(VerifiedProfile(account: verifiedAccount, books: cloudBooks))
             account = verifiedAccount
             books = cloudBooks
             isUsingCachedAuthorization = false
-            restorePreferredBook(for: verifiedAccount)
-            Task {
-                await self.refresh()
-                await self.refreshCustomer()
-                await self.refreshAllTestWriteCapabilities()
+            sessionVerificationPending = false
+            startupLoading = false
+            errorMessage = nil
+            if let selected = selectedBookID,
+               cloudBooks.contains(where: { $0.id == selected && $0.isAvailable }) {
+                TXLastBookPreference.save(selected, account: verifiedAccount.username)
+            } else {
+                snapshot = ReadOnlySnapshot()
+                currentCursor = 0; lastSyncAt = nil
+                customerSnapshot = CustomerReadSnapshot()
+                customerCursor = 0; customerSyncedAt = nil
+                customerAPIAvailable = false; customerOvernightCovered = false
+                selectedBookID = nil
+                clearSessionPermissions()
+                restorePreferredBook(for: verifiedAccount)
             }
+            await refresh()
+            await refreshCustomer()
+            await refreshAllTestWriteCapabilities()
         } catch let error as CloudAPIError where error.status == 401 || error.status == 403 {
+            guard accessToken == token, sessionVerificationPending else { return }
             if let cached = cachedProfile() {
                 try? cache?.erase(account: cached.account.username)
             }
@@ -746,24 +778,22 @@ final class LedgerViewModel: ObservableObject {
             reset()
             errorMessage = error.localizedDescription
         } catch {
-            // Network errors keep the last *previously verified* account and
-            // book list accessible offline, but never grant new permissions.
-            guard let profile = cachedProfile() else {
-                reset()
+            guard accessToken == token, sessionVerificationPending else { return }
+            if account == nil {
                 errorMessage = "云端核验失败：\(error.localizedDescription)"
-                return
+            } else {
+                isUsingCachedAuthorization = true
+                errorMessage = "离线，显示上次授权的本机账本；联网后自动核验"
             }
-            accessToken = token
-            account = profile.account
-            books = profile.books.filter(\.isAvailable)
-            isUsingCachedAuthorization = true
-            restorePreferredBook(for: profile.account)
-            errorMessage = "无法连接服务器，显示上次授权的离线缓存：\(error.localizedDescription)"
         }
     }
 
+    func refreshSessionIfNeeded() async {
+        if sessionVerificationPending { await restoreSession() }
+    }
+
     func signIn(username: String, password: String) async {
-        guard !isBusy else { return }
+        guard !isBusy, !restoring else { return }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -803,6 +833,10 @@ final class LedgerViewModel: ObservableObject {
     }
 
     func refresh(forceFull: Bool = false) async {
+        if sessionVerificationPending {
+            await restoreSession()
+            return
+        }
         guard !isBusy, let token = accessToken,
               let book = selectedBookID, let username = account?.username else { return }
         isBusy = true
@@ -874,6 +908,8 @@ final class LedgerViewModel: ObservableObject {
     }
 
     private func reset() {
+        sessionVerificationPending = false
+        startupLoading = false
         clearSessionPermissions()
         purchaseCommitError = nil
         inlinePurchaseEditing = false
@@ -911,7 +947,7 @@ final class LedgerViewModel: ObservableObject {
     /// Independent customer cursor and database transaction. A 404 or
     /// missing feature never pretends that the source is synchronized.
     func refreshCustomer(forceFull: Bool = false) async {
-        guard !isCustomerBusy, let token = accessToken,
+        guard !sessionVerificationPending, !isCustomerBusy, let token = accessToken,
               let book = selectedBookID, let username = account?.username else { return }
         isCustomerBusy = true
         customerError = nil
