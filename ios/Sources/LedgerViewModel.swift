@@ -645,8 +645,16 @@ final class LedgerViewModel: ObservableObject {
         return try? JSONDecoder().decode(VerifiedProfile.self, from: bytes)
     }
 
+    private func restorePreferredBook(for account: Account) {
+        let saved = TXLastBookPreference.load(account: account.username)
+        if let bookID = TXLastBookPreference.choose(books: books, preferred: saved) {
+            activateBook(bookID)
+        }
+    }
+
     private func activateBook(_ bookID: String) {
-        guard books.contains(where: { $0.id == bookID }), let account else { return }
+        guard books.contains(where: { $0.id == bookID && $0.isAvailable }), let account else { return }
+        TXLastBookPreference.save(bookID, account: account.username)
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         selectedBookID = bookID
@@ -705,7 +713,7 @@ final class LedgerViewModel: ObservableObject {
             account = verifiedAccount
             books = cloudBooks
             isUsingCachedAuthorization = false
-            if let first = cloudBooks.first { activateBook(first.id) }
+            restorePreferredBook(for: verifiedAccount)
             Task {
                 await self.refresh()
                 await self.refreshCustomer()
@@ -731,7 +739,7 @@ final class LedgerViewModel: ObservableObject {
             account = profile.account
             books = profile.books.filter(\.isAvailable)
             isUsingCachedAuthorization = true
-            if let first = books.first { activateBook(first.id) }
+            restorePreferredBook(for: profile.account)
             errorMessage = "无法连接服务器，显示上次授权的离线缓存：\(error.localizedDescription)"
         }
     }
@@ -751,7 +759,7 @@ final class LedgerViewModel: ObservableObject {
             account = verifiedAccount
             books = cloudBooks
             accessToken = token
-            if let first = cloudBooks.first { activateBook(first.id) }
+            restorePreferredBook(for: verifiedAccount)
             Task {
                 await self.refresh()
                 await self.refreshCustomer()
@@ -764,7 +772,7 @@ final class LedgerViewModel: ObservableObject {
 
     func selectBook(_ bookID: String) {
         guard !inlineLedgerEditing else { return }
-        guard books.contains(where: { $0.id == bookID }), selectedBookID != bookID else { return }
+        guard !isBusy, !isCustomerBusy, books.contains(where: { $0.id == bookID && $0.isAvailable }), selectedBookID != bookID else { return }
         errorMessage = nil
         activateBook(bookID)
         // If an earlier refresh is in progress the user may press refresh
