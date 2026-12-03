@@ -234,6 +234,8 @@ struct SettlementTableView: View {
                 if !currentDailyTransfers.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("已保存当日转账 · 办理").font(.subheadline.bold())
+                        Text(TXDailyTransferReadout(transfers: currentDailyTransfers).label)
+                            .font(.caption2).foregroundColor(.secondary)
                         ForEach(currentDailyTransfers) { item in
                             SettlementTransferDetailRow(item: item, compact: true)
                         }
@@ -709,10 +711,12 @@ private struct SettlementTransferDetailRow: View {
         TXSettlementRecordPolicy.transferRegistration(item)
     }
     @ViewBuilder private var operationLink: some View {
-        if canOperate, let date = BusinessDates.parse(item.date) {
+        if canOperate, let date = BusinessDates.parse(item.date),
+           let account = model.account?.username, let bookID = model.selectedBookID {
             NavigationLink(destination: TXSettlementTestWorkbenchView(
                 initialDate: date, initialTransferID: item.id,
-                initialAction: registration == .fullyRegistered ? .reset : .full)) {
+                initialAction: registration == .fullyRegistered ? .reset : .full,
+                account: account, bookID: bookID)) {
                 if compact {
                     Text("处理").font(.caption.bold()).fixedSize()
                         .padding(.horizontal, 4)
