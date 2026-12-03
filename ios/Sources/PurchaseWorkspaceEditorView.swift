@@ -223,8 +223,7 @@ struct PurchaseWorkspaceEditorView: View {
                     Button("计划采购") { savePlan() }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
-                        .disabled(!canEdit || savingPlan || model.isBusy || model.isLedgerV33Busy || model.v33HasPending ||
-                            !model.cachedV33Allows("purchase_pending_v63"))
+                        .disabled(!canEdit || savingPlan)
                 }
                 Button(action: save) {
                 Label(model.selectedBook.map { book in
@@ -237,7 +236,7 @@ struct PurchaseWorkspaceEditorView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!canEdit || savingPlan)
             }
-            if savingPlan { ProgressView("正在保存并核对采购计划").font(.caption) }
+            if savingPlan { ProgressView("正在验证身份并保存本机").font(.caption) }
             if allowPlanSave && !hasPlanSource && !model.cachedV33Allows("purchase_pending_v63") {
                 Text("计划采购尚未授权；不会把计划写成实际采购。").font(.caption2).foregroundColor(.secondary)
             }
@@ -328,8 +327,7 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private func savePlan() {
-        guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit,
-              let cursor = initialCursor else { return }
+        guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit else { return }
         do {
             let buyer = buyerSyncID.isEmpty ? nil : try resolvedBuyer()
             let now = Date()
@@ -339,13 +337,13 @@ struct PurchaseWorkspaceEditorView: View {
             _ = try PurchaseDraftPolicy.total(draft.lines)
             savingPlan = true
             Task {
-                let result = await model.v63SavePurchasePlan(draft, expectedCursor: cursor)
-                savingPlan = false
-                guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
-                if result == "服务端提交成功，已同步核对全部变更记录" {
+                defer { savingPlan = false }
+                do {
+                    try await model.enqueueLocalPurchasePlan(draft)
+                    guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
                     if let buyer { UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey) }
                     closeEditor()
-                } else { errorText = result }
+                } catch { errorText = error.localizedDescription }
             }
         } catch { errorText = error.localizedDescription }
     }

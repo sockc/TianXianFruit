@@ -955,6 +955,10 @@ private struct BusinessPage: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(intent.scope.storeName).font(.subheadline.bold())
                         Text(intent.scope.date).font(.caption2)
+                        if let preview = TXBusinessV2DraftPolicy.preview(intent.draft, date: intent.scope.date,
+                            events: Array(model.customerSnapshot.events.values)) {
+                            Text("本机预估营业额 " + preview.revenue).font(.caption2)
+                        }
                     }
                     Spacer()
                     Text("本机已保存 · 待同步").font(.caption2).foregroundColor(.orange)

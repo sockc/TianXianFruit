@@ -823,7 +823,7 @@ final class LedgerViewModel: ObservableObject {
         localWriteSyncBusy = true
         localWriteSyncIssue = nil
         Task { @MainActor in
-            func sameScope() -> Bool {
+            @MainActor func sameScope() -> Bool {
                 self.localWriteWorkerID == worker && self.accessToken == token &&
                 self.account?.username == user.username && self.selectedBookID == book.id &&
                 !self.isUsingCachedAuthorization
@@ -842,7 +842,9 @@ final class LedgerViewModel: ObservableObject {
                 var visitedBusiness = Set<String>()
                 while sameScope() {
                     let candidates = try store.load(account: user.username, bookID: book.id)
-                    guard let draft = candidates.first(where: { $0.autoSyncRequested == true && !visited.contains($0.id) }) else {
+                    guard let draft = candidates.first(where: {
+                        $0.autoSyncRequested == true && $0.localPlanConfirmed != true && !visited.contains($0.id)
+                    }) else {
                         guard let intent = try businessOutbox.queued(account: user.username, book: book.id)
                             .first(where: { !visitedBusiness.contains($0.scope.id) }) else { break }
                         visitedBusiness.insert(intent.scope.id)
@@ -857,7 +859,11 @@ final class LedgerViewModel: ObservableObject {
                     visited.insert(draft.id)
                     if try store.attempt(id: draft.id, account: user.username, bookID: book.id)?.phase == .confirmed { continue }
                     do {
-                        try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token)
+                        if draft.localPlanOnly == true {
+                            try await self.syncLocalPlan(draft, store: store, account: user, book: book, token: token)
+                        } else {
+                            try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token)
+                        }
                     } catch {
                         if sameScope() { self.localWriteSyncIssue = "采购 " + draft.date + " " + draft.buyerName + "：已保存本机，" + error.localizedDescription }
                     }
@@ -942,13 +948,87 @@ final class LedgerViewModel: ObservableObject {
         try outbox.removeQueued(intent, verified: true)
     }
 
+    /// Local plan creation is a separate intent, never a purchase order.
+    /// Keep the original device-owner authentication at the explicit save tap.
+    func enqueueLocalPurchasePlan(_ draft: PurchaseWorkspaceDraft) async throws {
+        guard let user = account, let book = selectedBook,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: user),
+              user.username.lowercased() == draft.account.lowercased(), book.id == draft.bookID,
+              UUID(uuidString: draft.id) != nil, BusinessDates.parse(draft.date) != nil,
+              (1...30).contains(draft.lines.count),
+              draft.lines.allSatisfy({ line in line.sourcePlanItemSyncID == nil &&
+                  snapshot.testFruits.contains(where: { fruit in fruit.id == line.fruitSyncID }) }) else {
+            throw TXSettlementAtomicError.scope
+        }
+        // Validate names as well as identities before recording the intention.
+        for line in draft.lines {
+            guard snapshot.testFruits.contains(where: { $0.id == line.fruitSyncID && $0.name == line.fruitName }) else {
+                throw TXSettlementAtomicError.stale
+            }
+        }
+        guard draft.buyerSyncID.isEmpty || snapshot.testPartners.contains(where: {
+            $0.id == draft.buyerSyncID && $0.name == draft.buyerName
+        }) else { throw TXSettlementAtomicError.stale }
+        _ = try PurchaseDraftPolicy.total(draft.lines)
+        if !book.name.hasPrefix("iOS_TEST_") {
+            try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后保存采购计划")
+        }
+        guard account?.username == user.username, selectedBookID == book.id,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: account) else {
+            throw TXSettlementAtomicError.scope
+        }
+        let store = try PurchaseWorkspaceStore()
+        guard try store.load(account: user.username, bookID: book.id).allSatisfy({ $0.id != draft.id }) else {
+            throw TXSettlementAtomicError.locked
+        }
+        var queued = draft
+        queued.localPlanOnly = true
+        queued.autoSyncRequested = true
+        try store.save(queued, account: user.username, bookID: book.id)
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+    }
+
+    private func syncLocalPlan(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
+                               account user: Account, book: CloudBook, token: String) async throws {
+        guard draft.localPlanOnly == true, draft.localPlanConfirmed != true,
+              account?.username == user.username, selectedBookID == book.id, accessToken == token else {
+            throw TXSettlementAtomicError.scope
+        }
+        if let pending = try TXLedgerV33Store.load(user.username, book.id) {
+            guard pending.feature == "purchase_pending_v63",
+                  pending.body.operation_id.lowercased() == draft.id.lowercased(),
+                  pending.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true else {
+                throw TXSettlementAtomicError.locked
+            }
+            let result = try await v33Run(pending, recovering: true)
+            guard result == "服务端提交成功，已同步核对全部变更记录" else {
+                throw CloudAPIError(status: 0, message: result)
+            }
+            return
+        }
+        // A reserved intent without its exact request cannot be rebuilt.
+        guard draft.localPlanStarted != true else { throw TXSettlementAtomicError.locked }
+        let before = lastSyncAt
+        await refresh()
+        guard account?.username == user.username, selectedBookID == book.id, accessToken == token,
+              errorMessage == nil, let after = lastSyncAt, before == nil || after > before!,
+              try store.load(account: user.username, bookID: book.id).first(where: { $0.id == draft.id }) == draft
+        else { throw TXSettlementAtomicError.stale }
+        let result = await v63SavePurchasePlan(draft, expectedCursor: currentCursor, queuedLocalPlan: true)
+        guard result == "服务端提交成功，已同步核对全部变更记录" else {
+            throw CloudAPIError(status: 0, message: result)
+        }
+    }
+
     private func syncLocalPurchase(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
                                    account user: Account, book: CloudBook, token: String) async throws {
-        func requireScope() throws {
+        @MainActor func requireScope() throws {
             guard accessToken == token, account?.username == user.username,
                   selectedBookID == book.id, !isUsingCachedAuthorization else { throw PurchaseAtomicError.scopeChanged }
         }
         try requireScope()
+        guard draft.localPlanOnly != true else { throw PurchaseAtomicError.staleDraft }
         let existing = try store.attempt(id: draft.id, account: user.username, bookID: book.id)
         var attempt: PurchaseCommitAttempt
         let receipt: PurchaseCommitReceipt
@@ -1316,7 +1396,8 @@ extension LedgerViewModel {
         v33Authorized ? ledgerPermission?.formal_master_creation_reason_v63 : nil
     }
 
-    func v63SavePurchasePlan(_ draft: PurchaseWorkspaceDraft, expectedCursor: Int64) async -> String {
+    func v63SavePurchasePlan(_ draft: PurchaseWorkspaceDraft, expectedCursor: Int64,
+                             queuedLocalPlan: Bool = false) async -> String {
         do {
             guard cachedV33Allows("purchase_pending_v63"), currentCursor == expectedCursor,
                   !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
@@ -1327,7 +1408,8 @@ extension LedgerViewModel {
             let buyer = snapshot.records["partner|" + draft.buyerSyncID]
             guard existing.count <= 1, draft.buyerSyncID.isEmpty ||
                   buyer?.payload["name"]?.text == draft.buyerName else { throw TXSettlementAtomicError.stale }
-            var body = try v33Body(date: draft.date, lines: nil, allocations: nil)
+            var body = try v33Body(date: draft.date, lines: nil, allocations: nil,
+                operationID: queuedLocalPlan ? draft.id.lowercased() : nil)
             body.plan_sync_id = existing.first?.syncId
             body.plan_version = existing.first?.rowVersion ?? 0
             body.pending_lines = try draft.lines.map { line in
@@ -1339,7 +1421,8 @@ extension LedgerViewModel {
                     unit: line.unit, unit_weight_jin: NSDecimalNumber(decimal: try PurchaseDraftPolicy.unitWeight(line.unitWeightJin)).stringValue,
                     estimated_amount: PurchaseDraftPolicy.display(try PurchaseDraftPolicy.subtotal(line)), remark: draft.remark)
             }
-            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []),
+                recovering: false, queuedLocalPlan: queuedLocalPlan ? draft : nil)
         } catch { return error.localizedDescription }
     }
     func v63EditPendingPlan(_ source: TXPendingPlanEditSourceV63, line: TXPendingPlanLineV63) async -> String {
@@ -1387,12 +1470,12 @@ extension LedgerViewModel {
     }
 
     private func v33Body(date: String, lines: [TXLedgerV33Line]?,
-                         allocations: [TXLedgerV33Allocation]?) throws -> TXLedgerV33Body {
+                         allocations: [TXLedgerV33Allocation]?, operationID: String? = nil) throws -> TXLedgerV33Body {
         guard v33Authorized, lastSyncAt != nil, let name = account?.username,
               let book = selectedBookID, UUID(uuidString: book) != nil,
               BusinessDates.parse(date) != nil else { throw TXSettlementAtomicError.scope }
         return TXLedgerV33Body(protocol_version: 1, book_id: book, account: name,
-            operation_id: UUID().uuidString.lowercased(), device_id: try CloudAPI.scopedDeviceID(name),
+            operation_id: operationID ?? UUID().uuidString.lowercased(), device_id: try CloudAPI.scopedDeviceID(name),
             date: date, expected_cursor: currentCursor, lines: lines, allocations: allocations)
     }
     func v33SubmitInventory(date: String, automatic: Bool = false, expectedScope: String? = nil, expectedCursor: Int64? = nil) async -> String {
@@ -1894,7 +1977,8 @@ extension LedgerViewModel {
             return try await v33Run(p, recovering: true)
         } catch { return error.localizedDescription }
     }
-    private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false) async throws -> String {
+    private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false,
+                        queuedLocalPlan: PurchaseWorkspaceDraft? = nil) async throws -> String {
         guard !isLedgerV33Busy, !isBusy, !isSettlementCommitBusy,
               !isBusinessCommitBusy, !isPurchaseCommitBusy, v33Authorized,
               let token = accessToken, let name = account?.username, let book = selectedBookID,
@@ -1906,6 +1990,20 @@ extension LedgerViewModel {
         func stillScoped() -> Bool {
             self.accessToken == token && self.selectedBookID == book &&
                 self.account?.username == name && self.v33Authorized
+        }
+        // Only a previously authenticated, exact local CREATE intent can
+        // move the interactive authentication from network submit to local save.
+        let planStore = p.feature == "purchase_pending_v63" ? try PurchaseWorkspaceStore() : nil
+        let storedPlan = try planStore?.load(account: name, bookID: book).first {
+            $0.localPlanOnly == true && $0.id.lowercased() == p.body.operation_id.lowercased()
+        }
+        if let intent = queuedLocalPlan {
+            guard !recovering, storedPlan == intent, intent.localPlanStarted != true,
+                  intent.localPlanConfirmed != true, intent.autoSyncRequested == true,
+                  p.feature == "purchase_pending_v63",
+                  p.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true else {
+                throw TXSettlementAtomicError.scope
+            }
         }
         let cap = try await api.v33Capabilities(token: token, bookID: book)
         let unusedDelete = p.feature == "basic_delete" && p.body.basic_delete != nil && p.body.basic_delete?.table != "partner" && cap.allows("basic_delete_unused_v62", book: selectedBook)
@@ -1942,7 +2040,7 @@ extension LedgerViewModel {
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (storedPlan != nil || p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1954,7 +2052,7 @@ extension LedgerViewModel {
             if p.feature != "inventory" {
                 let transfer = try TXSettlementCommitStore().load(account: name, book: book)
                 guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
-                if cap.scope == "formal" {
+                if cap.scope == "formal" && queuedLocalPlan == nil {
                     if p.feature == "basic" { try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后修改正式账本基础资料") }
                     else { try await TXFormalLedgerAccess.confirmFinance() }
                     guard stillScoped(), currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
@@ -2007,6 +2105,15 @@ extension LedgerViewModel {
                 guard proof.matches(snapshot, date: p.body.date), currentCursor == p.body.expected_cursor,
                       selectedBook?.role == "OWNER" else { throw TXSettlementAtomicError.stale }
             }
+            if var intent = queuedLocalPlan, let planStore {
+                guard stillScoped(), try planStore.load(account: name, bookID: book).first(where: { $0.id == intent.id }) == intent else {
+                    throw TXSettlementAtomicError.stale
+                }
+                // Persist the uncertainty barrier before the original outbox.
+                // A crash in this narrow gap holds the intent, never rebuilds it.
+                intent.localPlanStarted = true
+                try planStore.save(intent, account: name, bookID: book)
+            }
             try TXLedgerV33Store.save(p)
         }
         if receipt == nil {
@@ -2022,7 +2129,7 @@ extension LedgerViewModel {
                 // A definitive server rejection, followed by a lookup of the
                 // same operation, can unlock; do not unlock on network errors.
                 if stillScoped(), try await api.v33Operation(token: token, proposal: p) == nil {
-                    try TXLedgerV33Store.clear(p)
+                    if storedPlan == nil { try TXLedgerV33Store.clear(p) }
                 }
                 throw error
             } catch { throw error }
@@ -2051,6 +2158,13 @@ extension LedgerViewModel {
             let prices = try TXInventory095PriceStore.load(scope: p.scope)
             try TXInventory094DraftStore.save(stocks.filter { !p.stockDrafts.contains($0) }, scope: p.scope)
             try TXInventory095PriceStore.save(prices.filter { !p.priceDrafts.contains($0) }, scope: p.scope)
+        }
+        if var intent = storedPlan, let planStore {
+            // Save completed state BEFORE clearing the immutable request.
+            // A crash cannot turn the same confirmed plan into a new upload.
+            intent.localPlanStarted = true
+            intent.localPlanConfirmed = true
+            try planStore.save(intent, account: name, bookID: book)
         }
         try TXLedgerV33Store.clear(p)
         return "服务端提交成功，已同步核对全部变更记录"

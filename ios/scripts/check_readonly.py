@@ -1451,3 +1451,11 @@ assert "sessionVerificationPending = true" in swift["LedgerViewModel.swift"]
 assert "restorePreferredBook(for: profile.account)" in swift["LedgerViewModel.swift"]
 assert "if sessionVerificationPending" in swift["LedgerViewModel.swift"]
 assert "localWriteWorkerID" in swift["LedgerViewModel.swift"]
+
+# Build 137: scoped worker actor and local plan creation protection.
+assert "@MainActor func sameScope()" in swift["LedgerViewModel.swift"]
+assert "queued.localPlanOnly = true" in swift["LedgerViewModel.swift"]
+assert "guard draft.localPlanOnly != true" in swift["LedgerViewModel.swift"]
+assert "intent.localPlanStarted = true" in swift["LedgerViewModel.swift"]
+assert "intent.localPlanConfirmed = true" in swift["LedgerViewModel.swift"]
+assert "storedPlan != nil || p.body.finance_proof != nil" in swift["LedgerViewModel.swift"]

@@ -159,7 +159,7 @@ struct PurchaseWorkspaceView: View {
         return money(dailyOrders.reduce(0) { $0 + $1.totalCost })
     }
     private var localDrafts: [PurchaseWorkspaceDraft] {
-        workspace.drafts.filter { $0.date == day }
+        workspace.drafts.filter { $0.date == day && $0.localPlanOnly != true }
     }
     private var visibleDrafts: [PurchaseWorkspaceDraft] {
         localDrafts.filter { draft in
@@ -217,6 +217,7 @@ struct PurchaseWorkspaceView: View {
                     if !visibleDrafts.isEmpty || (canEdit && !canCommitCloud) {
                         localDraftSection
                     }
+                    localPlanSection
                     if !planning.pending.isEmpty { pendingSection }
                     if !planning.completed.isEmpty {
                     DisclosureGroup(isExpanded: $showPlanDetails) {
@@ -401,7 +402,32 @@ struct PurchaseWorkspaceView: View {
         TXCoreOperatingHeader(title: "采购", date: $model.workDate, allowFuture: true)
     }
 
+    private var localPlanDrafts: [PurchaseWorkspaceDraft] {
+        workspace.drafts.filter { $0.date == day && $0.localPlanOnly == true && $0.localPlanConfirmed != true }
+    }
+
+    @ViewBuilder private var localPlanSection: some View {
+        if !localPlanDrafts.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("本机待同步采购计划").font(.subheadline.bold())
+                ForEach(localPlanDrafts) { draft in
+                    HStack {
+                        Text(draft.buyerName.isEmpty ? "未分配采购人" : draft.buyerName)
+                        Text("\(draft.lines.count) 种 · " + (draft.total.map { PurchaseDraftPolicy.display($0) } ?? "待核对"))
+                        Spacer()
+                        Text(draft.localPlanStarted == true ? "待核对" : "待同步")
+                            .foregroundColor(.orange)
+                    }.font(.caption)
+                    Text(draft.lines.map(\.fruitName).joined(separator: "、")).font(.caption2)
+                }
+                Button("重试同步") { model.requestLocalWriteSync() }
+                    .font(.caption).disabled(model.localWriteSyncBusy)
+            }.padding(7).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
     private var metrics: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
             Text("计划金额：" + money(planning.plannedAmount))
                 .foregroundColor(.secondary)
@@ -411,6 +437,17 @@ struct PurchaseWorkspaceView: View {
         }
         .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
         .accessibilityElement(children: .contain)
+        let unsent = localDrafts.filter { $0.autoSyncRequested == true && workspace.attempt(for: $0) == nil }
+        if !unsent.isEmpty {
+            Text("本机新增采购（待同步）：" + PurchaseDraftPolicy.display(unsent.compactMap(\.total).reduce(Decimal(0), +)))
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        let plans = localPlanDrafts.filter { $0.localPlanStarted != true }
+        if !plans.isEmpty {
+            Text("本机新增计划（待同步）：" + PurchaseDraftPolicy.display(plans.compactMap(\.total).reduce(Decimal(0), +)))
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        }
     }
 
     private var purchaseActions: some View {

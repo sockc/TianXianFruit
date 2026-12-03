@@ -164,6 +164,10 @@ struct PurchaseWorkspaceDraft: Codable, Equatable, Identifiable {
     var updatedAt: Date
     // Nil in pre-upgrade drafts: only a new explicit save opts into upload.
     var autoSyncRequested: Bool? = nil
+    // Separate plan creation intent. Never used by the order POST.
+    var localPlanOnly: Bool? = nil
+    var localPlanStarted: Bool? = nil
+    var localPlanConfirmed: Bool? = nil
 
     var total: Decimal? { try? PurchaseDraftPolicy.total(lines) }
 }
