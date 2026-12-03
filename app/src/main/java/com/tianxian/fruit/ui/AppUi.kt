@@ -1519,6 +1519,9 @@ fun TianXianApp(
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             protectHistoricalAction = protectHistoricalAction,
+                            onV64Rebuild = { day -> withContext(Dispatchers.IO) {
+                                cloudSyncManager.rebuildV64Finance(db, liveCurrentBook, day)
+                            } },
                             onChanged = { notifyDataChanged() }
                         )
                     AppPage.MORE -> MoreScreen(
@@ -13317,6 +13320,7 @@ private fun SettlementScreen(
     workDate: String,
     onWorkDateChange: (String) -> Unit,
     protectHistoricalAction: (String, String, () -> Unit) -> Unit,
+    onV64Rebuild: suspend (String) -> String,
     onChanged: () -> Unit
 ) {
     var view by remember { mutableStateOf(SettlementView.DAY) }
@@ -13360,6 +13364,7 @@ private fun SettlementScreen(
                     workDate = workDate,
                     onWorkDateChange = onWorkDateChange,
                     protectHistoricalAction = protectHistoricalAction,
+                    onV64Rebuild = onV64Rebuild,
                     onChanged = onChanged
                 )
 
@@ -13504,10 +13509,15 @@ private fun SettlementDayContent(
     workDate: String,
     onWorkDateChange: (String) -> Unit,
     protectHistoricalAction: (String, String, () -> Unit) -> Unit,
+    onV64Rebuild: suspend (String) -> String,
     onChanged: () -> Unit
 ) {
     val context = LocalContext.current
     val date = workDate
+    val v64Protected = remember(dataVersion, date, db) { db.isV64FinanceProtected(date) }
+    val rebuildScope = rememberCoroutineScope()
+    var v64Rebuilding by remember(db) { mutableStateOf(false) }
+    var v64Confirm by remember(db, date) { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var deleteId by remember { mutableStateOf<Long?>(null) }
     var settleTransfer by remember {
@@ -13559,6 +13569,7 @@ private fun SettlementDayContent(
         val currentBundle = bundle
         val center = settlementCenter
         if (
+            !v64Protected &&
             currentBundle != null &&
             center != null &&
             currentBundle.transfers.isNotEmpty() &&
@@ -13584,7 +13595,7 @@ private fun SettlementDayContent(
         summary.profit,
         profitRows.size
     ) {
-        if (profitRows.isEmpty() && kotlin.math.abs(summary.profit) > 0.005) {
+        if (!v64Protected && profitRows.isEmpty() && kotlin.math.abs(summary.profit) > 0.005) {
             val rules = db.getProfitRules()
             if (rules.isNotEmpty()) {
                 val partners = db.getPartners()
@@ -13618,6 +13629,34 @@ private fun SettlementDayContent(
         remember(dataVersion) {
             db.getRecentCashSettlements(20)
         }
+
+    if (v64Confirm && v64Protected) {
+        AlertDialog(
+            onDismissRequest = { v64Confirm = false },
+            title = { Text("确认云端重建或核对") },
+            text = { Text("请确认所有设备上均无此日尚未登记的实际转账，且本机无未同步修改。重建仅沿用原分配比例，不自动处理实际转账差额。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    v64Confirm = false
+                    val originalDay = date
+                    protectHistoricalAction(originalDay, "确认云端历史采购财务重建") {
+                        rebuildScope.launch {
+                            v64Rebuilding = true
+                            try {
+                                message = onV64Rebuild(originalDay)
+                                if (message.startsWith("已按原利润比例")) onChanged()
+                            } catch (error: Exception) {
+                                message = error.message ?: "重建结果待核对，请勿重复提交"
+                            } finally {
+                                v64Rebuilding = false
+                            }
+                        }
+                    }
+                }) { Text("确认") }
+            },
+            dismissButton = { TextButton(onClick = { v64Confirm = false }) { Text("取消") } }
+        )
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -13908,17 +13947,27 @@ private fun SettlementDayContent(
         }
 
         item {
+            if (v64Protected) {
+                Text("该日采购已经更正。请先完整同步；只能使用受保护的云端重建，保留原分配比例及转账历史。",
+                    style = MaterialTheme.typography.bodySmall, color = Color(0xFF8A5A00))
+            }
             Button(
                 onClick = {
-                    val result =
-                        db.generateCashSettlement(date)
-                    message = result.message
-                    if (result.success) onChanged()
+                    if (v64Protected) {
+                        v64Confirm = true
+                    } else {
+                        val result = db.generateCashSettlement(date)
+                        message = result.message
+                        if (result.success) onChanged()
+                    }
                 },
+                enabled = !v64Rebuilding,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    if (bundle == null) {
+                    if (v64Protected) {
+                        if (v64Rebuilding) "正在核对云端重建…" else "云端重建／核对原操作"
+                    } else if (bundle == null) {
                         "生成当日资金轧差方案"
                     } else {
                         "重新生成资金轧差方案"

@@ -8,6 +8,7 @@ import com.tianxian.fruit.data.SyncConflictRecord
 import com.tianxian.fruit.data.StoreDailyRecoveryPolicy
 import com.tianxian.fruit.data.SyncDeletePolicy
 import com.tianxian.fruit.data.SyncTablePolicy
+import com.tianxian.fruit.data.V64FinanceCorrection
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -1930,6 +1931,122 @@ class CloudSyncManager(
         }
     }
 
+    private fun refreshV64FinanceCorrection(current: CloudSession, db: AppDatabase, book: LedgerBook): V64FinanceCorrection {
+        val prior = db.v64FinanceCorrection()
+        val path = "/api/v1/ledger-v33/purchase/android-rebuild-status-v64?book_id=" + URLEncoder.encode(book.id, "UTF-8")
+        val response = try {
+            requestJson(current.baseUrl, "GET", path, null, current.token) as JSONObject
+        } catch (error: CloudApiException) {
+            // V63 has no endpoint. Never erase previously observed correction identities.
+            if (error.statusCode in setOf(403, 404) && prior.dates.isEmpty()) return prior
+            throw error
+        }
+        check(db.ledgerId == book.id && session()?.username == current.username &&
+            session()?.baseUrl == current.baseUrl) { "账本或账号已切换" }
+        return db.rememberV64FinanceCorrection(response)
+    }
+
+    // Rebuild uses a durable scoped operation ID. A lost response is recovered
+    // by GET, never by creating a second operation or by ordinary sync push.
+    @Synchronized
+    fun rebuildV64Finance(db: AppDatabase, book: LedgerBook, date: String): String {
+        val current = requireSession()
+        check(db.ledgerId == book.id && V64FinanceCorrection.validDate(date)) { "账本或日期不符" }
+        val scope = current.baseUrl + "|" + current.username + "|" + book.id
+        val digest = MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val key = "v64-rebuild-" + digest
+        val base = "/api/v1/ledger-v33/purchase/"
+        val query = "?book_id=" + URLEncoder.encode(book.id, "UTF-8")
+        fun sameScope() {
+            check(session()?.username == current.username && session()?.baseUrl == current.baseUrl &&
+                db.ledgerId == book.id) { "账号或账本已切换，保留原操作" }
+        }
+        fun clean() {
+            check(db.getPendingSyncChangeCount() == 0 && db.getSyncConflicts().isEmpty()) {
+                "本机存在未同步修改或冲突，请保留记录并核对，不执行重建"
+            }
+            db.requireV64FinanceSyncSafe()
+        }
+        fun get(path: String): JSONObject = requestJson(current.baseUrl, "GET", base + path, null, current.token) as JSONObject
+        val previous = prefs.getString(key, null)
+        val body: JSONObject
+        val receipt: JSONObject
+        if (previous != null) {
+            body = JSONObject(previous)
+            check(body.getString("book_id") == book.id && body.getString("account") == current.username &&
+                body.getString("date") == date) { "有其他日期的原重建操作待核对" }
+            sameScope()
+            receipt = try {
+                get("android-rebuild-operation-v64/" + body.getString("operation_id") + query)
+            } catch (error: CloudApiException) {
+                if (error.statusCode == 404) return "原重建操作尚未查到；保留原请求，禁止重新提交"
+                throw error
+            }
+        } else {
+            // Do not upload existing local drafts as part of a financial rebuild.
+            clean()
+            syncCurrentBook(db, book)
+            sameScope()
+            clean()
+            val state = refreshV64FinanceCorrection(current, db, book)
+            check(state.rebuildEnabled && date in state.dates) { "此日期尚未获得云端重建权限" }
+            check(db.getCashSettlement(date) == null && db.getProfitDistribution(date).isEmpty()) {
+                "仍有本机有效结算或利润分配，请先核对"
+            }
+            val preview = get("android-rebuild-preview-v64" + query + "&date=" + date)
+            sameScope()
+            clean()
+            check(preview.getInt("version") == 1 && preview.getString("book_id") == book.id &&
+                preview.getString("date") == date && preview.getLong("expected_cursor") == db.getServerCursor()) {
+                "云端数据已变化，请完整同步后再试"
+            }
+            val allocations = preview.getJSONArray("allocations")
+            check(allocations.length() in 1..100)
+            body = JSONObject().apply {
+                put("protocol_version", 1)
+                put("book_id", book.id)
+                put("account", current.username)
+                put("operation_id", java.util.UUID.randomUUID().toString())
+                put("device_id", serverDeviceId(current))
+                put("date", date)
+                put("expected_cursor", preview.getLong("expected_cursor"))
+                put("allocations", allocations)
+            }
+            check(prefs.edit().putString(key, body.toString()).commit()) { "无法保存原重建操作，已取消" }
+            sameScope()
+            clean()
+            receipt = requestJson(current.baseUrl, "POST", base + "android-rebuild-v64", body, current.token) as JSONObject
+        }
+        sameScope()
+        check(receipt.getString("feature") == "purchase_finance_rebuild_v64" &&
+            receipt.getString("status") in setOf("committed", "already_committed") &&
+            receipt.getString("book_id") == book.id && receipt.getString("date") == date &&
+            receipt.getString("operation_id") == body.getString("operation_id") &&
+            receipt.getLong("sync_cursor") > body.getLong("expected_cursor") &&
+            receipt.getString("request_hash").matches(Regex("[0-9a-f]{64}"))) { "回执不符，保留原请求" }
+        val changes = receipt.getJSONArray("changes")
+        check(changes.length() in 1..500)
+        val rows = (0 until changes.length()).map { changes.getJSONObject(it) }
+        check(rows.count { it.getString("table_name") == "daily_cash_settlement" } == 1 &&
+            rows.map { it.getString("table_name") to it.getString("sync_id") }.distinct().size == rows.size &&
+            rows.all { it.getString("table_name") in V64FinanceCorrection.tables &&
+                it.getString("operation") == "UPSERT" && it.getLong("row_version") == 1L &&
+                it.getString("sync_id").isNotBlank() }) { "回执财务变更不符，保留原请求" }
+        clean()
+        syncCurrentBook(db, book)
+        sameScope()
+        check(db.getServerCursor() >= receipt.getLong("sync_cursor") &&
+            rows.all { change ->
+                val row = db.getSyncPayload(change.getString("table_name"), change.getString("sync_id"))
+                row != null && row.optString("date") == date && row.optInt("deleted") == 0 &&
+                    row.optLong("row_version") == change.getLong("row_version")
+            } && db.getSyncConflicts().isEmpty()) { "云端已提交，等待完整同步回读；禁止重复重建" }
+        check(prefs.edit().remove(key).commit()) { "回执已核对，但本机操作锁未清除，请重新核对" }
+        return "已按原利润比例重新生成，云端及本机财务记录核对一致"
+    }
+
+    @Synchronized
     fun syncCurrentBook(
         db: AppDatabase,
         book: LedgerBook
@@ -1988,6 +2105,13 @@ class CloudSyncManager(
 
         if (canEdit) {
             db.prepareCloudIdRanges()
+        }
+
+        // V64 must be checked before either generic conflict resolution or push.
+        if (cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
+            cloudBook.permissions.any { it in setOf("profit.view", "settlement.view", "report.view", "profit.edit", "settlement.edit") } ||
+            db.v64FinanceCorrection().dates.isNotEmpty()) {
+            db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
 
         // V1.4.7.62：普通版本冲突不再打断用户。按记录 updated_at 判定最新内容，
@@ -2136,6 +2260,7 @@ class CloudSyncManager(
                     pushResult.conflicts
                         .isNotEmpty()
                 ) {
+                    db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
                     autoResolveStoredConflicts(
                         current = current,
                         db = db,
@@ -2475,8 +2600,18 @@ class CloudSyncManager(
                     cursor
                 )
 
+            // A correction may race with the preceding status fetch. Read
+            // authenticated identities again before applying any finance delete.
+            if (pull.events.any { it.tableName in V64FinanceCorrection.tables && it.operation == "DELETE" }) {
+                db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(session, db, book))
+            }
             pull.events.forEach {
                 event ->
+                if (event.operation == "DELETE" && event.tableName in V64FinanceCorrection.tables &&
+                    db.applyV64FinanceTombstone(event.tableName, event.syncId, event.rowVersion, event.payload, event.modifiedBy)) {
+                    pendingRemoteDeletes.remove(event.tableName + "|" + event.syncId)
+                    return@forEach
+                }
                 if (SyncTablePolicy.isLocalOnly(event.tableName)) {
                     // Old server rows may still exist from earlier app versions.
                     // Advance the cursor but do not let derived/cache data

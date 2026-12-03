@@ -123,6 +123,34 @@ struct PurchaseCloudDetailView: View {
     }
 
     var body: some View {
+        scrollContent
+        .navigationTitle(historyRequest?.entry == .delete ? "删除采购" :
+            (historyRequest?.entry == .edit ? "采购历史修改" : "采购商品明细"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: historyKey) { await checkHistory() }
+        .onChange(of: scope) { _ in
+            showHistoryEditor = false; historyMessage = ""; historyAllowedScope = ""
+            deleteTarget = nil; deleteConfirmation = false; deleteScope = ""
+        }
+        .confirmationDialog("确认删除整单及全部商品？", isPresented: $deleteConfirmation, titleVisibility: .visible) {
+            Button("确认删除", role: .destructive) { confirmRequestedDelete() }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text(deletionMessage)
+        }
+    }
+
+    private var deletionMessage: String {
+        let amount = order.totalCost.formatted(.number.precision(.fractionLength(2)))
+        let identity = [order.date, order.buyer, amount].joined(separator: " · ")
+        var result = identity + "。只删除此单，服务器仍将检查库存、营业、结算及关联计划。"
+        if model.cachedPurchaseFinanceV64("purchase_history") {
+            result += " 受影响的未转账分配和方案将失效，需重新结算。"
+        }
+        return result
+    }
+
+    private var scrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 if !correctBook {
@@ -137,150 +165,155 @@ struct PurchaseCloudDetailView: View {
                     }
                     if !historyMessage.isEmpty { Text(historyMessage).font(.caption) }
                 } else {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(order.date + " · " + order.buyer).font(.headline)
-                        Text("采购订单：" + order.totalCost.formatted(.number.precision(.fractionLength(2))))
-                            .font(.title3.bold())
-                        if let remark = model.snapshot.records[
-                            "purchase_order|" + order.id]?.payload["remark"]?.text,
-                           !remark.isEmpty {
-                            Text("采购备注：" + remark)
-                                .font(.subheadline).foregroundColor(.secondary)
-                        }
-                        Text(historyAllowed ? "采购记录可申请修改" : "云端记录只读")
-                            .font(.caption2).foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    orderHeader
                     let result = detail
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(statusTitle(result.status),
-                              systemImage: result.status == .matched
-                                ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                            .foregroundColor(result.status == .matched ? .green : .orange)
-                            .font(.subheadline.bold())
-                        Text(result.note).font(.caption).foregroundColor(.secondary)
-                        if let itemTotal = result.itemTotal {
-                            HStack {
-                                Text("商品明细合计")
-                                Spacer()
-                                Text(itemTotal.formatted(.number.precision(.fractionLength(2))))
-                            }.font(.subheadline)
-                        }
-                        if result.status == .amountDiffers,
-                           let difference = result.difference {
-                            Text("订单 - 明细：" + difference.formatted(.number.precision(.fractionLength(2))))
-                                .font(.caption.bold()).foregroundColor(.orange)
-                        }
-                    }
-                    .padding(12)
-                    .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12))
-                    Button { showRecordActions.toggle() } label: {
-                        HStack {
-                            Label("采购记录操作", systemImage: "square.and.pencil")
-                            Spacer()
-                            Image(systemName: showRecordActions ? "chevron.up" : "chevron.down")
-                        }.font(.subheadline.bold()).frame(minHeight: 40).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    if showRecordActions {
-                    if historyAllowed, let target = TXPurchaseHistoryEditor.target(order: order, snapshot: model.snapshot) {
-                        Button {
-                            showHistoryEditor = true
-                        } label: {
-                            Label(historyDeleteAllowed ? "修改／删除采购" : "修改采购", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
-                        }.buttonStyle(.borderedProminent)
-                        .sheet(isPresented: $showHistoryEditor) {
-                            TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot, allowDelete: historyDeleteAllowed) { value, original in
-                                showHistoryEditor = false
-                                guard historyAllowed, original == scope, value.action != "delete" || historyDeleteAllowed else { return }
-                                Task {
-                                    let result = await model.v43SubmitPurchaseHistory(value, date: order.date, expectedScope: original)
-                                    if original == scope { historyMessage = result; await checkHistory() }
-                                }
-                            }
-                        }
-                    }
-                    TXPurchaseItemsPanel(order: order, bookID: bookID,
-                        autoStart: historyRequest?.entry == .edit && preferItemsEditor)
-                    TXPurchasePlanEditPanel(order: order, bookID: bookID,
-                        autoStart: historyRequest?.entry == .edit && plannedOrder)
-                    TXPurchasePlanDeletePanel(order: order, bookID: bookID,
-                        autoStart: historyRequest?.entry == .delete && plannedOrder)
-                    if model.selectedBook?.name.hasPrefix(TestWritePolicy.prefix) == true {
-                        NavigationLink(destination: PurchaseRemarkEditView(order: order, bookID: bookID)) {
-                            Label("仅修改采购备注", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
-                        }.buttonStyle(.bordered)
-                    }
-                    }
+                    auditCard(result)
+                    recordActions
                     if model.v33HasPending {
                         Button("核对上次操作") { Task { historyMessage = await model.v33Recover(); await checkHistory() } }
                             .disabled(model.isBusy || model.isLedgerV33Busy)
                     }
                     if !historyMessage.isEmpty { Text(historyMessage).font(.caption).foregroundColor(.secondary) }
-                    Text("云端商品明细 · \(result.items.count) 条").font(.headline)
-                    if result.items.isEmpty {
-                        Text("暂无可安全归属的商品明细")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    ForEach(result.items) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(item.name).font(.subheadline.bold())
-                                Spacer()
-                                Text(item.subtotal.map {
-                                    $0.formatted(.number.precision(.fractionLength(2)))
-                                } ?? "金额未提供").font(.subheadline)
-                            }
-                            HStack {
-                                Text("数量：" + (item.quantity.map {
-                                    String(format: "%g", $0)
-                                } ?? "未知") +
-                                (item.unit.isEmpty ? "" : " " + item.unit))
-                                Spacer()
-                                Text("单价：" + (item.unitPrice.map {
-                                    $0.formatted(.number.precision(.fractionLength(2)))
-                                } ?? "未知"))
-                            }.font(.caption).foregroundColor(.secondary)
-                        }
-                        .padding(12)
-                        .background(Color(UIColor.secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    Button {
-                        Task { await model.refresh() }
-                    } label: {
-                        Label(model.isBusy ? "正在读取云端…" : "刷新云端采购",
-                              systemImage: "arrow.clockwise")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.isBusy)
-                    Text(model.lastSyncAt.map {
-                        "最近成功读取：\($0.formatted(date: .abbreviated, time: .shortened))"
-                    } ?? "尚未完成云端同步")
-                        .font(.caption2).foregroundColor(.secondary)
-                    if let error = model.errorMessage {
-                        Text("同步未成功：" + error)
-                            .font(.caption).foregroundColor(.orange)
-                    }
+                    itemDetails(result)
+                    syncFooter
                 }
             }
             .padding(12)
         }
-        .navigationTitle(historyRequest?.entry == .delete ? "删除采购" :
-            (historyRequest?.entry == .edit ? "采购历史修改" : "采购商品明细"))
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: historyKey) { await checkHistory() }
-        .onChange(of: scope) { _ in
-            showHistoryEditor = false; historyMessage = ""; historyAllowedScope = ""
-            deleteTarget = nil; deleteConfirmation = false; deleteScope = ""
+    }
+
+    private func auditCard(_ result: CloudPurchaseDetail) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(statusTitle(result.status),
+                  systemImage: result.status == .matched
+                    ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                .foregroundColor(result.status == .matched ? .green : .orange)
+                .font(.subheadline.bold())
+            Text(result.note).font(.caption).foregroundColor(.secondary)
+            if let itemTotal = result.itemTotal {
+                HStack {
+                    Text("商品明细合计")
+                    Spacer()
+                    Text(itemTotal.formatted(.number.precision(.fractionLength(2))))
+                }.font(.subheadline)
+            }
+            if result.status == .amountDiffers,
+               let difference = result.difference {
+                Text("订单 - 明细：" + difference.formatted(.number.precision(.fractionLength(2))))
+                    .font(.caption.bold()).foregroundColor(.orange)
+            }
         }
-        .confirmationDialog("确认删除整单及全部商品？", isPresented: $deleteConfirmation, titleVisibility: .visible) {
-            Button("确认删除", role: .destructive) { confirmRequestedDelete() }
-            Button("取消", role: .cancel) { deleteTarget = nil }
-        } message: {
-            Text(order.date + " · " + order.buyer + " · " + order.totalCost.formatted(.number.precision(.fractionLength(2))) +
-                 "。只删除此单，服务器仍将检查库存、营业、结算及关联计划。")
+        .padding(12)
+        .background(Color(UIColor.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private var syncFooter: some View {
+        Button {
+            Task { await model.refresh() }
+        } label: {
+            Label(model.isBusy ? "正在读取云端…" : "刷新云端采购",
+                  systemImage: "arrow.clockwise")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(model.isBusy)
+        Text(model.lastSyncAt.map {
+            "最近成功读取：\($0.formatted(date: .abbreviated, time: .shortened))"
+        } ?? "尚未完成云端同步")
+            .font(.caption2).foregroundColor(.secondary)
+        if let error = model.errorMessage {
+            Text("同步未成功：" + error)
+                .font(.caption).foregroundColor(.orange)
+        }
+    }
+
+    private var orderHeader: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(order.date + " · " + order.buyer).font(.headline)
+            Text("采购订单：" + order.totalCost.formatted(.number.precision(.fractionLength(2))))
+                .font(.title3.bold())
+            if let remark = model.snapshot.records[
+                "purchase_order|" + order.id]?.payload["remark"]?.text,
+               !remark.isEmpty {
+                Text("采购备注：" + remark)
+                    .font(.subheadline).foregroundColor(.secondary)
+            }
+            Text(historyAllowed ? "采购记录可申请修改" : "云端记录只读")
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var recordActions: some View {
+        Button { showRecordActions.toggle() } label: {
+            HStack {
+                Label("采购记录操作", systemImage: "square.and.pencil")
+                Spacer()
+                Image(systemName: showRecordActions ? "chevron.up" : "chevron.down")
+            }.font(.subheadline.bold()).frame(minHeight: 40).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        if showRecordActions {
+        if historyAllowed, let target = TXPurchaseHistoryEditor.target(order: order, snapshot: model.snapshot) {
+            Button {
+                showHistoryEditor = true
+            } label: {
+                Label(historyDeleteAllowed ? "修改／删除采购" : "修改采购", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent)
+            .sheet(isPresented: $showHistoryEditor) {
+                TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot, allowDelete: historyDeleteAllowed, financeLinked: model.cachedPurchaseFinanceV64("purchase_history")) { value, original in
+                    showHistoryEditor = false
+                    guard historyAllowed, original == scope, value.action != "delete" || historyDeleteAllowed else { return }
+                    Task {
+                        let result = await model.v43SubmitPurchaseHistory(value, date: order.date, expectedScope: original)
+                        if original == scope { historyMessage = result; await checkHistory() }
+                    }
+                }
+            }
+        }
+        TXPurchaseItemsPanel(order: order, bookID: bookID,
+            autoStart: historyRequest?.entry == .edit && preferItemsEditor)
+        TXPurchasePlanEditPanel(order: order, bookID: bookID,
+            autoStart: historyRequest?.entry == .edit && plannedOrder)
+        TXPurchasePlanDeletePanel(order: order, bookID: bookID,
+            autoStart: historyRequest?.entry == .delete && plannedOrder)
+        if model.selectedBook?.name.hasPrefix(TestWritePolicy.prefix) == true {
+            NavigationLink(destination: PurchaseRemarkEditView(order: order, bookID: bookID)) {
+                Label("仅修改采购备注", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
+            }.buttonStyle(.bordered)
+        }
+        }
+    }
+
+    @ViewBuilder private func itemDetails(_ result: CloudPurchaseDetail) -> some View {
+        Text("云端商品明细 · \(result.items.count) 条").font(.headline)
+        if result.items.isEmpty {
+            Text("暂无可安全归属的商品明细")
+                .font(.caption).foregroundColor(.secondary)
+        }
+        ForEach(result.items) { item in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(item.name).font(.subheadline.bold())
+                    Spacer()
+                    Text(item.subtotal.map {
+                        $0.formatted(.number.precision(.fractionLength(2)))
+                    } ?? "金额未提供").font(.subheadline)
+                }
+                HStack {
+                    Text("数量：" + (item.quantity.map {
+                        String(format: "%g", $0)
+                    } ?? "未知") +
+                    (item.unit.isEmpty ? "" : " " + item.unit))
+                    Spacer()
+                    Text("单价：" + (item.unitPrice.map {
+                        $0.formatted(.number.precision(.fractionLength(2)))
+                    } ?? "未知"))
+                }.font(.caption).foregroundColor(.secondary)
+            }
+            .padding(12)
+            .background(Color(UIColor.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 12))
         }
     }
 
@@ -300,14 +333,15 @@ private struct TXPurchaseHistoryEditor: View {
     let scope: String
     let snapshot: ReadOnlySnapshot
     let allowDelete: Bool
+    let financeLinked: Bool
     let onSave: (TXPurchaseHistoryTarget,String) -> Void
     @State private var confirm = false
     @State private var deleting = false
 
     init(target: TXPurchaseHistoryTarget, orderDate: String, scope: String, snapshot: ReadOnlySnapshot,
-         allowDelete: Bool, onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
+         allowDelete: Bool, financeLinked: Bool = false, onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
         _input = State(initialValue: target)
-        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.allowDelete = allowDelete; self.onSave = onSave
+        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.allowDelete = allowDelete; self.financeLinked = financeLinked; self.onSave = onSave
     }
     static func target(order: PurchaseOrderRow, snapshot: ReadOnlySnapshot) -> TXPurchaseHistoryTarget? {
         let detail = CloudPurchaseDetail(order: order, snapshot: snapshot)
@@ -369,7 +403,7 @@ private struct TXPurchaseHistoryEditor: View {
                     }
                 }
                 Text("合计 " + NSDecimalNumber(decimal: input.total).stringValue).bold()
-                Text("仅独立临时采购。日期、商品身份及明细行数不变；存在当日或后续库存、营业、结算及计划关联时，服务器会拒绝修改。").font(.caption)
+                Text(financeLinked ? "系统自动核验库存与账务；金额、采购人变化或删除会使当日受影响的未转账方案失效。实际盘点、营业和真实转账保留。" : "仅独立临时采购。日期、商品身份及明细行数不变；存在当日或后续库存、营业、结算及计划关联时，服务器会拒绝修改。").font(.caption)
                 Button("保存修改") { deleting = false; confirm = true }.disabled(!input.valid)
                 if allowDelete {
                     Button("删除整单", role: .destructive) { deleting = true; confirm = true }.disabled(!input.valid)
@@ -384,6 +418,8 @@ private struct TXPurchaseHistoryEditor: View {
                     onSave(value, scope)
                 }
                 Button("取消", role: .cancel) {}
+            } message: {
+                if financeLinked { Text("金额或采购人变化、整单删除可能使未转账方案失效，需重新结算；真实转账不改动。") }
             }
         }.navigationViewStyle(.stack)
     }

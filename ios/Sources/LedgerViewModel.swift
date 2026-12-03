@@ -971,6 +971,77 @@ extension LedgerViewModel {
         return cap.allows(feature, book: selectedBook)
     }
     func v33Capability(_ feature: String) async -> Bool { cachedV33Allows(feature) }
+    func cachedPurchaseFinanceV64(_ feature: String) -> Bool {
+        guard cachedV33Allows(feature), let cap = ledgerPermission else { return false }
+        return cap.allowsPurchaseFinanceV64(feature, book: selectedBook)
+    }
+
+    private func checkedPurchaseFinancePreviewV64(date: String, orderID: String,
+        feature: String, expectedScope: String) async throws -> TXPurchaseFinanceV64Preview {
+        guard cachedPurchaseFinanceV64(feature), !isUsingCachedAuthorization,
+              !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
+              lastSyncAt != nil, let token = accessToken, let book = selectedBookID,
+              expectedScope == (account?.username ?? "") + "|" + book,
+              let original = snapshot.records["purchase_order|" + orderID],
+              original.payload["date"]?.text == date else { throw TXSettlementAtomicError.scope }
+        let cursor = currentCursor
+        let result = try await api.purchaseFinancePreviewV64(token: token, bookID: book,
+            date: date, orderID: orderID, feature: feature)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              cachedPurchaseFinanceV64(feature), !isUsingCachedAuthorization, errorMessage == nil,
+              !isBusy, !isLedgerV33Busy, !v33HasPending, !Task.isCancelled,
+              cursor == currentCursor, snapshot.records["purchase_order|" + orderID]?.rowVersion == original.rowVersion,
+              result.finance_proof.matches(snapshot, date: date) else { throw TXSettlementAtomicError.stale }
+        return result
+    }
+
+    private func purchaseProposalV64(_ body: TXLedgerV33Body, feature: String,
+                                    expectedScope: String) async throws -> TXLedgerV33Proposal {
+        let legacy = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+        guard cachedPurchaseFinanceV64(feature) else { return legacy }
+        guard try TXInventory094DraftStore.load(scope: expectedScope).isEmpty,
+              try TXInventory095PriceStore.load(scope: expectedScope).isEmpty else {
+            throw TXSettlementAtomicError.locked
+        }
+        let orderID = body.purchase_plan_edit?.order_sync_id ?? body.purchase_plan_delete?.order_sync_id ??
+            body.purchase_history?.order_sync_id ?? body.purchase_items?.order_sync_id
+        guard let orderID, let order = snapshot.records["purchase_order|" + orderID],
+              let original = TXFundDataAdapter.number(order.payload["total_cost"]),
+              let oldTotal = TXPurchaseHistoryLine.decimal(String(original), places: 2)
+        else { throw TXSettlementAtomicError.stale }
+        var invalidates = false
+        if let edit = body.purchase_plan_edit {
+            invalidates = edit.total != oldTotal
+        } else if body.purchase_plan_delete != nil {
+            invalidates = true
+        } else if let history = body.purchase_history {
+            guard let buyer = snapshot.records["partner|" + history.buyer_sync_id],
+                  let buyerID = AndroidNumericIdentity.exact(buyer.payload["id"]),
+                  let oldBuyer = AndroidNumericIdentity.exact(order.payload["buyer_id"]) else { throw TXSettlementAtomicError.stale }
+            invalidates = history.action == "delete" || history.total != oldTotal || buyerID != oldBuyer
+        } else if let items = body.purchase_items {
+            invalidates = items.total != oldTotal
+        } else { throw TXSettlementAtomicError.scope }
+        let preview = try await checkedPurchaseFinancePreviewV64(date: body.date, orderID: orderID,
+            feature: feature, expectedScope: expectedScope)
+        guard body.expected_cursor == currentCursor else { throw TXSettlementAtomicError.stale }
+        if let edit = body.purchase_plan_edit {
+            guard let source = preview.purchase_plan_edit, source.versions == edit.versions,
+                  edit.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+        }
+        if let target = body.purchase_plan_delete {
+            guard preview.purchase_plan_delete == target, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+        }
+        if let items = body.purchase_items {
+            guard items.matches(snapshot, date: body.date) else { throw TXSettlementAtomicError.stale }
+        }
+        var next = body
+        next.finance_proof = preview.finance_proof
+        let proposal = TXLedgerV33Proposal(feature: feature, body: next, stockDrafts: [], priceDrafts: [],
+            financeInvalidates: invalidates)
+        guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
+        return proposal
+    }
     var formalMasterCreationReason: String? {
         v33Authorized ? ledgerPermission?.formal_master_creation_reason_v63 : nil
     }
@@ -1189,8 +1260,8 @@ extension LedgerViewModel {
                   else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_history = target
-            return try await v33Run(.init(feature: "purchase_history", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_history", expectedScope: expectedScope)
+            return try await v33Run(proposal, recovering: false)
         } catch { return error.localizedDescription }
     }
 
@@ -1336,7 +1407,15 @@ extension LedgerViewModel {
               await v33Capability("purchase_plan_delete"),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
-        let target = try await api.v47PurchasePlanDeletePreview(token: token, bookID: book, date: date, orderID: orderID)
+        let target: TXPurchasePlanDeleteTarget
+        if cachedPurchaseFinanceV64("purchase_plan_delete") {
+            let preview = try await checkedPurchaseFinancePreviewV64(date: date, orderID: orderID,
+                feature: "purchase_plan_delete", expectedScope: expectedScope)
+            guard let value = preview.purchase_plan_delete else { throw TXSettlementAtomicError.invalidReceipt }
+            target = value
+        } else {
+            target = try await api.v47PurchasePlanDeletePreview(token: token, bookID: book, date: date, orderID: orderID)
+        }
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               target.order_sync_id == orderID, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
@@ -1350,8 +1429,8 @@ extension LedgerViewModel {
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_delete = target
-            return try await v33Run(.init(feature: "purchase_plan_delete", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_plan_delete", expectedScope: expectedScope)
+            return try await v33Run(proposal, recovering: false)
         } catch { return error.localizedDescription }
     }
 
@@ -1443,7 +1522,15 @@ extension LedgerViewModel {
               await v33Capability("purchase_plan_edit"),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
-        let target = try await api.v51PlanEditPreview(token: token, bookID: book, date: date, orderID: orderID)
+        let target: TXPurchasePlanEditTarget
+        if cachedPurchaseFinanceV64("purchase_plan_edit") {
+            let preview = try await checkedPurchaseFinancePreviewV64(date: date, orderID: orderID,
+                feature: "purchase_plan_edit", expectedScope: expectedScope)
+            guard let value = preview.purchase_plan_edit else { throw TXSettlementAtomicError.invalidReceipt }
+            target = value
+        } else {
+            target = try await api.v51PlanEditPreview(token: token, bookID: book, date: date, orderID: orderID)
+        }
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               target.order_sync_id == orderID, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
@@ -1457,8 +1544,8 @@ extension LedgerViewModel {
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_edit = target
-            return try await v33Run(.init(feature: "purchase_plan_edit", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_plan_edit", expectedScope: expectedScope)
+            return try await v33Run(proposal, recovering: false)
         } catch { return error.localizedDescription }
     }
 
@@ -1478,8 +1565,8 @@ extension LedgerViewModel {
                     return "请先保存或核对本机库存、成本和零售价草稿，再修改采购历史"
                 }
             }
-            return try await v33Run(.init(feature: feature, body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: feature, expectedScope: expectedScope)
+            return try await v33Run(proposal, recovering: false)
         } catch { return error.localizedDescription }
     }
 
@@ -1557,7 +1644,8 @@ extension LedgerViewModel {
             (!storeStatus || cap.allows("store_status_v62", book: selectedBook)) &&
             (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook)) &&
             (p.body.pending_lines?.contains(where: { $0.action == "delete" }) != true || cap.allows("purchase_pending_delete_v63", book: selectedBook)) &&
-            (p.body.partner_version == nil || cap.allows("partner_exit_v63", book: selectedBook))
+            (p.body.partner_version == nil || cap.allows("partner_exit_v63", book: selectedBook)) &&
+            (p.body.finance_proof == nil || cap.allowsPurchaseFinanceV64(p.feature, book: selectedBook))
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
@@ -1584,7 +1672,7 @@ extension LedgerViewModel {
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
@@ -1644,6 +1732,10 @@ extension LedgerViewModel {
                 guard let row = snapshot.records["store_daily_record|" + target.record_sync_id],
                       row.rowVersion == target.expected_row_version, row.payload["date"]?.text == p.body.date
                 else { throw TXSettlementAtomicError.stale }
+            }
+            if let proof = p.body.finance_proof {
+                guard proof.matches(snapshot, date: p.body.date), currentCursor == p.body.expected_cursor,
+                      selectedBook?.role == "OWNER" else { throw TXSettlementAtomicError.stale }
             }
             try TXLedgerV33Store.save(p)
         }

@@ -1419,3 +1419,19 @@ assert 'model.chooseWeatherLocation(store.id)' in swift["WeatherAlertsView.swift
 assert '日级预报 · 非营业时段逐小时天气' in swift["WeatherAlertsView.swift"]
 assert (root.parent / "Tests" / "TXHomePresentationTests.swift").exists()
 print("Build 133 Android-style home, scoped settings and read-only metrics PASS")
+
+# Build 134: opt-in finance correction uses separate paths and immutable receipts.
+finance134 = swift["TXPurchaseFinanceV64.swift"]
+assert 'purchase_finance_v64_features?.contains(feature) == true' in swift["TXLedgerV33.swift"]
+assert 'purchase_finance_v64 == true' in swift["TXLedgerV33.swift"]
+assert 'proof.receiptMatches(self.changes, invalidate: invalidate)' in swift["TXLedgerV33.swift"]
+assert 'proof.readback(snapshot, invalidate: invalidate)' in swift["TXLedgerV33.swift"]
+assert 'selectedEndpoint = base + "-finance-v64"' in regular
+assert 'endpoint + "-finance-preview-v64"' in regular
+assert 'result.finance_proof.matches(snapshot, date: date)' in swift["LedgerViewModel.swift"]
+assert 'cap.allowsPurchaseFinanceV64(p.feature, book: selectedBook)' in swift["LedgerViewModel.swift"]
+assert 'if receipt == nil && (p.body.finance_proof != nil' in swift["LedgerViewModel.swift"]
+assert 'v.row_version + 1' in finance134 and 'operation == "DELETE"' in finance134
+assert 'Set(live.map(\\.logicalKey))' in finance134
+assert (root.parent / "Tests" / "TXPurchaseFinanceV64Tests.swift").exists()
+print("Build 134 explicit V64 finance proof, exact readback and GET-only recovery PASS")

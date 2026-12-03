@@ -3,6 +3,9 @@ name: Build TrollStore IPA (no Apple certificate)
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/ios-build134-purchase-finance-v64
 
 permissions:
   contents: read
