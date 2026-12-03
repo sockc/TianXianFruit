@@ -5,6 +5,8 @@ struct TXPurchasePlanDeletePanel: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
     let bookID: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var target: TXPurchasePlanDeleteTarget?
     @State private var authorizedKey = ""
     @State private var message = ""
@@ -56,6 +58,12 @@ struct TXPurchasePlanDeletePanel: View {
             }
             if model.selectedBookID == bookID && !message.isEmpty {
                 Text(message).font(.caption).foregroundColor(.secondary)
+            }
+        }
+        .task(id: key) {
+            if autoStart && !attemptedAutoStart && canRequest {
+                attemptedAutoStart = true
+                await load()
             }
         }
         .onChange(of: key) { _ in target = nil; authorizedKey = ""; confirm = false }
