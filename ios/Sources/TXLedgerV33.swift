@@ -1023,8 +1023,8 @@ struct TXLedgerV33Receipt: Codable {
         if let proof = p.body.finance_proof, let invalidate = p.financeInvalidates {
             guard purchase_finance_v64 == true, p.matchesFeature,
                   customer_cursor == nil, customer_changes == nil, deletion_operation_id == nil,
-                  partner_exit_v63 == nil, Set(changes.map(\.key)).count == changes.count,
-                  proof.receiptMatches(changes, invalidate: invalidate) else { return false }
+                  partner_exit_v63 == nil, Set(self.changes.map(\.key)).count == self.changes.count,
+                  proof.receiptMatches(self.changes, invalidate: invalidate) else { return false }
         } else if purchase_finance_v64 != nil || p.body.finance_proof != nil || p.financeInvalidates != nil {
             return false
         }
