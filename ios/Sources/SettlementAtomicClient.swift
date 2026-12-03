@@ -200,6 +200,14 @@ struct TXSettlementCommitStore {
             return saved
         } catch { throw TXSettlementAtomicError.storage }
     }
+    func removeUnsent(_ proposal: TXSettlementLocalPreparation) throws {
+        guard let saved = try load(account: proposal.account, book: proposal.bookID),
+              saved.proposal == proposal, saved.localDispatchState == "ready",
+              saved.phase == .unknown, saved.receipt == nil else {
+            throw TXSettlementAtomicError.locked
+        }
+        try FileManager.default.removeItem(at: file(proposal.account, proposal.bookID))
+    }
     func save(_ attempt: TXSettlementCommitAttempt) throws {
         guard attempt.localDispatchValid else { throw TXSettlementAtomicError.storage }
         do {

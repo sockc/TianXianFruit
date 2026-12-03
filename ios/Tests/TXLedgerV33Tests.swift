@@ -3,13 +3,17 @@ import XCTest
 
 final class TXLedgerV33Tests: XCTestCase {
     func testLocalHistoryDispatchRejectsFinanceAndInventoryAndPreservesRequest() throws {
-        let body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
+        var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
             account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
             date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        body.business_counts_v57 = .init(record_sync_id: "record", expected_row_version: 1,
+            new_customer: 2, old_customer: 3)
         var history = TXLedgerV33Proposal(feature: "business_counts_v57", body: body,
             stockDrafts: [], priceDrafts: [])
         XCTAssertTrue(history.localHistoryEligible)
+        XCTAssertTrue(history.matchesFeature)
         history.localDispatchState = "ready"
+        XCTAssertTrue(history.matchesFeature)
         var sending = history
         sending.localDispatchState = "sending"
         XCTAssertTrue(try TXLedgerV33Store.sameRequest(history, sending))

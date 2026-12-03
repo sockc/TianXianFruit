@@ -258,14 +258,14 @@ final class LedgerViewModel: ObservableObject {
         return caps.allows(book: book)
     }
 
-    private func freshBusinessV2(_ scope: TXBusinessV2EditorScope, token: String) async throws {
+    private func freshBusinessV2(_ scope: TXBusinessV2EditorScope, token: String, forceFull: Bool = true) async throws {
         guard businessV2Scope(scope, token: token), !isBusy, !isCustomerBusy else { throw BusinessAtomicError.scope }
         let before = lastSyncAt
         let customerBefore = customerSyncedAt
-        await refresh(forceFull: true)
+        await refresh(forceFull: forceFull)
         guard businessV2Scope(scope, token: token), errorMessage == nil, let last = lastSyncAt,
               before == nil || last > before! else { throw BusinessAtomicError.cloudConflict }
-        await refreshCustomer(forceFull: true)
+        await refreshCustomer(forceFull: forceFull)
         guard businessV2Scope(scope, token: token), customerError == nil, customerAPIAvailable,
               customerOvernightCovered, let latest = customerSyncedAt,
               customerBefore == nil || latest > customerBefore! else { throw BusinessAtomicError.cloudConflict }
@@ -447,7 +447,12 @@ final class LedgerViewModel: ObservableObject {
 
     private func verifyBusinessV2(_ immutable: TXBusinessV2Immutable, receipt: TXBusinessV2Receipt,
                                   token: String) async throws {
-        try await freshBusinessV2(immutable.scope, token: token)
+        try await freshBusinessV2(immutable.scope, token: token, forceFull: false)
+        if !TXBusinessV2Readback.verified(immutable, receipt: receipt,
+            records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values),
+            ledgerCursor: currentCursor) {
+            try await freshBusinessV2(immutable.scope, token: token)
+        }
         guard TXBusinessV2Readback.verified(immutable, receipt: receipt,
             records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values),
             ledgerCursor: currentCursor) else { throw BusinessAtomicError.readback }
@@ -1016,6 +1021,18 @@ final class LedgerViewModel: ObservableObject {
 
     /// Only the original confirmed-by-user single-transfer registration is
     /// dispatched once. Unknown results use GET; no auto-generated transfer.
+    func cancelUnsentSettlement(_ proposal: TXSettlementLocalPreparation) {
+        guard !localWriteSyncBusy, !isSettlementCommitBusy,
+              account?.username.lowercased() == proposal.account.lowercased(),
+              selectedBookID?.lowercased() == proposal.bookID.lowercased() else { return }
+        do {
+            try TXSettlementCommitStore().removeUnsent(proposal)
+            localWriteSyncIssue = nil
+            localWriteSyncRevision += 1
+            refreshLocalWriteStatus()
+        } catch { localWriteSyncIssue = error.localizedDescription }
+    }
+
     private func syncLocalSettlement(_ original: TXSettlementCommitAttempt, token: String) async throws {
         let p = original.proposal
         @MainActor func scoped() -> Bool {

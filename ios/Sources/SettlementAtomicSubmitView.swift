@@ -131,6 +131,7 @@ struct TXSettlementAtomicSubmitView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @StateObject private var coordinator = TXSettlementAtomicCoordinator()
     @Environment(\.dismiss) private var dismiss
+    @State private var cancelUnsentConfirmation = false
     let proposal: TXSettlementLocalPreparation
 
     private var matchingTestBook: Bool {
@@ -217,6 +218,11 @@ struct TXSettlementAtomicSubmitView: View {
                     Text("本机已保存，服务器确认前不计作已结清。")
                         .font(.caption).foregroundColor(.orange)
                     Button("返回结算表") { dismiss() }.buttonStyle(.bordered)
+                    if coordinator.attempt?.localDispatchState == "ready" {
+                        Button("取消尚未发送的登记", role: .destructive) {
+                            cancelUnsentConfirmation = true
+                        }.font(.caption).disabled(model.localWriteSyncBusy || model.isSettlementCommitBusy)
+                    }
                 }
                 // Recover the original operation before any new financial write.
                 SyncFooter()
@@ -224,10 +230,17 @@ struct TXSettlementAtomicSubmitView: View {
         }
         .navigationTitle("结算操作核对")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("取消尚未发送的登记？", isPresented: $cancelUnsentConfirmation) {
+            Button("取消登记", role: .destructive) {
+                model.cancelUnsentSettlement(proposal)
+                coordinator.restore(proposal)
+            }
+            Button("保留", role: .cancel) {}
+        } message: { Text("仅取消本机待发送请求，不改变已登记金额。已发送的操作不能取消。") }
         .onChange(of: model.localWriteSyncRevision) { _ in coordinator.restore(proposal) }
         .task {
             coordinator.restore(proposal)
-            if matchingTestBook {
+            if matchingTestBook && model.settlementCommitCapabilities == nil {
                 await model.refreshSettlementCapabilities()
             }
         }
