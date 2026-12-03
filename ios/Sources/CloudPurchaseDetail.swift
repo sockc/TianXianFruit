@@ -20,7 +20,29 @@ struct CloudPurchaseDetail {
     let difference: Double?
     let note: String
 
+    /// Read-only lookup for a whole history list. Build once, rather than
+    /// scanning every ledger event twice for every visible order.
+    struct Index {
+        fileprivate var parents: [Int64: [SyncEvent]] = [:]
+        fileprivate var children: [Int64: [SyncEvent]] = [:]
+        init(snapshot: ReadOnlySnapshot) {
+            for event in snapshot.records.values {
+                if event.tableName == "purchase_order",
+                   let id = CloudPurchaseDetail.numericID(event.payload["id"]) {
+                    parents[id, default: []].append(event)
+                } else if event.tableName == "purchase_item",
+                          let id = CloudPurchaseDetail.numericID(event.payload["order_id"]) {
+                    children[id, default: []].append(event)
+                }
+            }
+        }
+    }
+
     init(order: PurchaseOrderRow, snapshot: ReadOnlySnapshot) {
+        self.init(order: order, snapshot: snapshot, index: Index(snapshot: snapshot))
+    }
+
+    init(order: PurchaseOrderRow, snapshot: ReadOnlySnapshot, index: Index) {
         orderTotal = order.totalCost
         guard let source = snapshot.records["purchase_order|" + order.id],
               let parentID = Self.numericID(source.payload["id"]) else {
@@ -28,19 +50,13 @@ struct CloudPurchaseDetail {
             note = "云端父订单已消失或缺少有效数字 ID，无法安全归属商品"
             return
         }
-        let parents = snapshot.records.values.filter {
-            $0.tableName == "purchase_order" &&
-            Self.numericID($0.payload["id"]) == parentID
-        }
+        let parents = index.parents[parentID] ?? []
         guard parents.count == 1, parents[0].syncId == order.id else {
             status = .ambiguous; items = []; itemTotal = nil; difference = nil
             note = "云端父订单数字 ID 不唯一，不展示可能错挂的商品"
             return
         }
-        let children = snapshot.records.values.filter {
-            $0.tableName == "purchase_item" &&
-            Self.numericID($0.payload["order_id"]) == parentID
-        }.sorted { $0.syncId < $1.syncId }
+        let children = (index.children[parentID] ?? []).sorted { $0.syncId < $1.syncId }
         items = children.map { event in
             let name = event.payload["fruit_name"]?.text ?? ""
             return Item(
