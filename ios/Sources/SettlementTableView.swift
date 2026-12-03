@@ -206,8 +206,9 @@ struct SettlementTableView: View {
                     TXPageDateHeader(title: "当日结算", date: $model.workDate)
                         .onChange(of: selectedDate) { _ in visibleDays = 14 }
                 }
+                HStack { Spacer(); TXCoreSyncControl() }
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
-                    TXCloudSyncStatusBar()
+                    TXCloudSyncStatusBar(showRefresh: false)
                 }
                 if !model.settlementCloudBookAllowed && model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
                     Label("当前账本未授权结算写入 · 仅查看", systemImage: "lock.shield")
