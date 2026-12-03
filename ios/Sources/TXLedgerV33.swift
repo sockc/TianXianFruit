@@ -18,6 +18,13 @@ struct TXLedgerV33Capabilities: Decodable {
     var rule_set: Bool? = nil
     var formal_rule_set_v63: Bool? = nil
     var formal_partner_exit_v63: Bool? = nil
+    var purchase_finance_v64_features: [String]? = nil
+    func allowsPurchaseFinanceV64(_ feature: String, book: CloudBook?) -> Bool {
+        version == 1 && scope == "formal" && book?.role == "OWNER" &&
+        TXFormalLedgerAccess.scopeMatches(scope, book: book) && atomic && idempotency && operation_lookup &&
+        TXPurchaseFinanceV64Proof.features.contains(feature) &&
+        purchase_finance_v64_features?.contains(feature) == true && allows(feature, book: book)
+    }
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
     var formal_purchase_pending_v63: Bool? = nil
@@ -782,6 +789,7 @@ struct TXLedgerV33Body: Codable {
     var plan_sync_id: String? = nil
     var plan_version: Int64? = nil
     var pending_lines: [TXPendingPlanLineV63]? = nil
+    var finance_proof: TXPurchaseFinanceV64Proof? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -789,8 +797,17 @@ struct TXLedgerV33Proposal: Codable {
     let body: TXLedgerV33Body
     let stockDrafts: [TXInventory094Draft]
     let priceDrafts: [TXInventory095PriceDraft]
+    // Durable local expectation; never encoded in the HTTP body.
+    var financeInvalidates: Bool? = nil
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        guard (body.finance_proof == nil) == (financeInvalidates == nil) else { return false }
+        if let proof = body.finance_proof {
+            guard proof.valid, TXPurchaseFinanceV64Proof.features.contains(feature),
+                  body.partner_version == nil, stockDrafts.isEmpty, priceDrafts.isEmpty,
+                  (feature != "purchase_plan_delete" && body.purchase_history?.action != "delete") || financeInvalidates == true
+            else { return false }
+        }
         if let version = body.partner_version {
             guard feature == "rule_set", version > 0, version < Int64.max,
                   let sid = body.partner_sync_id, !sid.isEmpty,
@@ -1001,7 +1018,20 @@ struct TXLedgerV33Receipt: Codable {
         let id: Int64
     }
     var partner_exit_v63: PartnerExit? = nil
+    var purchase_finance_v64: Bool? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if let proof = p.body.finance_proof, let invalidate = p.financeInvalidates {
+            guard purchase_finance_v64 == true, p.matchesFeature,
+                  customer_cursor == nil, customer_changes == nil, deletion_operation_id == nil,
+                  partner_exit_v63 == nil, Set(changes.map(\.key)).count == changes.count,
+                  proof.receiptMatches(changes, invalidate: invalidate) else { return false }
+        } else if purchase_finance_v64 != nil || p.body.finance_proof != nil || p.financeInvalidates != nil {
+            return false
+        }
+        // Existing exact purchase target checks apply to purchase events only.
+        // Financial changes are checked separately above and again at readback.
+        let changes = p.body.finance_proof == nil ? self.changes :
+            self.changes.filter { !TXPurchaseFinanceV64Proof.tables.contains($0.table_name) }
         if feature == "purchase_pending_v63" {
             guard p.matchesFeature, p.feature == feature,
                   ["committed","already_committed"].contains(status),
@@ -1277,6 +1307,9 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if let proof = p.body.finance_proof, let invalidate = p.financeInvalidates {
+            guard proof.readback(snapshot, invalidate: invalidate) else { return false }
+        }
         if feature == "purchase_pending_v63" {
             let parent = p.body.plan_sync_id ?? "ios-plan-" + operation_id.lowercased()
             guard let plan = snapshot.records["purchase_plan|" + parent], plan.payload["plan_date"]?.text == date,
