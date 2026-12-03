@@ -429,6 +429,7 @@ private struct BusinessPage: View {
     @State private var v2EditorScope: TXBusinessV2EditorScope?
     @State private var existingRecordID: String?
     @State private var existingDeleteMode = false
+    @State private var preferredFormalMode: TXFormalBusinessWorkspaceMode?
     private var v2Ready: Bool { model.businessV2PresentationAllowed }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
@@ -543,6 +544,7 @@ private struct BusinessPage: View {
         position = ""
         searchText = ""
         existingDeleteMode = false
+        preferredFormalMode = nil
         existingRecordID = row.id
         model.inlineBusinessEditing = true
     }
@@ -557,6 +559,7 @@ private struct BusinessPage: View {
     }
 
     private func closeExistingRecord() {
+        preferredFormalMode = nil
         existingDeleteMode = false
         existingRecordID = nil
         model.inlineBusinessEditing = false
@@ -570,6 +573,19 @@ private struct BusinessPage: View {
         v2EditorScope = TXBusinessV2EditorScope(account: account, book: book,
             date: selectedKey, storeID: storeID, storeName: name)
     }
+    // Transition only to the exact saved, read-back record in this scope.
+    // The existing V57 editor remains responsible for authorization,
+    // revision checks, explicit confirmation and its own readback.
+    private func enterCountsAfterV2(_ recordID: String, scope: TXBusinessV2EditorScope) {
+        guard v2EditorScope == scope, scope.permits(model.account, model.selectedBook),
+              recordID == BusinessUploadPolicy.androidSyncID(date: scope.date, storeSyncID: scope.storeID),
+              let row = model.snapshot.business.first(where: { $0.id == recordID && $0.date == scope.date }),
+              model.cachedV33Allows("business_counts_v57") else { closeV2(); return }
+        closeV2()
+        openExistingRecord(row)
+        if existingRecordID == recordID { preferredFormalMode = .counts }
+    }
+
     private func closeV2() {
         v2EditorScope = nil
         model.inlineBusinessEditing = false
@@ -889,7 +905,8 @@ private struct BusinessPage: View {
                 if let recordID = existingRecordID {
                     businessRecordList
                     TXInlineBusinessHistory(recordID: recordID, bookID: model.selectedBookID ?? "",
-                        date: selectedKey, onClose: closeExistingRecord, deleteRequested: existingDeleteMode)
+                        date: selectedKey, onClose: closeExistingRecord, deleteRequested: existingDeleteMode,
+                        preferredFormalMode: preferredFormalMode)
                         .id(recordID + "|" + String(existingDeleteMode))
                 } else if showLocalEntry {
                     BusinessLocalEntryView(date: selectedDate, preferredStoreID: preferredStoreID,
@@ -898,7 +915,8 @@ private struct BusinessPage: View {
                         .environmentObject(model)
                 } else if let scope = v2EditorScope {
                     businessRecordList
-                    TXBusinessV2DraftEditor(scope: scope, onClose: closeV2)
+                    TXBusinessV2DraftEditor(scope: scope, onClose: closeV2,
+                        onSavedForCounts: { recordID in enterCountsAfterV2(recordID, scope: scope) })
                         .environmentObject(model).id(scope.id)
                 } else {
                     historyContent
