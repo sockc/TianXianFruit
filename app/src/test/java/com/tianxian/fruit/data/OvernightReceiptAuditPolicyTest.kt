@@ -107,4 +107,22 @@ class OvernightReceiptAuditPolicyTest {
         assertTrue(issues.any { it.reason == OvernightReviewReason.SHARED_COLLECTOR })
     }
 
+    @Test fun automaticReviewRequiresExactUniqueSourceAndSavedProjection() {
+        val saved = listOf(sale(1L, 1073.0))
+        val source = original()
+        val mornings = listOf(morning(day, 47.0))
+        fun verified(sales: List<OvernightCollectorSale> = saved,
+                     raw: List<NaturalDayReceiptDraft> = listOf(source),
+                     night: List<OvernightReceiptSnapshot> = mornings) =
+            OvernightReceiptAuditPolicy.automaticallyVerifiedCollectors(day, sales, night, raw, setOf(5L))
+        assertEquals(setOf(5L), verified())
+        assertTrue(verified(raw = emptyList()).isEmpty())
+        assertTrue(verified(raw = listOf(source, source)).isEmpty())
+        assertTrue(verified(raw = listOf(source.copy(savedCash = null))).isEmpty())
+        assertTrue(verified(sales = listOf(sale(1L, 1073.01))).isEmpty())
+        assertTrue(verified(sales = saved + sale(2L, 300.0)).isEmpty())
+        assertTrue(verified(night = listOf(morning(day, 60.0))).isEmpty())
+        assertTrue(verified(night = mornings + morning(day, 47.0)).isEmpty())
+    }
+
 }
