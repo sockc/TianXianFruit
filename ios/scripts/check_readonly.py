@@ -1430,7 +1430,7 @@ assert 'selectedEndpoint = base + "-finance-v64"' in regular
 assert 'endpoint + "-finance-preview-v64"' in regular
 assert 'result.finance_proof.matches(snapshot, date: date)' in swift["LedgerViewModel.swift"]
 assert 'cap.allowsPurchaseFinanceV64(p.feature, book: selectedBook)' in swift["LedgerViewModel.swift"]
-assert 'if receipt == nil && (p.body.finance_proof != nil' in swift["LedgerViewModel.swift"]
+assert 'if receipt == nil && (queryOnly || storedPlan != nil || p.body.finance_proof != nil' in swift["LedgerViewModel.swift"]
 assert 'v.row_version + 1' in finance134 and 'operation == "DELETE"' in finance134
 assert 'Set(live.map(\\.logicalKey))' in finance134
 assert (root.parent / "Tests" / "TXPurchaseFinanceV64Tests.swift").exists()
