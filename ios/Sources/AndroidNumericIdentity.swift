@@ -15,9 +15,14 @@ enum AndroidNumericIdentity {
                   value.rounded() == value else { return nil }
             return Int64(value)
         case .string(let text):
-            guard !text.isEmpty, text.count <= 24,
-                  text.allSatisfy({ $0 >= "0" && $0 <= "9" }),
-                  let value = Int64(text), value > 0
+            // Match server parse_exact_numeric_id: legacy decimal strings
+            // may include a strictly zero fraction; parse the integer directly.
+            guard !text.isEmpty, text.count <= 24 else { return nil }
+            let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count <= 2, let digits = parts.first, !digits.isEmpty,
+                  digits.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy({ $0 == "0" })),
+                  let value = Int64(digits), value > 0
             else { return nil }
             return value
         default: return nil

@@ -119,4 +119,25 @@ final class PurchaseCloudDetailTests: XCTestCase {
         XCTAssertEqual(result.status, .matched)
         XCTAssertEqual(result.items.map(\.id), ["large-line"])
     }
+    func testLegacyZeroFractionStringUsesExactInt64Identity() throws {
+        let parent = event("purchase_order", "legacy", [
+            "id": .string("9007199254740993.0"), "date": .string("2026-11-20"),
+            "total_cost": .number(240)
+        ])
+        let child = event("purchase_item", "legacy-line", [
+            "order_id": .string("9007199254740993.00"), "total_cost": .number(240)
+        ])
+        let (_, snapshot) = makeSnapshot([child], otherOrders: [parent])
+        let result = CloudPurchaseDetail(order: try XCTUnwrap(PurchaseOrderRow(parent)), snapshot: snapshot)
+        XCTAssertEqual(result.status, .matched)
+        XCTAssertEqual(result.items.map(\.id), ["legacy-line"])
+    }
+
+    func testLegacyIdentityNeverRoundsOrAcceptsMalformedValues() {
+        XCTAssertEqual(AndroidNumericIdentity.exact(.string("9223372036854775807.0")), Int64.max)
+        for text in ["0.0", "1.01", "1.", ".0", "1.0.0", "1e2", "+1", " 1", "9223372036854775808.0"] {
+            XCTAssertNil(AndroidNumericIdentity.exact(.string(text)), text)
+        }
+        XCTAssertNil(AndroidNumericIdentity.exact(.number(9007199254740992)))
+    }
 }
