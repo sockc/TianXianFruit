@@ -4124,6 +4124,87 @@ class AppDatabase(
             }
         }
 
+    // Local-only correction guard persists across process restarts and is
+    // scoped to this exact local ledger. Never clears a previously seen tombstone.
+    private val v64GuardPrefs get() = appContext.getSharedPreferences("v64_finance_correction_guard", Context.MODE_PRIVATE)
+    private val v64GuardKey get() = ledgerId + "|" + dbFileName
+
+    fun v64FinanceCorrection(): V64FinanceCorrection {
+        val raw = v64GuardPrefs.getString(v64GuardKey, null) ?: return V64FinanceCorrection.empty
+        return V64FinanceCorrectionJson.parse(JSONObject(raw), ledgerId)
+    }
+
+    internal fun rememberV64FinanceCorrection(raw: JSONObject): V64FinanceCorrection {
+        val state = V64FinanceCorrectionJson.parse(raw, ledgerId)
+        require(state.canReplace(v64FinanceCorrection())) { "云端历史更正保护记录缺失，停止同步" }
+        check(v64GuardPrefs.edit().putString(v64GuardKey, raw.toString()).commit()) { "本机历史更正保护保存失败" }
+        return state
+    }
+
+    fun isV64FinanceProtected(date: String): Boolean = date in v64FinanceCorrection().dates
+
+    internal fun requireV64FinanceSyncSafe(state: V64FinanceCorrection = v64FinanceCorrection()) {
+        if (state.dates.isEmpty()) return
+        val db = readableDatabase
+        for (table in V64FinanceCorrection.tables) {
+            db.rawQuery(
+                "SELECT DISTINCT q.record_sync_id,q.operation,r.date FROM sync_change_log q " +
+                    "LEFT JOIN $table r ON r.sync_id=q.record_sync_id WHERE q.uploaded=0 AND q.table_name=?",
+                arrayOf(table)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (state.blockedPending(table, c.getString(0), c.getString(2), c.getString(1))) {
+                        throw IllegalStateException(V64FinanceCorrection.blocked)
+                    }
+                }
+            }
+        }
+        // Never allow an automatic conflict chooser to discard a local
+        // financial record associated with a corrected date.
+        if (getSyncConflicts().any { conflict ->
+            conflict.tableName in V64FinanceCorrection.tables &&
+                (getSyncPayload(conflict.tableName, conflict.syncId)?.optString("date") in state.dates ||
+                    runCatching { JSONObject(conflict.serverPayload).optString("date") }.getOrNull() in state.dates ||
+                    state.invalidated.any { it.key == (conflict.tableName to conflict.syncId) })
+        }) throw IllegalStateException(V64FinanceCorrection.blocked)
+        for (row in state.invalidated) {
+            val payload = getSyncPayload(row.table, row.syncId) ?: continue
+            if (row.table == "settlement_transfer" &&
+                (payload.optDouble("settled_amount", 0.0) > 0.005 || payload.optLong("confirmed_at", 0) > 0)) {
+                throw IllegalStateException(V64FinanceCorrection.blocked)
+            }
+            if (row.table == "daily_cash_settlement" && payload.optLong("confirmed_at", 0) > 0) {
+                throw IllegalStateException(V64FinanceCorrection.blocked)
+            }
+        }
+    }
+
+    // Only the exact authenticated correction tombstone bypasses the generic
+    // multiple-delete prompt, and only if local evidence is absent.
+    internal fun applyV64FinanceTombstone(table: String, id: String, version: Long,
+        payload: JSONObject, modifiedBy: String): Boolean {
+        val state = v64FinanceCorrection()
+        if (!state.isInvalidated(table, id, version)) return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            requireV64FinanceSyncSafe(state)
+            val local = getSyncPayload(table, id)
+            if (local != null) {
+                val localVersion = local.optLong("row_version", 0)
+                val deleted = local.optInt("deleted", 0) == 1
+                check(localVersion < version || (localVersion == version && deleted)) {
+                    V64FinanceCorrection.blocked
+                }
+                check(getPendingSyncChangesExcludingTables(syncableTables().toSet() - setOf(table), limit = 1,
+                    allowedOperations = null).none { it.recordSyncId == id }) { V64FinanceCorrection.blocked }
+            }
+            applyRemoteSyncEvent(table, id, version, "DELETE", payload, modifiedBy)
+            db.setTransactionSuccessful()
+            return true
+        } finally { db.endTransaction() }
+    }
+
     fun getPendingSyncChangeCount(
         tableNames: Set<String> = emptySet()
     ): Int {
@@ -11907,6 +11988,7 @@ class AppDatabase(
         ).use { c -> buildList { while (c.moveToNext()) add(c.str("date")) } }
         var changed = 0
         dates.forEach { date ->
+            if (isV64FinanceProtected(date)) return@forEach // dedicated correction receipts own invalidation
             val bundle = getCashSettlement(date) ?: return@forEach
             val current = getDailySummary(date)
             val old = bundle.settlement
@@ -12816,6 +12898,7 @@ class AppDatabase(
     }
 
     fun generateCashSettlement(date: String): CashSettlementResult {
+        if (isV64FinanceProtected(date)) return CashSettlementResult(false, "该日采购已更正，请使用云端受保护重建入口")
         val summary = getDailySummary(date)
         if (summary.revenue <= 0.0) return CashSettlementResult(false, "当天还没有营业额")
 
@@ -14844,6 +14927,7 @@ class AppDatabase(
     }
 
     fun saveProfitDistribution(date: String, allocations: List<Pair<PartnerOption, Double>>): Boolean {
+        if (isV64FinanceProtected(date)) return false // no local regenerated identities for corrected days
         if (allocations.isEmpty()) return false
         val totalPercent = allocations.sumOf { it.second }
         if (kotlin.math.abs(totalPercent - 100.0) >= 0.01) return false
