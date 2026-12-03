@@ -417,8 +417,9 @@ private struct BusinessPage: View {
     }
 
     private var rows: [StoreDailyRow] {
-        model.snapshot.business.filter { row in
-            (period == "全部" || (row.date >= startingKey && row.date <= selectedKey)) &&
+        let start = startingKey, end = selectedKey
+        return model.snapshot.business.filter { row in
+            (period == "全部" || (row.date >= start && row.date <= end)) &&
             (position.isEmpty || row.storeName == position) &&
             (searchText.isEmpty || row.storeName.localizedCaseInsensitiveContains(searchText) ||
              row.date.contains(searchText))
@@ -481,9 +482,9 @@ private struct BusinessPage: View {
     // must still be able to accept new business through the original paths.
     private var allKnownStoresRecorded: Bool {
         let stores = model.snapshot.testStores
-        return !stores.isEmpty && stores.allSatisfy { store in
-            model.snapshot.business.contains { $0.date == selectedKey && $0.storeName == store.name }
-        }
+        let day = selectedKey
+        let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
+        return !stores.isEmpty && stores.allSatisfy { recorded.contains($0.name) }
     }
 
     private var canEnterBusiness: Bool {
@@ -580,10 +581,13 @@ private struct BusinessPage: View {
     }
     private var v2NewStores: [String] {
         let local = Set(v2LocalStores)
+        let day = selectedKey
+        let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
+        let drafts = Set(localDrafts.map(\.storeID))
+        let filter = filteredStoreID
         return model.snapshot.testStores.filter { store in
-            (filteredStoreID == nil || filteredStoreID == store.id) &&
-            !model.snapshot.business.contains { $0.date == selectedKey && $0.storeName == store.name } &&
-            !localDrafts.contains { $0.storeID == store.id } && !local.contains(store.id)
+            (filter == nil || filter == store.id) &&
+            !recorded.contains(store.name) && !drafts.contains(store.id) && !local.contains(store.id)
         }.map(\.id)
     }
     private var v2EntryMenu: some View {
@@ -778,12 +782,13 @@ private struct BusinessPage: View {
     }
 
     @ViewBuilder private var businessRecordList: some View {
+        let days = grouped
         Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
-        if rows.isEmpty {
+        if days.isEmpty {
             Text("此日期暂无已同步营业记录").font(.caption).foregroundColor(.secondary)
         }
-        ForEach(Array(grouped.prefix(visibleDays)), id: \.date) { day in
-            VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(days.prefix(visibleDays)), id: \.date) { day in
+            LazyVStack(alignment: .leading, spacing: 6) {
                 if period != "单日" || day.rows.count > 1 {
                     HStack {
                         Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date)).font(.subheadline.bold())
@@ -797,7 +802,7 @@ private struct BusinessPage: View {
                 }
             }
         }
-        if grouped.count > visibleDays {
+        if days.count > visibleDays {
             Button("加载更早营业记录") { visibleDays += 14 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
