@@ -1062,7 +1062,7 @@ print("Build 114 isolated linked edit and dual readback guard PASS")
 assert 'TXFormalBusinessWorkspace(record: record' in swift["BusinessCloudDetailView.swift"]
 assert 'editor(active).id(active)' in swift["BusinessCloudDetailView.swift"]
 assert 'TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)' in swift["BusinessCloudDetailView.swift"]
-assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved)' in swift["BusinessCloudDetailView.swift"]
+assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode)' in swift["BusinessCloudDetailView.swift"]
 assert '!model.v33HasPending && !model.isLedgerV33Busy && !model.isBusinessCommitBusy' in historybill
 assert 'if inline {' in historybill and 'Form { content }' in historybill
 print("Build 115 single-editor workspace and reused V4 bill operation PASS")
@@ -1304,7 +1304,9 @@ assert 'v2EditorScope == scope, scope.permits(model.account, model.selectedBook)
 assert 'preferredFormalMode = .counts' in swift["Views.swift"]
 assert 'model.v57SubmitBusinessCounts' not in v2editor
 assert 'model.v57SubmitBusinessCounts(target, date: date, expectedScope: original)' in swift["BusinessCloudDetailView.swift"]
-assert 'if let preferredMode, !reserved, result.contains(preferredMode)' in swift["BusinessCloudDetailView.swift"]
+assert 'if billReservation { return available.contains(.bill) ? .bill : nil }' in swift["BusinessCloudDetailView.swift"]
+assert 'if let preferred, available.contains(preferred)' in swift["BusinessCloudDetailView.swift"]
+assert (root.parent / "Tests" / "TXBusinessEntry133Tests.swift").exists()
 assert 'showRecordActions: model.cachedV33Allows("purchase_plan_delete")' in purchase132
 assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID)' in swift["PurchaseCloudDetailView.swift"]
 print("Build 133 verified post-save counts and existing whole-order restore entry PASS")
