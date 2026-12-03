@@ -164,6 +164,30 @@ final class PurchaseWorkspaceTests: XCTestCase {
         XCTAssertTrue(try reopened.load(account: "other", bookID: "one").isEmpty)
     }
 
+    func testPlanCreationIntentRemainsSeparateAndStartedBarrierSurvivesRestart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("plan-intent-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("workspace.sqlite")
+        var plan = draft(account: "seller", book: "one", id: UUID().uuidString)
+        plan.localPlanOnly = true
+        plan.autoSyncRequested = true
+        let store = try PurchaseWorkspaceStore(url: path)
+        try store.save(plan, account: "seller", bookID: "one")
+        XCTAssertNil(try store.attempt(id: plan.id, account: "seller", bookID: "one"))
+        plan.localPlanStarted = true
+        try store.save(plan, account: "seller", bookID: "one")
+        let reopened = try PurchaseWorkspaceStore(url: path)
+        let saved = try XCTUnwrap(reopened.load(account: "seller", bookID: "one").first)
+        XCTAssertEqual(saved.localPlanOnly, true)
+        XCTAssertEqual(saved.localPlanStarted, true)
+        XCTAssertNil(saved.localPlanConfirmed)
+        plan.localPlanConfirmed = true
+        try reopened.save(plan, account: "seller", bookID: "one")
+        XCTAssertEqual(try store.load(account: "seller", bookID: "one").first?.localPlanConfirmed, true)
+        XCTAssertTrue(try reopened.load(account: "seller", bookID: "two").isEmpty)
+    }
+
     func testPurchaseDraftMoneyAndBuyerMustStayCorrect() throws {
         let item = draft(account: "seller", book: "formal-1")
         let buyer = TestLookup(id: "buyer-1",

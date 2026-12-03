@@ -238,7 +238,7 @@ struct PurchaseWorkspaceEditorView: View {
             }
             if savingPlan { ProgressView("正在验证身份并保存本机").font(.caption) }
             if allowPlanSave && !hasPlanSource && !model.cachedV33Allows("purchase_pending_v63") {
-                Text("计划采购尚未授权；不会把计划写成实际采购。").font(.caption2).foregroundColor(.secondary)
+                Text("计划可先保存本机；联网后仍需服务端授权，未同步计划不计入实际采购。").font(.caption2).foregroundColor(.secondary)
             }
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true

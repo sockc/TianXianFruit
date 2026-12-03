@@ -2,6 +2,21 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXInventory094Tests: XCTestCase {
+    func testExplicitInventoryEnrollmentIsScopedAndDurable() throws {
+        let account = "inventory-test-" + UUID().uuidString
+        let book = UUID().uuidString
+        let day = "2026-11-25"
+        defer { try? TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: false) }
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: book).isEmpty)
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: true)
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: true)
+        XCTAssertEqual(try TXInventoryLocalSyncStore.dates(account: account, book: book), [day])
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: "other").isEmpty)
+        XCTAssertThrowsError(try TXInventoryLocalSyncStore.set(date: "bad", account: account, book: book, pending: true))
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: false)
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: book).isEmpty)
+    }
+
     private func e(_ table: String, _ id: String, _ p: [String: JSONValue]) -> SyncEvent {
         SyncEvent(tableName: table, syncId: id, rowVersion: 1, operation: "UPSERT", payload: p)
     }
