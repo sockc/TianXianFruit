@@ -190,7 +190,7 @@ struct PurchaseCloudDetailView: View {
                             Label(historyDeleteAllowed ? "修改／删除采购" : "修改采购", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent)
                         .sheet(isPresented: $showHistoryEditor) {
-                            TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot, allowDelete: historyDeleteAllowed) { value, original in
+                            TXPurchaseHistoryEditor(target: target, orderDate: order.date, scope: scope, snapshot: model.snapshot, allowDelete: historyDeleteAllowed, financeLinked: model.cachedPurchaseFinanceV64("purchase_history")) { value, original in
                                 showHistoryEditor = false
                                 guard historyAllowed, original == scope, value.action != "delete" || historyDeleteAllowed else { return }
                                 Task {
@@ -280,7 +280,8 @@ struct PurchaseCloudDetailView: View {
             Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
             Text(order.date + " · " + order.buyer + " · " + order.totalCost.formatted(.number.precision(.fractionLength(2))) +
-                 "。只删除此单，服务器仍将检查库存、营业、结算及关联计划。")
+                 "。只删除此单，服务器仍将检查库存、营业、结算及关联计划。" +
+                 (model.cachedPurchaseFinanceV64("purchase_history") ? " 受影响的未转账分配和方案将失效，需重新结算。" : ""))
         }
     }
 
@@ -300,14 +301,15 @@ private struct TXPurchaseHistoryEditor: View {
     let scope: String
     let snapshot: ReadOnlySnapshot
     let allowDelete: Bool
+    let financeLinked: Bool
     let onSave: (TXPurchaseHistoryTarget,String) -> Void
     @State private var confirm = false
     @State private var deleting = false
 
     init(target: TXPurchaseHistoryTarget, orderDate: String, scope: String, snapshot: ReadOnlySnapshot,
-         allowDelete: Bool, onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
+         allowDelete: Bool, financeLinked: Bool = false, onSave: @escaping (TXPurchaseHistoryTarget,String) -> Void) {
         _input = State(initialValue: target)
-        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.allowDelete = allowDelete; self.onSave = onSave
+        self.orderDate = orderDate; self.scope = scope; self.snapshot = snapshot; self.allowDelete = allowDelete; self.financeLinked = financeLinked; self.onSave = onSave
     }
     static func target(order: PurchaseOrderRow, snapshot: ReadOnlySnapshot) -> TXPurchaseHistoryTarget? {
         let detail = CloudPurchaseDetail(order: order, snapshot: snapshot)
@@ -369,7 +371,7 @@ private struct TXPurchaseHistoryEditor: View {
                     }
                 }
                 Text("合计 " + NSDecimalNumber(decimal: input.total).stringValue).bold()
-                Text("仅独立临时采购。日期、商品身份及明细行数不变；存在当日或后续库存、营业、结算及计划关联时，服务器会拒绝修改。").font(.caption)
+                Text(financeLinked ? "系统自动核验库存与账务；金额、采购人变化或删除会使当日受影响的未转账方案失效。实际盘点、营业和真实转账保留。" : "仅独立临时采购。日期、商品身份及明细行数不变；存在当日或后续库存、营业、结算及计划关联时，服务器会拒绝修改。").font(.caption)
                 Button("保存修改") { deleting = false; confirm = true }.disabled(!input.valid)
                 if allowDelete {
                     Button("删除整单", role: .destructive) { deleting = true; confirm = true }.disabled(!input.valid)
@@ -384,6 +386,8 @@ private struct TXPurchaseHistoryEditor: View {
                     onSave(value, scope)
                 }
                 Button("取消", role: .cancel) {}
+            } message: {
+                if financeLinked { Text("金额或采购人变化、整单删除可能使未转账方案失效，需重新结算；真实转账不改动。") }
             }
         }.navigationViewStyle(.stack)
     }
