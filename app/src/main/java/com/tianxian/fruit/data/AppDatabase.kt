@@ -4163,9 +4163,9 @@ class AppDatabase(
         // financial record associated with a corrected date.
         if (getSyncConflicts().any { conflict ->
             conflict.tableName in V64FinanceCorrection.tables &&
-                (getSyncPayload(conflict.tableName, conflict.syncId)?.optString("date") in state.dates ||
+                (getSyncPayload(conflict.tableName, conflict.recordSyncId)?.optString("date") in state.dates ||
                     runCatching { JSONObject(conflict.serverPayload).optString("date") }.getOrNull() in state.dates ||
-                    state.invalidated.any { it.key == (conflict.tableName to conflict.syncId) })
+                    state.invalidated.any { it.key == (conflict.tableName to conflict.recordSyncId) })
         }) throw IllegalStateException(V64FinanceCorrection.blocked)
         for (row in state.invalidated) {
             val payload = getSyncPayload(row.table, row.syncId) ?: continue
