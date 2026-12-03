@@ -1369,8 +1369,18 @@ assert 'TXHistoryTouchSurface: UIViewRepresentable' in recent
 assert 'recognizer.delaysTouchesBegan = false' in recent
 assert 'recognizer.cancelsTouchesInView = false' in recent
 assert 'let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)' in recent
-assert 'index.parents[parentID]' in swift["CloudPurchaseDetail.swift"]
-assert 'index.children[parentID]' in swift["CloudPurchaseDetail.swift"]
+# V64: exact Android numeric identity is still required for ordinary rows.
+# Collaborative children have a deterministic, non-numeric parent identity.
+history64 = swift["CloudPurchaseDetail.swift"]
+assert 'AndroidNumericIdentity.exact(source.payload["id"])' in history64
+assert 'parentID.flatMap { index.parents[$0] }' in history64
+assert 'parents.count == 1 && parents[0].syncId == order.id' in history64
+assert 'numericUnique ? (parentID.flatMap { index.children[$0] } ?? []) : []' in history64
+assert 'TXPurchaseParentIdentity.collaborationParent(event)' in history64
+assert 'index.explicitChildren[order.id]' in history64
+assert 'TXPurchaseParentIdentity.collaborationParent(item)' in swift["TXInventory094Policy.swift"]
+assert 'guard !report.hasGlobalIssues' in swift["TXLedgerV33.swift"]
+assert 'guard !report.quarantines(draft)' in swift["TXLedgerV33.swift"]
 assert 'LazyVStack' in recent
 assert 'proxy.scrollTo(target, anchor: .top)' in swift["Views.swift"]
 assert 'case .home: HomePage(selectedTab: $selectedTab)' in dashboard_ui
