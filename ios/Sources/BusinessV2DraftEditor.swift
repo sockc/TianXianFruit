@@ -541,12 +541,10 @@ struct TXBusinessV2DraftEditor: View {
                     }.buttonStyle(.bordered).disabled(draft.collectors.count >= 12 || unusedCollectors.isEmpty || billPlan != nil)
                 }.frame(maxWidth: .infinity)
             }
-            DisclosureGroup("库存估值") {
-                HStack(spacing: 5) {
-                    TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening, compact: true)
-                    TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing, compact: true)
-                }
-            }.font(.caption)
+            HStack(spacing: 5) {
+                TXReceiptChannelInput(label: "开摊库存估值", value: $draft.opening, compact: true)
+                TXReceiptChannelInput(label: "收摊库存估值", value: $draft.closing, compact: true)
+            }
         }
     }
 
