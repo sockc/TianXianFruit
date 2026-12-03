@@ -694,6 +694,7 @@ private struct SettlementDateDetail: View {
 
 private struct SettlementTransferDetailRow: View {
     @EnvironmentObject private var model: LedgerViewModel
+    @Environment(\.sizeCategory) private var sizeCategory
     let item: FinanceTransferRow
     var compact = false
 
@@ -707,8 +708,44 @@ private struct SettlementTransferDetailRow: View {
     private var registration: TXTransferRegistration {
         TXSettlementRecordPolicy.transferRegistration(item)
     }
+    @ViewBuilder private var operationLink: some View {
+        if canOperate, let date = BusinessDates.parse(item.date) {
+            NavigationLink(destination: TXSettlementTestWorkbenchView(
+                initialDate: date, initialTransferID: item.id,
+                initialAction: registration == .fullyRegistered ? .reset : .full)) {
+                if compact {
+                    Text("处理").font(.caption.bold()).fixedSize()
+                        .padding(.horizontal, 4)
+                } else {
+                    HStack {
+                        Label("登记／修改结算", systemImage: "checkmark.shield")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.font(.caption.bold())
+                }
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("处理 " + item.from + " 转给 " + item.to + " 的已保存转账")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if compact && !sizeCategory.isAccessibilityCategory {
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.from + " → " + item.to)
+                            .font(.subheadline.bold()).lineLimit(2)
+                        Text(registration.label)
+                            .font(.caption2.bold())
+                            .foregroundColor(registration == .inconsistent ? .red : .secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(settleYuan(item.amount)).font(.subheadline.bold()).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                    operationLink
+                }
+                SettlementValueLine(label: "已登记", amount: item.recordedSettled)
+            } else {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(item.from + " → " + item.to)
                     .font(.subheadline.bold()).lineLimit(2)
@@ -731,6 +768,8 @@ private struct SettlementTransferDetailRow: View {
             }
             SettlementValueLine(label: "方案金额", amount: item.amount)
             SettlementValueLine(label: "云端已登记结算", amount: item.recordedSettled)
+            operationLink
+            }
             if item.recordedSettled > 0.005 && item.confirmedAt <= 0 {
                 Text("存在登记金额但未附确认时间；可能为旧数据，请在安卓核对。")
                     .font(.caption2).foregroundColor(.orange)
@@ -738,19 +777,6 @@ private struct SettlementTransferDetailRow: View {
             if registration == .inconsistent {
                 Text("原始登记金额超出方案或格式异常，不自行调整金额。")
                     .font(.caption2).foregroundColor(.red)
-            }
-            if canOperate, let date = BusinessDates.parse(item.date) {
-                NavigationLink(destination: TXSettlementTestWorkbenchView(
-                    initialDate: date, initialTransferID: item.id,
-                    initialAction: registration == .fullyRegistered ? .reset : .full)) {
-                    HStack {
-                        Label(compact ? "处理" : "登记／修改结算", systemImage: "checkmark.shield")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                    }
-                    .font(.caption.bold())
-                }
-                .buttonStyle(.bordered)
             }
             if item.kind.uppercased() == "CUTOFF_LEGACY_INVALID" {
                 Text("旧版无效结清记录：安卓不会将其计入当前资金余额。")
