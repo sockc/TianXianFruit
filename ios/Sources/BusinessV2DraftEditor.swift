@@ -50,6 +50,19 @@ struct TXBusinessV2CollectorInput: Codable, Equatable, Identifiable {
         return true
     }
 
+    /// Rebind unmodified sources automatically. Never overwrite another
+    /// device's newer following-morning amount with a local replacement.
+    @discardableResult mutating func bindCurrentSources(previous: Int64, following: Int64) -> Bool {
+        guard !partner.isEmpty, previous >= 0, following >= 0 else { return false }
+        if replaceFollowing {
+            guard boundFollowingRevision == following else { return false }
+        } else {
+            guard channels.allSatisfy({ $0.morning.isEmpty }) else { return false }
+        }
+        acknowledge(previous: previous, following: following)
+        return true
+    }
+
     func matchesSources(previous: Int64, following: Int64) -> Bool {
         boundPreviousRevision == previous && boundFollowingRevision == following
     }
@@ -141,7 +154,7 @@ enum TXBusinessV2InputConflict: LocalizedError {
         switch self {
         case .existingNatural: return "该收款人当天已有自然日营业来源，请查看原营业记录，不能重复认领。"
         case .invalidMorning: return "凌晨来源记录异常或已删除，请在安卓核对该收款人对应自然日。"
-        case .staleMorning: return "凌晨来源版本已变化，请确认当前来源版本后再保存。"
+        case .staleMorning: return "本次凌晨录入与云端新记录冲突，取消本次凌晨修改后重新录入。"
         }
     }
 }
@@ -270,6 +283,7 @@ struct TXBusinessV2DraftEditor: View {
     private var serverAllowed: Bool { model.businessV2PresentationAllowed }
     @State private var working = false
     @State private var showSend = false
+    @State private var attemptedAutomaticSourceRefresh = false
     @State private var billPlan: TXBillLocalPlan?
     @State private var discardBill = false
     private var billAllowed: Bool { model.billV3PresentationAllowed }
@@ -324,7 +338,7 @@ struct TXBusinessV2DraftEditor: View {
             let partner = next.collectors[index].partner
             guard !partner.isEmpty,
                   let pair = try? TXBusinessV2DraftPolicy.sources(events, date: scope.date, partner: partner) else { continue }
-            next.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+            next.collectors[index].bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)
         }
         if next != draft {
             // Automatic source binding is not a user edit when there were no unsaved inputs.
@@ -343,6 +357,7 @@ struct TXBusinessV2DraftEditor: View {
     }
     private func prepare() {
         prepared = nil
+        bindInitialSources()
         guard billPlan == nil, billReserved == nil else { message = TXBillPlanError.pending.localizedDescription; return }
         guard sourcesReady, reserved == nil, !working, let account = model.account, let book = model.selectedBook else {
             message = "请先完成在线营业及凌晨同步"; return
@@ -584,11 +599,13 @@ struct TXBusinessV2DraftEditor: View {
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
             if !sourcesReady {
                 HStack {
-                    Text("凌晨来源未核验").font(.caption2).foregroundColor(.orange)
+                    Text(model.isBusy || model.isCustomerBusy ? "正在自动同步凌晨收款" : "凌晨数据暂未同步完成")
+                        .font(.caption2).foregroundColor(.orange)
                     Spacer()
-                    Button { Task { await refreshSources() } } label: {
-                        Label("核对凌晨来源", systemImage: "arrow.clockwise").font(.caption)
-                    }.disabled(model.isBusy || model.isCustomerBusy || !permitted || working)
+                    if model.customerError != nil || model.errorMessage != nil || attemptedAutomaticSourceRefresh {
+                        Button("重试同步") { Task { await refreshSources() } }
+                            .font(.caption).disabled(model.isBusy || model.isCustomerBusy || !permitted || working)
+                    }
                 }
             }
         }
@@ -668,6 +685,17 @@ struct TXBusinessV2DraftEditor: View {
     private var observedContent: some View {
         editorContent
             .onAppear(perform: load)
+            .task {
+                guard loaded, permitted, !sourcesReady, !attemptedAutomaticSourceRefresh,
+                      reserved == nil, billPlan == nil, billReserved == nil,
+                      !model.isUsingCachedAuthorization, !model.isBusy, !model.isCustomerBusy else { return }
+                attemptedAutomaticSourceRefresh = true
+                // Read-only sync, not a permission recheck or a financial write.
+                if model.lastSyncAt == nil || model.errorMessage != nil { await model.refresh() }
+                guard permitted, !Task.isCancelled else { return }
+                await model.refreshCustomer()
+                bindInitialSources()
+            }
             .onChange(of: draft) { _ in prepared = nil; billPrepared = nil; message = "" }
             .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
             .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil; bindInitialSources() }
@@ -752,12 +780,19 @@ private struct TXBusinessV2CollectorEditor: View {
     }
 
     private func changeFollowing(_ enabled: Bool) {
-        guard sourceMatches else { return }
         if enabled {
+            guard sourceMatches else { return }
             let values = amounts(reference?.following)
             line.wechat.morning = values[0].map(BusinessCommitPolicy.money) ?? ""
             line.alipay.morning = values[1].map(BusinessCommitPolicy.money) ?? ""
             line.cash.morning = values[2].map(BusinessCommitPolicy.money) ?? ""
+        } else {
+            // Discard only the unsaved replacement, then adopt the latest source.
+            line.wechat.morning = ""; line.alipay.morning = ""; line.cash.morning = ""
+            if let pair = sourcePair {
+                line.replaceFollowing = false
+                line.bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)
+            }
         }
         line.replaceFollowing = enabled
     }
@@ -836,12 +871,9 @@ private struct TXBusinessV2CollectorEditor: View {
                     Text("凌晨来源异常，请在安卓核对").font(.caption).foregroundColor(.orange)
                 } else {
                     let next = amounts(reference.following)
-                    if let pair = sourcePair, !sourceMatches {
-                        Text("首次录入或来源已变化，请核对云端金额。")
+                    if sourcePair != nil, !sourceMatches {
+                        Text(line.replaceFollowing ? "本次凌晨录入与云端新记录冲突，请取消本次修改后重新录入。" : "正在自动引用凌晨收款")
                             .font(.caption2).foregroundColor(.orange)
-                        Button("确认采用当前来源版本") {
-                            line.acknowledge(previous: pair.0.revision, following: pair.1.revision)
-                        }.font(.caption)
                     }
                     if !line.replaceFollowing {
                         if !showsCollectorColumn {
@@ -868,8 +900,8 @@ private struct TXBusinessV2CollectorEditor: View {
                         }
                         Button { changeFollowing(!line.replaceFollowing) } label: {
                             Text("取消本次凌晨修改").font(.caption)
-                        }.disabled(!sourceMatches)
-                        Text("留空=未确认，输入0=确认零；仅修改营业草稿。").font(.caption2).foregroundColor(.secondary)
+                        }
+                        Text("留空=未登记，输入0=登记零；保存时自动计入营业额。").font(.caption2).foregroundColor(.secondary)
                     }
                 }
             }
