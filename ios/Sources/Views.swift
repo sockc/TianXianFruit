@@ -117,6 +117,12 @@ private struct DashboardView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardVisible = false
             }
+            .onChange(of: model.isBusy) { busy in
+                if !busy { model.requestLocalWriteSync() }
+            }
+            .onChange(of: model.isCustomerBusy) { busy in
+                if !busy { model.requestLocalWriteSync() }
+            }
             .onChange(of: selectedTab) { tab in
                 if tab != .purchase && tab != .more {
                     model.workDate = TXWorkDayPolicy.clamped(model.workDate, allowFuture: false)

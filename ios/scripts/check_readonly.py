@@ -280,7 +280,7 @@ assert "api.purchaseCapabilities" in vm
 assert "capabilities.allows(book: book, proposal: proposal)" in vm
 assert "api.purchaseCommit(" in vm
 assert "model.commitPurchase(proposal)" in main_ui
-assert "workspace.reserve(" in main_ui
+assert "try store.reserve(proposal, account: user.username, bookID: book.id)" in swift["LedgerViewModel.swift"]
 assert "workspace.transition(" in main_ui
 assert "model.findPurchaseCommit(" in main_ui
 assert "PurchaseAtomicReadbackPolicy.confirmed" in main_ui
@@ -458,7 +458,7 @@ assert 'case .settlement: SettlementTableView()' in main
 assert "saveThenSync()" in swift["BusinessLocalEntryView.swift"]
 assert "cloudWriteAvailable" in swift["BusinessLocalEntryView.swift"]
 assert "BusinessFormalSubmit.send(model, draft: draft)" in swift["BusinessLocalEntryView.swift"]
-assert "workspace.reserve(" in swift["PurchaseWorkspaceView.swift"]
+assert "try store.reserve(proposal, account: user.username, bookID: book.id)" in swift["LedgerViewModel.swift"]
 assert "showPlanDetails" in swift["PurchaseWorkspaceView.swift"]
 assert 'Label("新增采购"' in swift["PurchaseWorkspaceView.swift"]
 assert 'private var range = "单日"' in swift["SettlementTableView.swift"]
@@ -834,7 +834,7 @@ assert 'sizeCategory.isAccessibilityCategory' in purchase_editor_ui
 assert 'unitPriceForExactLineTotal' in purchase_editor_ui
 assert 'initialSource: importSource' in purchase_editor_ui
 assert 'PurchaseImportPolicy.append' in purchase_editor_ui
-assert 'workspace.reserve(' in purchase_ui and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
+assert 'try store.reserve(proposal, account: user.username, bookID: book.id)' in swift['LedgerViewModel.swift'] and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
 print("Build 84 compact purchase presentation and preserved purchase safety paths PASS")
 
 # Build 85: business presentation only; no new write endpoints or rules.
@@ -1441,3 +1441,8 @@ assert "var autoSyncRequested: Bool? = nil" in swift["PurchaseWorkspaceModels.sw
 assert "queued.autoSyncRequested = true" in purchase127
 assert "$0.autoSyncRequested == true" in swift["LedgerViewModel.swift"]
 assert "findPurchaseCommit(existing.proposal)" in swift["LedgerViewModel.swift"]
+
+assert "CREATE TABLE IF NOT EXISTS local_intent" in swift["BusinessV2Transaction.swift"]
+assert "try outbox.enqueue(TXBusinessV2QueuedIntent" in swift["LedgerViewModel.swift"]
+assert "try await recoverBusinessV2(original)" in swift["LedgerViewModel.swift"]
+assert "saveLocalAndClose()" in v2editor

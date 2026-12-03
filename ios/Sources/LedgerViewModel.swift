@@ -827,10 +827,23 @@ final class LedgerViewModel: ObservableObject {
             }
             do {
                 let store = try PurchaseWorkspaceStore()
+                let businessOutbox = try TXBusinessV2Outbox()
                 var visited = Set<String>()
+                var visitedBusiness = Set<String>()
                 while sameScope() {
                     let candidates = try store.load(account: user.username, bookID: book.id)
-                    guard let draft = candidates.first(where: { $0.autoSyncRequested == true && !visited.contains($0.id) }) else { break }
+                    guard let draft = candidates.first(where: { $0.autoSyncRequested == true && !visited.contains($0.id) }) else {
+                        guard let intent = try businessOutbox.queued(account: user.username, book: book.id)
+                            .first(where: { !visitedBusiness.contains($0.scope.id) }) else { break }
+                        visitedBusiness.insert(intent.scope.id)
+                        do {
+                            try await self.syncQueuedBusiness(intent, outbox: businessOutbox, token: token)
+                        } catch {
+                            if sameScope() { self.localWriteSyncIssue = "营业 " + intent.scope.date + " " + intent.scope.storeName + "：已保存本机，" + error.localizedDescription }
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        continue
+                    }
                     visited.insert(draft.id)
                     if try store.attempt(id: draft.id, account: user.username, bookID: book.id)?.phase == .confirmed { continue }
                     do {
@@ -844,6 +857,79 @@ final class LedgerViewModel: ObservableObject {
                 if sameScope() { self.localWriteSyncIssue = error.localizedDescription }
             }
         }
+    }
+
+    /// Durable local save independent of any network request. Initial
+    /// source revisions are bound only if absent; stale edits remain conflicts.
+    func enqueueLocalBusiness(_ draft: TXBusinessV2LocalDraft, scope: TXBusinessV2EditorScope) throws {
+        guard scope.permits(account, selectedBook),
+              BusinessCollectorDraftPolicy.validClock(draft.start),
+              BusinessCollectorDraftPolicy.validClock(draft.end), draft.start != draft.end,
+              (1...12).contains(draft.collectors.count),
+              Set(draft.collectors.map(\.partner)).count == draft.collectors.count,
+              draft.collectors.allSatisfy({ line in
+                  !line.partner.isEmpty && snapshot.testPartners.contains(where: { $0.id == line.partner })
+              }) else { throw BusinessAtomicError.invalidDraft }
+        let expense = try BusinessCollectorDraftPolicy.cents(draft.expense, label: "日常开销")
+        guard expense == 0 || snapshot.testPartners.contains(where: { $0.id == draft.payer }) else {
+            throw BusinessAtomicError.invalidDraft
+        }
+        _ = try BusinessCollectorDraftPolicy.cents(draft.opening, label: "开摊库存")
+        _ = try BusinessCollectorDraftPolicy.cents(draft.closing, label: "收摊库存")
+        for line in draft.collectors {
+            for channel in line.channels {
+                _ = try BusinessCollectorDraftPolicy.cents(channel.natural, label: "收款")
+                if line.replaceFollowing && !channel.morning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    _ = try BusinessCollectorDraftPolicy.cents(channel.morning, label: "凌晨收款")
+                }
+            }
+        }
+        try TXBillPlanStore.requireNoPlan(scope)
+        guard try TXBillV3Outbox().load(scope) == nil,
+              !(try BusinessLocalDraftStore.loadChecked(account: scope.account, bookID: scope.book))
+                .contains(where: { $0.date == scope.date && $0.storeID == scope.storeID }) else {
+            throw BusinessAtomicError.locked
+        }
+        let outbox = try TXBusinessV2Outbox()
+        guard try outbox.load(scope) == nil, try outbox.queued(scope) == nil else { throw BusinessAtomicError.locked }
+        try TXBusinessV2DraftStore.save(draft, scope: scope)
+        try outbox.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: draft))
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+    }
+
+    func cancelQueuedBusiness(_ intent: TXBusinessV2QueuedIntent) throws {
+        guard !localWriteSyncBusy, intent.scope.permits(account, selectedBook) else { throw BusinessAtomicError.locked }
+        try TXBusinessV2Outbox().removeQueued(intent, verified: false)
+        localWriteSyncRevision += 1
+    }
+
+    private func syncQueuedBusiness(_ intent: TXBusinessV2QueuedIntent, outbox: TXBusinessV2Outbox,
+                                    token: String) async throws {
+        let scope = intent.scope
+        guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
+        if let original = try outbox.load(scope) {
+            // Crash/timeout after reservation: only GET, never a new POST.
+            try await recoverBusinessV2(original)
+        } else {
+            try await freshBusinessV2(scope, token: token)
+            guard let user = account, let book = selectedBook,
+                  businessV2Scope(scope, token: token), try outbox.queued(scope) == intent else {
+                throw BusinessAtomicError.scope
+            }
+            var draft = intent.draft
+            let sources = Array(customerSnapshot.events.values)
+            for index in draft.collectors.indices {
+                let pair = try TXBusinessV2DraftPolicy.sources(sources, date: scope.date, partner: draft.collectors[index].partner)
+                _ = draft.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+            }
+            let prepared = try TXBusinessV2DraftPolicy.prepare(draft, scope: scope, account: user, book: book,
+                records: Array(snapshot.records.values), events: sources)
+            let request = TXBusinessV2Immutable(scope: scope, prepared: prepared)
+            try await submitBusinessV2(request, draft: draft)
+        }
+        guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
+        try outbox.removeQueued(intent, verified: true)
     }
 
     private func syncLocalPurchase(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,

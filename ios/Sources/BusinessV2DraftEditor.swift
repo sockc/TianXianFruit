@@ -282,6 +282,7 @@ struct TXBusinessV2DraftEditor: View {
     @State private var prepared: TXBusinessV2DraftPolicy.Prepared?
     @State private var showClose = false
     @State private var reserved: TXBusinessV2Immutable?
+    @State private var queuedIntent: TXBusinessV2QueuedIntent?
     private var serverAllowed: Bool { model.businessV2PresentationAllowed }
     @State private var working = false
     @State private var showSend = false
@@ -316,11 +317,14 @@ struct TXBusinessV2DraftEditor: View {
                     draft.collectors[0].partner = p.id
                 }
             }
-            reserved = try TXBusinessV2Outbox().load(scope)
+            let outbox = try TXBusinessV2Outbox()
+            reserved = try outbox.load(scope)
+            queuedIntent = try outbox.queued(scope)
+            if let queuedIntent { draft = queuedIntent.draft }
             billPlan = try TXBillPlanStore.load(scope)
             billReserved = try TXBillV3Outbox().load(scope)
             // Existing protected requests and bill plans are immutable.
-            if reserved == nil && billPlan == nil && billReserved == nil {
+            if reserved == nil && queuedIntent == nil && billPlan == nil && billReserved == nil {
                 let hours = TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: scope.storeID)
                 if draft.start.isEmpty { draft.start = hours.start }
                 if draft.end.isEmpty { draft.end = hours.end }
@@ -334,7 +338,7 @@ struct TXBusinessV2DraftEditor: View {
     }
     private func bindInitialSources() {
         guard loaded, permitted, sourcesReady, storageError == nil,
-              reserved == nil, billPlan == nil, billReserved == nil, !working else { return }
+              reserved == nil, queuedIntent == nil, billPlan == nil, billReserved == nil, !working else { return }
         var next = draft
         for index in next.collectors.indices {
             let partner = next.collectors[index].partner
@@ -511,6 +515,15 @@ struct TXBusinessV2DraftEditor: View {
         else { onClose() }
     }
 
+    private func saveLocalAndClose() {
+        guard !editorLocked, billPlan == nil, billReserved == nil else { return }
+        do {
+            try model.enqueueLocalBusiness(draft, scope: scope)
+            saved = draft
+            onClose()
+        } catch { message = error.localizedDescription }
+    }
+
     private func send(_ request: TXBusinessV2Immutable) async {
         guard !working, permitted, serverAllowed, sourcesReady, billPlan == nil, billReserved == nil, reserved == nil, prepared == request.prepared else { return }
         working = true
@@ -586,7 +599,7 @@ struct TXBusinessV2DraftEditor: View {
         }
     }
 
-    private var editorLocked: Bool { !permitted || storageError != nil || reserved != nil || billReserved != nil || working }
+    private var editorLocked: Bool { !permitted || storageError != nil || reserved != nil || queuedIntent != nil || billReserved != nil || working }
     private var isTest: Bool { model.selectedBook?.name.hasPrefix("iOS_TEST_") == true }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -645,15 +658,29 @@ struct TXBusinessV2DraftEditor: View {
                 #endif
                 if !working { Text("尚未发送，不能当作云端营业或结算结果。").font(.caption2).foregroundColor(.orange) }
             }
-            if reserved == nil {
+            if let queuedIntent {
+                Text("营业已保存本机 · 等待同步或核对原操作")
+                    .font(.caption).foregroundColor(.secondary)
+                HStack {
+                    Button("关闭", action: onClose).buttonStyle(.bordered)
+                    Spacer()
+                    Button("重试同步") { model.requestLocalWriteSync() }.disabled(model.localWriteSyncBusy)
+                    if reserved == nil {
+                        Button("取消未发送同步") {
+                            do {
+                                try model.cancelQueuedBusiness(queuedIntent)
+                                self.queuedIntent = nil
+                            } catch { message = error.localizedDescription }
+                        }.disabled(model.localWriteSyncBusy)
+                    }
+                }.font(.caption)
+            } else if reserved == nil {
                 Button {
-                    continueToCounts = false
-                    prepare()
-                    if prepared != nil && serverAllowed { confirmSend() }
+                    saveLocalAndClose()
                 } label: {
                     Text("保存营业记录").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent)
-                    .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
+                    .disabled(editorLocked || billPlan != nil)
                 if onSavedForCounts != nil && model.cachedV33Allows("business_counts_v57") {
                     Button("保存营业后录入客户数") {
                         continueToCounts = true
@@ -710,6 +737,15 @@ struct TXBusinessV2DraftEditor: View {
             .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
             .onChange(of: model.customerCursor) { _ in prepared = nil; billPrepared = nil; bindInitialSources() }
             .onChange(of: model.currentCursor) { _ in prepared = nil; billPrepared = nil }
+            .onChange(of: model.localWriteSyncRevision) { _ in
+                guard queuedIntent != nil, permitted else { return }
+                do {
+                    let outbox = try TXBusinessV2Outbox()
+                    reserved = try outbox.load(scope)
+                    queuedIntent = try outbox.queued(scope)
+                    if queuedIntent == nil && reserved != nil { onClose() }
+                } catch { storageError = error.localizedDescription }
+            }
             .onChange(of: working) { busy in
                 if !busy { bindInitialSources() }
             }
