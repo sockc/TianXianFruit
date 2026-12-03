@@ -531,12 +531,12 @@ struct BusinessLocalEntryView: View {
                     Label("增加收款人", systemImage: "person.badge.plus")
                 }.disabled(unused.isEmpty)
             }
-            Button {
-                Task { await model.refreshCustomer() }
-            } label: {
-                Label(model.isCustomerBusy ? "同步凌晨来源中" : "核对云端凌晨收款", systemImage: "arrow.clockwise")
-                    .font(.caption)
-            }.disabled(model.isCustomerBusy || submitting || !scopeMatches)
+            if model.isCustomerBusy {
+                Text("正在同步凌晨收款").font(.caption).foregroundColor(.secondary)
+            } else if model.customerError != nil || !model.customerOvernightCovered {
+                Button("重试凌晨同步") { Task { await model.refreshCustomer() } }
+                    .font(.caption).disabled(submitting || !scopeMatches)
+            }
             // One collector already sees all three channel amounts.
             // A second totals card only repeats those same figures.
             if lines.count > 1 {
@@ -726,6 +726,14 @@ struct BusinessLocalEntryView: View {
                     storeID = model.snapshot.testStores[0].id
                 }
                 loadDraft()
+            }
+            .task {
+                // Legacy final-amount editor still reads sources automatically;
+                // do not apply V2 natural-day arithmetic to existing net amounts.
+                if scopeMatches && attempt == nil && !model.isUsingCachedAuthorization &&
+                    !model.isCustomerBusy && (!model.customerOvernightCovered || model.customerError != nil) {
+                    await model.refreshCustomer()
+                }
             }
             .interactiveDismissDisabled(hasUnsavedInput || submitting)
             .alert("退出前保存营业草稿？",
