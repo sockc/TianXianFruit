@@ -198,7 +198,7 @@ struct PurchaseWorkspaceView: View {
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
                 metrics
                 if submittingID != nil {
-                    Label("正在保存采购并核对云端记录…", systemImage: "arrow.triangle.2.circlepath")
+                    Label("正在核对原采购操作…", systemImage: "arrow.triangle.2.circlepath")
                         .font(.caption).foregroundColor(TXTheme.primary)
                 }
                 if inlineEntry {
@@ -250,8 +250,8 @@ struct PurchaseWorkspaceView: View {
         .txCoreKeyboardDismiss()
         .navigationBarBackButtonHidden(inlineEntry)
         .sheet(item: $request, onDismiss: {
-            // Offer the cloud confirmation only AFTER the editor has closed.
-            // Cancel means saved locally only; no HTTP write occurs.
+            // Explicit save already persisted the upload intent. Closing the
+            // editor does not wait for the cloud transaction.
             if let id = savedPurchaseToConfirmID,
                let draft = workspace.drafts.first(where: { $0.id == id }),
                canCommitCloud {

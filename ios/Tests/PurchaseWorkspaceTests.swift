@@ -146,6 +146,24 @@ final class PurchaseWorkspaceTests: XCTestCase {
             account: "SellerA", bookID: "formal-1").isEmpty)
     }
 
+    func testExplicitSyncIntentSurvivesReopenWithoutOptingInLegacyDrafts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("purchase-intent-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("workspace.sqlite")
+        let old = draft(account: "seller", book: "one", id: "old")
+        var next = draft(account: "seller", book: "one", id: "new")
+        next.autoSyncRequested = true
+        let store = try PurchaseWorkspaceStore(url: path)
+        try store.save(old, account: "seller", bookID: "one")
+        try store.save(next, account: "seller", bookID: "one")
+        let reopened = try PurchaseWorkspaceStore(url: path)
+        let rows = try reopened.load(account: "seller", bookID: "one")
+        XCTAssertNil(rows.first(where: { $0.id == "old" })?.autoSyncRequested)
+        XCTAssertEqual(rows.filter { $0.autoSyncRequested == true }.map(\.id), ["new"])
+        XCTAssertTrue(try reopened.load(account: "other", bookID: "one").isEmpty)
+    }
+
     func testPurchaseDraftMoneyAndBuyerMustStayCorrect() throws {
         let item = draft(account: "seller", book: "formal-1")
         let buyer = TestLookup(id: "buyer-1",

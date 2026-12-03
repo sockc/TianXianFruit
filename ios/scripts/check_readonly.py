@@ -279,7 +279,7 @@ assert "PurchaseCommitCapabilities" in regular
 assert "api.purchaseCapabilities" in vm
 assert "capabilities.allows(book: book, proposal: proposal)" in vm
 assert "api.purchaseCommit(" in vm
-assert "model.commitPurchase(proposal)" in main_ui
+assert "receipt = try await commitPurchase(proposal)" in swift["LedgerViewModel.swift"]
 assert "try store.reserve(proposal, account: user.username, bookID: book.id)" in swift["LedgerViewModel.swift"]
 assert "workspace.transition(" in main_ui
 assert "model.findPurchaseCommit(" in main_ui
@@ -1094,7 +1094,7 @@ assert 'recordEligibility[key]' in vm117
 assert 'api.v33Capabilities' not in vm117.split('func cachedV33Allows(_ feature:')[1].split('func v60UnifiedEligibility')[0]
 assert 'api.v33Capabilities' in vm117.split('private func v33Run(')[1]
 assert 'await checkV2()' not in swift["Views.swift"]
-assert 'businessV2PresentationAllowed' in swift["Views.swift"]
+assert 'businessV2LocalEntryAllowed' in swift["Views.swift"]
 assert 'Task { await model.refreshPurchaseCommitCapabilities() }' not in swift["PurchaseWorkspaceView.swift"]
 assert '.task { await refreshSources() }' not in v2editor
 assert '#if DEBUG\nstruct TXTestWorkbenchView' in swift["AndroidStyleShell.swift"]
@@ -1344,7 +1344,7 @@ print("Build 133 direct history editing and confirmed, scoped deletion PASS")
 # must still conflict with a newer cloud revision. Reserved requests are immutable.
 assert 'guard boundFollowingRevision == following else { return false }' in v2editor
 assert 'next.collectors[index].bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
-assert 'reserved == nil, billPlan == nil, billReserved == nil, !working' in v2editor
+assert 'reserved == nil, queuedIntent == nil, billPlan == nil, billReserved == nil, !working' in v2editor
 assert 'try outbox.reserve(immutable)' in swift["LedgerViewModel.swift"]
 assert 'guard input.matchesSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
 print("Build 133 automatic overnight source binding, preserved replacement conflict and request lock PASS")
@@ -1446,3 +1446,8 @@ assert "CREATE TABLE IF NOT EXISTS local_intent" in swift["BusinessV2Transaction
 assert "try outbox.enqueue(TXBusinessV2QueuedIntent" in swift["LedgerViewModel.swift"]
 assert "try await recoverBusinessV2(original)" in swift["LedgerViewModel.swift"]
 assert "saveLocalAndClose()" in v2editor
+
+assert "sessionVerificationPending = true" in swift["LedgerViewModel.swift"]
+assert "restorePreferredBook(for: profile.account)" in swift["LedgerViewModel.swift"]
+assert "if sessionVerificationPending" in swift["LedgerViewModel.swift"]
+assert "localWriteWorkerID" in swift["LedgerViewModel.swift"]

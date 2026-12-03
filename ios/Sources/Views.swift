@@ -522,7 +522,7 @@ private struct BusinessPage: View {
     @State private var preferredFormalMode: TXFormalBusinessWorkspaceMode?
     @State private var checkingBusinessEntry = false
     @State private var businessEntryMessage = ""
-    private var v2Ready: Bool { model.businessV2PresentationAllowed }
+    private var v2Ready: Bool { model.businessV2LocalEntryAllowed }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
     private var startingKey: String {
@@ -933,11 +933,37 @@ private struct BusinessPage: View {
                     in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var queuedBusinessRows: [TXBusinessV2QueuedIntent] {
+        guard let account = model.account?.username, let book = model.selectedBookID,
+              let outbox = try? TXBusinessV2Outbox(),
+              let intents = try? outbox.queued(account: account, book: book) else { return [] }
+        return intents.filter { intent in
+            intent.scope.date == selectedKey &&
+            (position.isEmpty || intent.scope.storeName == position)
+        }
+    }
+
     @ViewBuilder private var businessRecordList: some View {
         let days = grouped
         Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
-        if days.isEmpty {
-            Text("此日期暂无已同步营业记录").font(.caption).foregroundColor(.secondary)
+        let queued = queuedBusinessRows
+        ForEach(queued, id: \.scope.id) { intent in
+            Button {
+                openV2(storeID: intent.scope.storeID, name: intent.scope.storeName)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(intent.scope.storeName).font(.subheadline.bold())
+                        Text(intent.scope.date).font(.caption2)
+                    }
+                    Spacer()
+                    Text("本机已保存 · 待同步").font(.caption2).foregroundColor(.orange)
+                    Image(systemName: "chevron.right").font(.caption2)
+                }.padding(7)
+            }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
+        }
+        if days.isEmpty && queued.isEmpty {
+            Text("此日期暂无营业记录").font(.caption).foregroundColor(.secondary)
         }
         ForEach(Array(days.prefix(visibleDays)), id: \.date) { day in
             LazyVStack(alignment: .leading, spacing: 6) {

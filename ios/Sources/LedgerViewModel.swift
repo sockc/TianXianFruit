@@ -79,6 +79,13 @@ final class LedgerViewModel: ObservableObject {
         recordEligibility.removeAll()
         permissionRevision += 1
     }
+    // The local editor may accept input before live authorization is ready.
+    // The queue still requires live capability before any cloud write.
+    var businessV2LocalEntryAllowed: Bool {
+        guard let book = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: book, account: account) else { return false }
+        return businessV2Permission?.allows(book: book) ?? true
+    }
+
     var businessV2PresentationAllowed: Bool {
         guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization else { return false }
         return businessV2Permission?.allows(book: book) == true
@@ -739,7 +746,10 @@ final class LedgerViewModel: ObservableObject {
         guard !restoring, sessionVerificationPending, let token = accessToken,
               SecureStore.read("access-token") == token else { return }
         restoring = true
-        defer { restoring = false; startupLoading = false }
+        defer {
+            restoring = false; startupLoading = false
+            requestLocalWriteSync()
+        }
         do {
             let verifiedAccount = try await api.account(token: token)
             let cloudBooks = try await api.books(token: token)
@@ -803,7 +813,7 @@ final class LedgerViewModel: ObservableObject {
     /// Only explicitly saved new drafts are eligible; older drafts do not
     /// become new orders on upgrade. All writes use the existing atomic API.
     func requestLocalWriteSync() {
-        guard localWriteWorkerID == nil, !sessionVerificationPending,
+        guard localWriteWorkerID == nil, !restoring, !sessionVerificationPending,
               !isUsingCachedAuthorization, !isBusy, !isCustomerBusy,
               !isPurchaseCommitBusy, !isBusinessCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
               let user = account, let book = selectedBook, let token = accessToken,
