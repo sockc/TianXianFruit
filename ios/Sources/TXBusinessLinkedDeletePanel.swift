@@ -6,6 +6,8 @@ struct TXBusinessLinkedDeletePanel: View {
     let recordID: String
     let date: String
     let bookID: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var allowedScope = ""
     @State private var target: TXBusinessLinkedDeleteTarget?
     @State private var working = false
@@ -32,6 +34,10 @@ struct TXBusinessLinkedDeletePanel: View {
         guard eligible, await model.v33Capability(feature),
               original == scope, !Task.isCancelled else { return }
         allowedScope = original
+        if autoStart && !attemptedAutoStart && active {
+            attemptedAutoStart = true
+            preview()
+        }
     }
     private func preview() {
         guard active else { return }
@@ -41,7 +47,11 @@ struct TXBusinessLinkedDeletePanel: View {
             defer { working = false }
             do {
                 let value = try await model.v48LinkedDeletePreview(date: date, recordID: recordID, expectedScope: original)
-                if original == scope { target = value }
+                if original == scope {
+                    target = value
+                    if autoStart && value.matches(ledger: model.snapshot, customer: model.customerSnapshot,
+                        cursor: model.customerCursor, date: date) { confirm = true }
+                }
             } catch { if original == scope { message = error.localizedDescription } }
         }
     }
