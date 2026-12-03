@@ -175,13 +175,18 @@ struct SettlementTableView: View {
 
     private var activeFilters: Bool { !location.isEmpty || !partner.isEmpty }
 
+    // Only persisted DAILY transfers for the selected date, never preview
+    // transfers or a historical filter result. The existing per-row
+    // authorization, registration and atomic submission path are reused.
+    private var currentDailyTransfers: [FinanceTransferRow] {
+        model.snapshot.financeTransfers.filter {
+            $0.date == endDate && $0.kind.uppercased() == "DAILY"
+        }.sorted { $0.id < $1.id }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                if settlementSection == "当日计算" {
-                    TXPageDateHeader(title: "当日结算", date: $model.workDate)
-                        .onChange(of: selectedDate) { _ in visibleDays = 14 }
-                }
                 HStack(spacing: 6) {
                     ForEach(["当日计算", "资金余额", "结算记录"], id: \.self) { section in
                         Button {
@@ -196,6 +201,10 @@ struct SettlementTableView: View {
                         }.buttonStyle(.plain)
                         .accessibilityAddTraits(settlementSection == section ? .isSelected : [])
                     }
+                }
+                if settlementSection == "当日计算" {
+                    TXPageDateHeader(title: "当日结算", date: $model.workDate)
+                        .onChange(of: selectedDate) { _ in visibleDays = 14 }
                 }
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
                     TXCloudSyncStatusBar()
@@ -222,6 +231,16 @@ struct SettlementTableView: View {
                 }
                 if settlementSection == "当日计算" {
                 TXDailySettlement092Panel(date: BusinessDates.key(selectedDate))
+                if !currentDailyTransfers.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("已保存当日转账 · 办理").font(.subheadline.bold())
+                        ForEach(currentDailyTransfers) { item in
+                            SettlementTransferDetailRow(item: item, compact: true)
+                        }
+                    }
+                    .padding(8)
+                    .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+                }
                 if (TXTestBookAccess.isCandidate(model.selectedBook,
                                                  account: model.account,
                                                  offline: model.isUsingCachedAuthorization) || model.settlementCloudBookAllowed) {
@@ -676,6 +695,7 @@ private struct SettlementDateDetail: View {
 private struct SettlementTransferDetailRow: View {
     @EnvironmentObject private var model: LedgerViewModel
     let item: FinanceTransferRow
+    var compact = false
 
     private var canOperate: Bool {
         (TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
@@ -697,8 +717,10 @@ private struct SettlementTransferDetailRow: View {
                     .font(.caption2.bold())
                     .foregroundColor(registration == .inconsistent ? .red : .secondary)
             }
-            Text(item.kindLabel + " · 记录日期 " + item.date)
-                .font(.caption2).foregroundColor(.secondary)
+            if !compact {
+                Text(item.kindLabel + " · 记录日期 " + item.date)
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             if let period = item.periodLabel {
                 Text(period + (item.businessDayCount > 0
                      ? " · \(item.businessDayCount) 个营业日" : ""))
@@ -722,7 +744,7 @@ private struct SettlementTransferDetailRow: View {
                     initialDate: date, initialTransferID: item.id,
                     initialAction: registration == .fullyRegistered ? .reset : .full)) {
                     HStack {
-                        Label("登记／修改结算", systemImage: "checkmark.shield")
+                        Label(compact ? "处理" : "登记／修改结算", systemImage: "checkmark.shield")
                         Spacer()
                         Image(systemName: "chevron.right")
                     }
