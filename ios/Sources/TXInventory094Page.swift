@@ -222,7 +222,10 @@ struct TXInventory094Page: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                TXPageDateHeader(title: "库存", date: $model.workDate)
+                HStack(spacing: 6) {
+                    TXPageDateHeader(title: "库存", date: $model.workDate)
+                    TXCoreSyncControl()
+                }
                 HStack(spacing: 8) {
                     Picker("商品筛选", selection: $stockFilter) {
                         ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
