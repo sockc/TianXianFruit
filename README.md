@@ -4,7 +4,7 @@
 
 当前 Android 源码版本：**V1.4.7.142**，versionCode **180**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 133**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。线上服务端 V1.0.63 已部署；V63 待采购仅现有唯一 OWNER/账本配对已授权并通过六项双端实机验收，其他三个新权限保持关闭。当前为联合候选，尚待构建及实机验收。正式安装包以 GitHub Releases 为准。
+当前 iOS 源码版本：**V1.0.7 Build 133**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。线上服务端 V1.0.63 已部署；V63 待采购仅现有唯一 OWNER/账本配对已授权并通过六项双端实机验收，其他三个新权限保持关闭。联合构建与七项实机验收通过，最新 Build 133 首页及最近历史补验通过；正式发布使用原验收安装包。实际发布状态以 GitHub Releases 为准。
 
 ## 经营口径
 
@@ -23,7 +23,7 @@ python3 -m unittest discover -s tests -v
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-正式发布工作流使用 GitHub Secrets `SIGNING_KEY_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`，构建并验证签名。联合构建根据 Android/iOS 项目版本读取产物名称。常规联合发布仅在 main 手动确认且目标标签/Release 不存在时执行。本次 V1.4.7.138 按用户发布指令一次性提升已验证的 Build 116 联合产物，保留实机验收状态说明；不覆盖现有 Release。iOS 独立升级使用已验收的原 IPA，保留 Android 正式 Release 及 Latest 指向。
+正式发布工作流使用 GitHub Secrets `SIGNING_KEY_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`，构建并验证签名。联合构建根据 Android/iOS 项目版本读取产物名称。常规联合发布仅在 main 手动确认且目标标签/Release 不存在时执行。本次 V1.4.7.142 按用户发布指令提升已验收的 Build 133 联合产物（run 47102981961），校验原构建 SHA 与安装包哈希，不覆盖现有 Release。iOS 独立升级使用已验收的原 IPA，保留 Android 正式 Release 及 Latest 指向。
 
 ## 检查
 
