@@ -78,6 +78,7 @@ private struct DashboardView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var selectedTab: TXMainTab = .home
     @State private var keyboardVisible = false
+    @State private var cancelHistoryConfirm = false
 
     var body: some View {
         NavigationView {
@@ -109,6 +110,10 @@ private struct DashboardView: View {
                                 Button("重试") { model.requestLocalWriteSync() }
                                     .font(.caption.bold()).disabled(model.localWriteSyncBusy)
                             }
+                            if model.canCancelLocalHistory {
+                                Button("取消修改") { cancelHistoryConfirm = true }
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
                         }.padding(.horizontal, 9).padding(.vertical, 5)
                     }
                     TXMainNavigationBar(selected: $selectedTab)
@@ -119,6 +124,10 @@ private struct DashboardView: View {
             // a second iOS navigation bar / white safe-area region above it.
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationBarHidden(true)
+            .alert("取消本机待同步历史修改？", isPresented: $cancelHistoryConfirm) {
+                Button("取消修改", role: .destructive) { model.cancelLocalHistory() }
+                Button("保留", role: .cancel) {}
+            } message: { Text("仅删除尚未发送或已被服务器明确拒绝的本机修改，不删除云端原记录。") }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardVisible = true
             }

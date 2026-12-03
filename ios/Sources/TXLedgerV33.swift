@@ -799,9 +799,29 @@ struct TXLedgerV33Proposal: Codable {
     let priceDrafts: [TXInventory095PriceDraft]
     // Durable local expectation; never encoded in the HTTP body.
     var financeInvalidates: Bool? = nil
+    // Local-only dispatch state. Never serialized into the HTTP body.
+    var localDispatchState: String? = nil
+    static let localHistoryFeatures: Set<String> = [
+        "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
+        "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
+        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59"
+    ]
+    static let localSavedMessage = "已保存本机，等待后台同步"
+    var localHistoryEligible: Bool {
+        guard Self.localHistoryFeatures.contains(feature), body.finance_proof == nil,
+              financeInvalidates == nil, stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }
+        if feature == "purchase_pending_v63" {
+            return body.pending_lines?.allSatisfy { ["edit", "delete"].contains($0.action) } == true
+        }
+        return true
+    }
+    var localDispatchValid: Bool {
+        guard let state = localDispatchState else { return true }
+        return localHistoryEligible && ["ready", "sending", "rejected"].contains(state)
+    }
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
-        guard (body.finance_proof == nil) == (financeInvalidates == nil) else { return false }
+        guard localDispatchValid, (body.finance_proof == nil) == (financeInvalidates == nil) else { return false }
         if let proof = body.finance_proof {
             guard proof.valid, TXPurchaseFinanceV64Proof.features.contains(feature),
                   body.partner_version == nil, stockDrafts.isEmpty, priceDrafts.isEmpty,
@@ -1627,7 +1647,18 @@ enum TXLedgerV33Store {
     }
     static func clear(_ p: TXLedgerV33Proposal) throws {
         let file = try url(p.body.account, p.body.book_id)
-        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        if FileManager.default.fileExists(atPath: file.path) {
+            guard let stored = try load(p.body.account, p.body.book_id),
+                  stored.body.operation_id == p.body.operation_id else { throw TXSettlementAtomicError.locked }
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+    static func sameRequest(_ a: TXLedgerV33Proposal, _ b: TXLedgerV33Proposal) throws -> Bool {
+        var a = a, b = b
+        a.localDispatchState = nil; b.localDispatchState = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(a) == encoder.encode(b)
     }
 }
 

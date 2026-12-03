@@ -1463,3 +1463,11 @@ assert "queryOnly || storedPlan != nil || p.body.finance_proof != nil" in swift[
 assert "queryOnly: true" in swift["LedgerViewModel.swift"]
 assert "localPendingCount" in swift["Views.swift"]
 assert "if count == 0 && !localWriteSyncBusy" in swift["LedgerViewModel.swift"]
+
+# Build 137: exact authenticated history intent, no financial-proof deferral.
+assert "var localDispatchState: String? = nil" in swift["TXLedgerV33.swift"]
+assert "body.finance_proof == nil" in swift["TXLedgerV33.swift"]
+assert "queued.localDispatchState = \"ready\"" in swift["LedgerViewModel.swift"]
+assert "sending.localDispatchState = \"sending\"" in swift["LedgerViewModel.swift"]
+assert "try TXLedgerV33Store.sameRequest(stored, p)" in swift["LedgerViewModel.swift"]
+assert "dispatchLocalHistory: true" in swift["LedgerViewModel.swift"]
