@@ -445,7 +445,10 @@ private struct PurchaseWorkspaceLineCard: View {
                     line.unitPrice = "0"
                     line.sourcePlanItemSyncID = nil
                 }
-                Spacer(minLength: 4)
+                if !sizeCategory.isAccessibilityCategory {
+                    stockField.frame(maxWidth: 52)
+                }
+                Spacer(minLength: 2)
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "minus.circle")
                 }
@@ -472,7 +475,6 @@ private struct PurchaseWorkspaceLineCard: View {
                 }
             } else {
                 HStack(alignment: .bottom, spacing: 4) {
-                    stockField.frame(maxWidth: 38)
                     input("数量", value: $line.quantity)
                     input("单位", value: $line.unit, numeric: false,
                           editable: line.sourcePlanItemSyncID == nil).frame(maxWidth: 46)
