@@ -330,7 +330,7 @@ assert "snapshotState" in settlement_ui
 assert "day.uniqueSnapshot" in settlement_ui
 assert "day.savedDaily.count > 1" in settlement_ui
 assert "SettlementDateDetail(day: day)" in settlement_ui
-assert "TXCloudSyncStatusBar()" in settlement_ui
+assert "TXCloudSyncStatusBar(showRefresh: false)" in settlement_ui and "TXCoreSyncControl()" in settlement_ui
 assert (root.parent / "Tests" / "SettlementCompactPresentationTests.swift").exists()
 
 
@@ -1167,7 +1167,7 @@ purchase127 = swift["PurchaseWorkspaceView.swift"]
 assert "dailyOrderSection" not in purchase127
 history128 = swift["TXRecentLedgerHistory.swift"]
 assert "selectedAndPreviousDays(" in history128
-assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in history128
+assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot, index: index)" in history128
 assert "ForEach(detail.items)" in history128
 assert "detail.status != .matched" in history128
 assert 'accessibilityHint("点击编辑，长按删除")' in history128
@@ -1177,7 +1177,7 @@ print("Build 127 inline daily purchases and compact non-destructive business rec
 assert 'input("重量", value: $line.unitWeightJin)' in purchase_editor_ui
 assert 'stockField' in purchase_editor_ui
 assert '"完成采购"' in purchase_editor_ui
-assert 'TXCompactPurchaseOrderCard(order: order)' in history128
+assert 'TXCompactPurchaseOrderCard(order: order, detail:' in history128
 assert '保存营业记录' in v2editor
 assert 'Capsule().stroke' in settlement_ui
 print("Build 128 Android-style compact input and history presentation PASS")
@@ -1316,9 +1316,9 @@ print("Build 133 verified post-save counts and existing whole-order restore entr
 
 # Recent history rows share an exclusive long press/tap recognizer. An
 # explicit gesture may open an editor or preview, never submit a deletion.
-assert 'LongPressGesture(minimumDuration: 0.5, maximumDistance: 10)' in recent
-assert '.exclusively(before: TapGesture())' in recent
-assert 'if canDelete { delete() }' in recent
+assert 'hold.minimumPressDuration = 0.5' in recent and 'hold.allowableMovement = 10' in recent
+assert 'tap.require(toFail: hold)' in recent and 'other.view is UIScrollView' in recent
+assert 'guard recognizer.state == .began, parent.enabled, parent.canDelete else { return }' in recent
 assert 'onRequestDelete?(record)' in recent
 assert '.txHistoryPress(canDelete: canDelete, edit: { openExistingRecord(row) }' in swift["Views.swift"]
 assert 'historyRequest: request' in recent
@@ -1357,3 +1357,22 @@ assert 'attemptedAutomaticSourceRefresh = true' in auto133
 assert 'refreshAllTestWriteCapabilities' not in auto133
 assert 'await model.refreshCustomer()' in auto133
 print("Build 133 fixed transfer entry and one automatic overnight sync PASS")
+
+# History performance and home-only controls; no change to write authorization.
+assert 'TXHistoryTouchSurface: UIViewRepresentable' in recent
+assert 'recognizer.delaysTouchesBegan = false' in recent
+assert 'recognizer.cancelsTouchesInView = false' in recent
+assert 'let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)' in recent
+assert 'index.parents[parentID]' in swift["CloudPurchaseDetail.swift"]
+assert 'index.children[parentID]' in swift["CloudPurchaseDetail.swift"]
+assert 'LazyVStack' in recent
+assert 'proxy.scrollTo(target, anchor: .top)' in swift["Views.swift"]
+assert 'if selectedTab == .home {\n                    compactBookBar' in swift["Views.swift"]
+assert 'accessibilityLabel("同步账本")' not in swift["Views.swift"]
+assert 'TXCoreSyncControl()' in swift["AndroidStyleShell.swift"]
+assert 'TXLastBookPreference.save(bookID, account: account.username)' in swift["LedgerViewModel.swift"]
+assert swift["LedgerViewModel.swift"].count("restorePreferredBook(for: verifiedAccount)") == 2
+assert 'restorePreferredBook(for: profile.account)' in swift["LedgerViewModel.swift"]
+assert 'let available = books.filter(\\.isAvailable)' in swift["TXLastBookPreference.swift"]
+assert (root.parent / "Tests" / "TXHistoryPerformanceTests.swift").exists()
+print("History native gestures, indexed purchase rows and scoped book preference PASS")
