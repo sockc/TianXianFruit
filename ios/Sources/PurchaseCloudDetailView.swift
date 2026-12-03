@@ -6,8 +6,9 @@ struct PurchaseCloudDetailView: View {
     @EnvironmentObject private var model: LedgerViewModel
     private let originalOrder: PurchaseOrderRow
     let bookID: String
-    init(order: PurchaseOrderRow, bookID: String) {
+    init(order: PurchaseOrderRow, bookID: String, showRecordActions: Bool = false) {
         originalOrder = order; self.bookID = bookID
+        _showRecordActions = State(initialValue: showRecordActions)
     }
     private var currentOrder: PurchaseOrderRow? {
         guard correctBook else { return nil }
