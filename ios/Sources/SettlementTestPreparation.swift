@@ -197,19 +197,37 @@ enum TXSettlementPreparationPolicy {
 
 }
 
+/// An explicit per-row action is bound to its original account, book,
+/// business day and transfer. Never substitute another saved transfer.
+struct TXSavedTransferEntryScope: Equatable {
+    let account: String
+    let bookID: String
+    let date: String
+    let transferID: String
+
+    func matches(account: String?, bookID: String?, date: String) -> Bool {
+        self.account == account && self.bookID == bookID && self.date == date
+    }
+}
+
 struct TXSettlementTestWorkbenchView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var date: Date
+    private let fixedEntry: TXSavedTransferEntryScope?
 
     init(initialDate: Date = Date()) {
         _date = State(initialValue: initialDate)
+        fixedEntry = nil
     }
 
     init(initialDate: Date, initialTransferID: String,
-         initialAction: TXSettlementTestAction = .full) {
+         initialAction: TXSettlementTestAction = .full,
+         account: String, bookID: String) {
         _date = State(initialValue: initialDate)
         _transferID = State(initialValue: initialTransferID)
         _action = State(initialValue: initialAction)
+        fixedEntry = TXSavedTransferEntryScope(account: account, bookID: bookID,
+            date: BusinessDates.key(initialDate), transferID: initialTransferID)
     }
     @State private var transferID = ""
     @State private var action: TXSettlementTestAction = .full
@@ -222,7 +240,7 @@ struct TXSettlementTestWorkbenchView: View {
 
     /// Restore the saved immutable intent without generating a new operation UUID.
     private func restoreOperation() {
-        guard let book = model.selectedBook, let account = model.account else {
+        guard fixedScopeMatches, let book = model.selectedBook, let account = model.account else {
             activeOperation = nil
             operationLockError = ""
             return
@@ -242,9 +260,15 @@ struct TXSettlementTestWorkbenchView: View {
         (activeOperation != nil && activeOperation?.phase != .confirmed)
     }
 
+    private var fixedScopeMatches: Bool {
+        fixedEntry?.matches(account: model.account?.username, bookID: model.selectedBookID,
+                            date: BusinessDates.key(date)) ?? true
+    }
+
     private var candidate: Bool {
-        TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
-                                     offline: model.isUsingCachedAuthorization) || model.settlementCloudBookAllowed
+        fixedScopeMatches &&
+        (TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
+                                     offline: model.isUsingCachedAuthorization) || model.settlementCloudBookAllowed)
     }
     private var dateKey: String { BusinessDates.key(date) }
     private var validDay: Bool {
@@ -252,6 +276,7 @@ struct TXSettlementTestWorkbenchView: View {
     }
     private var transfers: [FinanceTransferRow] {
         model.snapshot.financeTransfers.filter {
+            fixedScopeMatches && (fixedEntry == nil || $0.id == fixedEntry?.transferID) &&
             $0.date == dateKey && TXSettlementPreparationPolicy.canEditSavedTransfer(
                 model.snapshot, date: dateKey, transferID: $0.id)
         }.sorted { $0.id < $1.id }
@@ -260,6 +285,11 @@ struct TXSettlementTestWorkbenchView: View {
         transfers.first(where: { $0.id == transferID })
     }
     private func clearPreview() { prepared = nil; errorText = ""; copied = false }
+
+    private func selectAvailableTransfer() {
+        if let fixedEntry { transferID = fixedEntry.transferID; return }
+        if chosen == nil { transferID = transfers.count == 1 ? transfers[0].id : "" }
+    }
 
     var body: some View {
         ScrollView {
@@ -305,17 +335,25 @@ struct TXSettlementTestWorkbenchView: View {
                         Task { await model.refreshSettlementCapabilities() }
                     }.font(.caption)
                 }
-                if !candidate {
+                if !fixedScopeMatches {
+                    Label("账号、账本或日期已切换，请返回原转账重新进入。", systemImage: "lock.shield")
+                        .foregroundColor(.orange)
+                } else if !candidate {
                     Label("当前账本仅可查看结算记录，不能修改。",
                           systemImage: "lock.shield.fill")
                         .foregroundColor(.orange)
                 } else {
-                    TXDayBar(date: $date, label: "结算日期", allowFuture: false)
-                        .onChange(of: date) { _ in
-                            transferID = transfers.count == 1 ? transfers[0].id : ""
-                            amount = ""
-                            clearPreview()
-                        }
+                    if fixedEntry == nil {
+                        TXDayBar(date: $date, label: "结算日期", allowFuture: false)
+                            .onChange(of: date) { _ in
+                                transferID = ""
+                                selectAvailableTransfer()
+                                amount = ""
+                                clearPreview()
+                            }
+                    } else {
+                        Text("结算日期 " + dateKey).font(.subheadline.bold())
+                    }
                     Picker("结算操作", selection: $action) {
                         ForEach(TXSettlementTestAction.allCases.filter { $0.canPreviewSavedTransfer }) { item in
                             Text(item.title).tag(item)
@@ -333,9 +371,11 @@ struct TXSettlementTestWorkbenchView: View {
                               systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundColor(.orange)
                     } else if transfers.isEmpty {
-                        Text("这一天没有已保存的当日转账方案，不能凭合伙人资金差额自行生成。")
+                        Text(fixedEntry == nil ? "这一天没有已保存的当日转账方案，不能凭合伙人资金差额自行生成。" :
+                            "原转账已变化或不可办理，请返回当日结算重新选择。")
                             .font(.caption).foregroundColor(.secondary)
                     } else {
+                        if fixedEntry == nil {
                         Picker("选择原始转账", selection: $transferID) {
                             Text("请选择一笔转账").tag("")
                             ForEach(transfers) { item in
@@ -352,6 +392,9 @@ struct TXSettlementTestWorkbenchView: View {
                                         chosen.recordedSettled) ?? 0)
                             }
                             clearPreview()
+                        }
+                        } else if let chosen {
+                            Text(chosen.from + " → " + chosen.to).font(.subheadline.bold())
                         }
                         if let chosen {
                             VStack(alignment: .leading, spacing: 7) {
@@ -431,7 +474,7 @@ struct TXSettlementTestWorkbenchView: View {
                     }
                 }
 
-                if let prepared, !operationLocked {
+                if let prepared, !operationLocked, fixedScopeMatches {
                     NavigationLink(destination: TXSettlementAtomicSubmitView(proposal: prepared)) {
                         Label("确认结算", systemImage: "checkmark.shield")
                             .frame(maxWidth: .infinity)
@@ -445,7 +488,7 @@ struct TXSettlementTestWorkbenchView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             restoreOperation()
-            if chosen == nil { transferID = transfers.count == 1 ? transfers[0].id : "" }
+            selectAvailableTransfer()
             if let chosen, amount.isEmpty {
                 amount = TXSettlementPreparationPolicy.yuan(
                     TXSettlementPreparationPolicy.persistedCents(chosen.recordedSettled) ?? 0)
@@ -456,10 +499,14 @@ struct TXSettlementTestWorkbenchView: View {
             transferID = ""; amount = ""; clearPreview()
             restoreOperation()
         }
+        .onChange(of: model.account?.username) { _ in
+            transferID = ""; amount = ""; clearPreview()
+            restoreOperation()
+        }
         .onChange(of: model.currentCursor) { _ in
             clearPreview()
             restoreOperation()
-            if chosen == nil { transferID = transfers.count == 1 ? transfers[0].id : "" }
+            selectAvailableTransfer()
             amount = chosen.map {
                 TXSettlementPreparationPolicy.yuan(
                     TXSettlementPreparationPolicy.persistedCents($0.recordedSettled) ?? 0)
