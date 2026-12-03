@@ -29,6 +29,37 @@ enum PurchaseLastPricePolicy {
         records: [SyncEvent],
         onOrBefore dateLimit: String? = nil
     ) -> PurchaseLastPrice? {
+        candidates(fruitSyncID: fruitSyncID, unit: unit, records: records, onOrBefore: dateLimit)
+            .sorted { $0.date == $1.date ? $0.price > $1.price : $0.date > $1.date }.first
+    }
+
+    // Same-day price order is not reliable in legacy records. If the newest
+    // observed day has conflicting prices, show the existing manual hint but
+    // do not silently select one for a new purchase.
+    static func unambiguousSuggestion(fruitSyncID: String, unit: String,
+                                      records: [SyncEvent], onOrBefore dateLimit: String) -> String? {
+        guard !unit.isEmpty, BusinessDates.parse(dateLimit) != nil,
+              let fruit = records.first(where: { $0.tableName == "fruit" && !$0.isDeletion && $0.syncId == fruitSyncID }),
+              let name = fruit.payload["name"]?.text, !name.isEmpty, name != "总价" else { return nil }
+        return unambiguousPrice(candidates(fruitSyncID: fruitSyncID, unit: unit,
+                                           records: records, onOrBefore: dateLimit))
+    }
+
+    static func unambiguousPrice(_ prices: [PurchaseLastPrice]) -> String? {
+        guard let latestDay = prices.map(\.date).max() else { return nil }
+        let amounts = Set(prices.filter { $0.date == latestDay }.map(\.price))
+        guard amounts.count == 1, let price = amounts.first,
+              price.isFinite, price > 0, price <= 1_000_000,
+              abs(price * 100 - (price * 100).rounded()) < 0.0001 else { return nil }
+        return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), price)
+    }
+
+    private static func candidates(
+        fruitSyncID: String,
+        unit: String,
+        records: [SyncEvent],
+        onOrBefore dateLimit: String?
+    ) -> [PurchaseLastPrice] {
         let matches = records.filter {
             $0.tableName == "fruit" && !$0.isDeletion &&
             $0.syncId == fruitSyncID
@@ -39,7 +70,7 @@ enum PurchaseLastPricePolicy {
                 $0.tableName == "fruit" && !$0.isDeletion &&
                 numericID($0.payload["id"]) == fruitID
               }).count == 1 else {
-            return nil
+            return []
         }
         let orders = records.filter {
             $0.tableName == "purchase_order" && !$0.isDeletion &&
@@ -71,8 +102,6 @@ enum PurchaseLastPricePolicy {
             else { return nil }
             return PurchaseLastPrice(price: price, unit: childUnit, date: date)
         }
-        return suggestions.sorted {
-            $0.date == $1.date ? $0.price > $1.price : $0.date > $1.date
-        }.first
+        return suggestions
     }
 }
