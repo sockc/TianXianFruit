@@ -4905,6 +4905,15 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            // A local registration may arrive after sync preflight. Do not
+            // replace a protected finance row while its local queue is dirty.
+            if (tableName in V64FinanceCorrection.tables && isV64FinanceProtected(payload.optString("date"))) {
+                val pending = db.rawQuery(
+                    "SELECT 1 FROM sync_change_log WHERE uploaded=0 AND table_name=? AND record_sync_id=? LIMIT 1",
+                    arrayOf(tableName, syncId)
+                ).use { it.moveToFirst() }
+                check(!pending) { V64FinanceCorrection.blocked }
+            }
             setRemoteApply(
                 db,
                 true
