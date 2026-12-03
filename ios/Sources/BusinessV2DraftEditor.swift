@@ -257,6 +257,8 @@ struct TXBusinessV2DraftEditor: View {
     @EnvironmentObject private var model: LedgerViewModel
     let scope: TXBusinessV2EditorScope
     let onClose: () -> Void
+    var onSavedForCounts: ((String) -> Void)? = nil
+    @State private var continueToCounts = false
     @State private var draft = TXBusinessV2LocalDraft()
     @State private var saved: TXBusinessV2LocalDraft?
     @State private var loaded = false
@@ -487,7 +489,14 @@ struct TXBusinessV2DraftEditor: View {
         do {
             try await model.submitBusinessV2(request, draft: draft)
             // This call returns only after both server streams verify.
-            if permitted { onClose(); return }
+            if permitted {
+                if continueToCounts, let onSavedForCounts,
+                   model.cachedV33Allows("business_counts_v57") {
+                    let recordID = BusinessUploadPolicy.androidSyncID(date: scope.date, storeSyncID: scope.storeID)
+                    onSavedForCounts(recordID)
+                } else { onClose() }
+                return
+            }
         } catch { message = error.localizedDescription }
         do { reserved = try TXBusinessV2Outbox().load(scope) }
         catch { storageError = error.localizedDescription }
@@ -607,12 +616,23 @@ struct TXBusinessV2DraftEditor: View {
             }
             if reserved == nil {
                 Button {
+                    continueToCounts = false
                     prepare()
                     if prepared != nil && serverAllowed { confirmSend() }
                 } label: {
                     Text("保存营业记录").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent)
                     .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
+                if onSavedForCounts != nil && model.cachedV33Allows("business_counts_v57") {
+                    Button("保存营业后录入客户数") {
+                        continueToCounts = true
+                        prepare()
+                        if prepared != nil && serverAllowed { confirmSend() }
+                    }.buttonStyle(.bordered)
+                        .disabled(editorLocked || !sourcesReady || !serverAllowed || billPlan != nil)
+                    Text("先保存营业，成功后另行确认新客、老客；不是同一次提交。")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
                 Button("取消录入", action: requestClose).font(.caption).disabled(working)
             } else {
                 Text("原操作已锁定，只能查询及回读；不会自动重发。").font(.caption).foregroundColor(.orange)
