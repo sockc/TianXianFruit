@@ -425,6 +425,7 @@ struct TXInlineBusinessHistory: View {
               self.record?.rowVersion == candidate.expected_row_version else { return }
         authorizedScope = original
         target = candidate
+        if deleteRequested && allowed { confirmDelete = true }
     }
     private func submit(_ value: TXBusinessHistoryTarget) async {
         guard !saving, allowed, value.valid, value.action == (deleteRequested ? "delete" : "edit"),
@@ -454,7 +455,7 @@ struct TXInlineBusinessHistory: View {
                 }
                 Text((record?.payload["store_name"]?.text ?? "") + " · " + date).font(.subheadline)
                 if model.selectedBook?.name.hasPrefix("iOS_TEST_") != true && model.cachedV33Allows("business_linked_delete_v62") {
-                    TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID)
+                    TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID, autoStart: true)
                 } else if allowed, target != nil {
                     Text("仅已授权且没有关联来源的独立测试营业可删除。").font(.caption).foregroundColor(.secondary)
                     Button("确认删除此营业记录", role: .destructive) { confirmDelete = true }
