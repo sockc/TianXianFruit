@@ -577,8 +577,8 @@ private struct BusinessPage: View {
     // The existing V57 editor remains responsible for authorization,
     // revision checks, explicit confirmation and its own readback.
     private func enterCountsAfterV2(_ recordID: String, scope: TXBusinessV2EditorScope) {
-        guard v2EditorScope == scope, scope.permits(model.account, model.selectedBook),
-              recordID == BusinessUploadPolicy.androidSyncID(date: scope.date, storeSyncID: scope.storeID),
+        guard v2EditorScope == scope, scope.permits(model.account, model.selectedBook) else { return }
+        guard recordID == BusinessUploadPolicy.androidSyncID(date: scope.date, storeSyncID: scope.storeID),
               let row = model.snapshot.business.first(where: { $0.id == recordID && $0.date == scope.date }),
               model.cachedV33Allows("business_counts_v57") else { closeV2(); return }
         closeV2()
