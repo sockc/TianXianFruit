@@ -15,12 +15,10 @@ enum TXRecentLedgerHistoryPolicy {
                                   limit: Int = 7,
                                   date: (Row) -> String) -> [TXRecentHistoryDay<Row>] {
         guard limit > 0, BusinessDates.parse(selectedDate) != nil else { return [] }
-        let previous = rows.filter {
-            let key = date($0)
-            return key < selectedDate && BusinessDates.parse(key) != nil
-        }
+        let previous = rows.filter { date($0) < selectedDate }
         let grouped = Dictionary(grouping: previous, by: date)
-        return grouped.keys.sorted(by: >).prefix(limit).map { key in
+        // Validate distinct dates, not every order/record in the ledger.
+        return Array(grouped.keys.sorted(by: >).lazy.filter { BusinessDates.parse($0) != nil }.prefix(limit)).map { key in
             TXRecentHistoryDay(date: key, rows: grouped[key] ?? [])
         }
     }
