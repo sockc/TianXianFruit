@@ -494,9 +494,9 @@ print("V0.8.2 PASS: formal business/purchase capability scopes; new settlement s
 
 # V0.8.3: server authorization cannot be bypassed by formal purchase builder.
 assert 'capabilities?.eligible(book: book) == true' in swift["PurchaseCommitPlanningPolicy.swift"]
-assert 'capabilities: caps' in swift["PurchaseWorkspaceView.swift"]
-assert 'caps.allows(book: book, proposal: proposal)' in swift["PurchaseWorkspaceView.swift"]
-assert 'oldSyncTime == nil || newSyncTime > oldSyncTime!' in swift["PurchaseWorkspaceView.swift"]
+assert 'capabilities: caps' in swift["LedgerViewModel.swift"]
+assert 'caps.allows(book: book, proposal: proposal)' in swift["LedgerViewModel.swift"]
+assert 'before == nil || after > before!' in swift["LedgerViewModel.swift"]
 assert 'model.businessCloudBookAllowed else { return }' in swift["BusinessLocalEntryView.swift"]
 assert 'missingCloudFields' in swift["BusinessDraftWorkflowPolicy.swift"]
 assert 'showDiscardConfirmation' in swift["PurchaseWorkspaceEditorView.swift"]
