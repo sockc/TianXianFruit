@@ -407,6 +407,19 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                     URLQueryItem(name: "record_sync_id", value: recordID)]))
     }
 
+    func purchaseFinancePreviewV64(token: String, bookID: String, date: String,
+                                  orderID: String, feature: String) async throws -> TXPurchaseFinanceV64Preview {
+        guard UUID(uuidString: bookID) != nil, BusinessDates.parse(date) != nil,
+              !orderID.isEmpty, let endpoint = TXPurchaseFinanceV64Proof.endpoint(feature)
+        else { throw TXSettlementAtomicError.scope }
+        let result = try decode(TXPurchaseFinanceV64Preview.self, from: await request("GET",
+            "/api/v1/ledger-v33/" + endpoint + "-finance-preview-v64", token: token,
+            query: [URLQueryItem(name: "book_id", value: bookID), URLQueryItem(name: "date", value: date),
+                    URLQueryItem(name: "order_sync_id", value: orderID)]))
+        guard result.orderID == orderID, result.finance_proof.valid else { throw TXSettlementAtomicError.invalidReceipt }
+        return result
+    }
+
     func v33Commit(token: String, proposal: TXLedgerV33Proposal, formalRules: Bool = false) async throws -> TXLedgerV33Receipt {
         guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
         let endpoints = ["purchase_pending_v63": "purchase/pending-formal-v63", "purchase_items_v62": "purchase/items-formal-v62", "business_linked_delete_v62": "business/linked-delete-formal-v62", "business_linked_reentry_v62": "business/linked-reentry-formal-v62", "business_linked_edit_v61": "business/linked-edit-formal-v61", "business_unified_v59": "business/unified-formal-v59", "business_details_v58": "business/details-formal-v58", "business_counts_v57": "business/counts-formal-v57", "business_metadata": "business/metadata-test", "purchase_inventory_items": "purchase/inventory-items-test", "purchase_items": "purchase/items-test", "purchase_plan_edit": "purchase/plan-edit-test", "business_linked_reentry": "business/linked-reentry-test", "business_linked_delete": "business/linked-delete-test", "purchase_plan_delete": "purchase/plan-delete-test", "business_restore": "business/restore-test", "business_history": "business/history-test", "purchase_history": "purchase/history-test", "partner_create": "basic/partner-create-test", "rule_set": "basic/profit-rule-set-test", "basic_delete": "basic/delete-test", "profit_rules": "basic/profit-rules-test", "basic_partner": "basic/partner-test", "basic_create": "basic/create-test", "basic": "basic/commit", "inventory": "inventory/commit", "daily": "daily/generate",
@@ -414,7 +427,14 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
         guard !formalRules || proposal.feature == "profit_rules",
               let endpoint = proposal.body.partner_version != nil ? "basic/partner-exit-formal-v63" :
                   (formalRules ? "basic/profit-rules-formal-v56" : endpoints[proposal.feature]) else { throw TXSettlementAtomicError.scope }
-        let path = "/api/v1/ledger-v33/" + endpoint
+        let selectedEndpoint: String
+        if proposal.body.finance_proof != nil {
+            guard let base = TXPurchaseFinanceV64Proof.endpoint(proposal.feature), !formalRules else {
+                throw TXSettlementAtomicError.scope
+            }
+            selectedEndpoint = base + "-finance-v64"
+        } else { selectedEndpoint = endpoint }
+        let path = "/api/v1/ledger-v33/" + selectedEndpoint
         let data = try await request("POST", path, token: token, jsonBody: JSONEncoder().encode(proposal.body))
         let receipt = try decode(TXLedgerV33Receipt.self, from: data)
         guard receipt.matches(proposal) else { throw TXSettlementAtomicError.invalidReceipt }
