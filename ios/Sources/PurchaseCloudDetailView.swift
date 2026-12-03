@@ -1,13 +1,29 @@
 import SwiftUI
 
+enum TXPurchaseHistoryEntry: Equatable {
+    case edit, delete
+}
+
+struct TXPurchaseHistoryRequest {
+    let entry: TXPurchaseHistoryEntry
+    let account: String
+    let bookID: String
+    func matches(account: String?, bookID: String?) -> Bool {
+        account == self.account && bookID == self.bookID
+    }
+}
+
 /// Current cloud detail; isolated history operations use dedicated endpoints.
  // Switching books invalidates this screen.
 struct PurchaseCloudDetailView: View {
     @EnvironmentObject private var model: LedgerViewModel
     private let originalOrder: PurchaseOrderRow
     let bookID: String
-    init(order: PurchaseOrderRow, bookID: String, showRecordActions: Bool = false) {
+    private let historyRequest: TXPurchaseHistoryRequest?
+    init(order: PurchaseOrderRow, bookID: String, showRecordActions: Bool = false,
+         historyRequest: TXPurchaseHistoryRequest? = nil) {
         originalOrder = order; self.bookID = bookID
+        self.historyRequest = historyRequest
         _showRecordActions = State(initialValue: showRecordActions)
     }
     private var currentOrder: PurchaseOrderRow? {
@@ -19,6 +35,11 @@ struct PurchaseCloudDetailView: View {
     @State private var showRecordActions = false
     @State private var showHistoryEditor = false
     @State private var historyMessage = ""
+    @State private var attemptedHistoryEntry = false
+    @State private var deleteTarget: TXPurchaseHistoryTarget?
+    @State private var deleteConfirmation = false
+    @State private var deleteScope = ""
+    @State private var deletingOrder = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var historyKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) + "|" + String(model.permissionRevision) }
     private var historyDeleteAllowed: Bool { historyAllowed && model.cachedV33Allows("purchase_history_delete") }
@@ -32,9 +53,71 @@ struct PurchaseCloudDetailView: View {
         let original = scope
         historyAllowedScope = ""
         let allowed = await model.v33Capability("purchase_history")
-        if original == scope && !Task.isCancelled { historyAllowedScope = allowed ? original : "" }
+        if original == scope && !Task.isCancelled {
+            historyAllowedScope = allowed ? original : ""
+            startRequestedHistory()
+        }
     }
-    private var correctBook: Bool { model.selectedBookID == bookID }
+
+    private var correctBook: Bool {
+        model.selectedBookID == bookID &&
+        (historyRequest?.matches(account: model.account?.username, bookID: model.selectedBookID) ?? true)
+    }
+
+    private var plannedOrder: Bool {
+        let activities = model.snapshot.records.values.filter {
+            $0.tableName == "purchase_activity" && !$0.isDeletion &&
+            $0.payload["order_sync_id"]?.text == order.id
+        }
+        return activities.count == 1 && activities.first?.payload["purchase_type"]?.text == "PLANNED"
+    }
+
+    private var preferItemsEditor: Bool {
+        !plannedOrder && model.cachedV33Allows("purchase_items_v62") &&
+        TXPurchaseItemsTarget.from(order: order, snapshot: model.snapshot) != nil
+    }
+
+    private func startRequestedHistory() {
+        guard let request = historyRequest, !attemptedHistoryEntry, correctBook,
+              currentOrder != nil, !model.inlineLedgerEditing, !model.isBusy,
+              !model.isLedgerV33Busy, !model.v33HasPending else { return }
+        attemptedHistoryEntry = true
+        // Planned orders and the richer item editor retain their own guarded entry.
+        if plannedOrder || (request.entry == .edit && preferItemsEditor) { return }
+        guard historyAllowed, let target = TXPurchaseHistoryEditor.target(order: order, snapshot: model.snapshot)
+        else { historyMessage = "此采购记录暂不可直接修改或删除，请核对权限及关联记录。"; return }
+        if request.entry == .edit {
+            showHistoryEditor = true
+        } else if historyDeleteAllowed {
+            deleteTarget = target
+            deleteScope = scope
+            deleteConfirmation = true
+        } else {
+            historyMessage = "当前采购记录没有删除权限。"
+        }
+    }
+
+    private func confirmRequestedDelete() {
+        guard !deletingOrder, correctBook, deleteScope == scope, historyDeleteAllowed,
+              let original = deleteTarget, let currentOrder,
+              let current = TXPurchaseHistoryEditor.target(order: currentOrder, snapshot: model.snapshot),
+              current.expected_row_version == original.expected_row_version,
+              current.activity_row_version == original.activity_row_version,
+              current.lines.map(\.expected_row_version) == original.lines.map(\.expected_row_version),
+              current.lines.map(\.sync_id) == original.lines.map(\.sync_id) else {
+            historyMessage = "原采购记录或权限已变化，请重新打开记录。"
+            return
+        }
+        var target = original
+        target.action = "delete"
+        let originalScope = scope
+        deletingOrder = true
+        Task {
+            let result = await model.v43SubmitPurchaseHistory(target, date: currentOrder.date, expectedScope: originalScope)
+            deletingOrder = false
+            if originalScope == scope { historyMessage = result; await checkHistory() }
+        }
+    }
     private var detail: CloudPurchaseDetail {
         CloudPurchaseDetail(order: order, snapshot: model.snapshot)
     }
@@ -117,9 +200,12 @@ struct PurchaseCloudDetailView: View {
                             }
                         }
                     }
-                    TXPurchaseItemsPanel(order: order, bookID: bookID)
-                    TXPurchasePlanEditPanel(order: order, bookID: bookID)
-                    TXPurchasePlanDeletePanel(order: order, bookID: bookID)
+                    TXPurchaseItemsPanel(order: order, bookID: bookID,
+                        autoStart: historyRequest?.entry == .edit && preferItemsEditor)
+                    TXPurchasePlanEditPanel(order: order, bookID: bookID,
+                        autoStart: historyRequest?.entry == .edit && plannedOrder)
+                    TXPurchasePlanDeletePanel(order: order, bookID: bookID,
+                        autoStart: historyRequest?.entry == .delete && plannedOrder)
                     if model.selectedBook?.name.hasPrefix(TestWritePolicy.prefix) == true {
                         NavigationLink(destination: PurchaseRemarkEditView(order: order, bookID: bookID)) {
                             Label("仅修改采购备注", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
@@ -181,10 +267,21 @@ struct PurchaseCloudDetailView: View {
             }
             .padding(12)
         }
-        .navigationTitle("采购商品明细")
+        .navigationTitle(historyRequest?.entry == .delete ? "删除采购" :
+            (historyRequest?.entry == .edit ? "采购历史修改" : "采购商品明细"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: historyKey) { await checkHistory() }
-        .onChange(of: scope) { _ in showHistoryEditor = false; historyMessage = ""; historyAllowedScope = "" }
+        .onChange(of: scope) { _ in
+            showHistoryEditor = false; historyMessage = ""; historyAllowedScope = ""
+            deleteTarget = nil; deleteConfirmation = false; deleteScope = ""
+        }
+        .confirmationDialog("确认删除整单及全部商品？", isPresented: $deleteConfirmation, titleVisibility: .visible) {
+            Button("确认删除", role: .destructive) { confirmRequestedDelete() }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text(order.date + " · " + order.buyer + " · " + order.totalCost.formatted(.number.precision(.fractionLength(2))) +
+                 "。只删除此单，服务器仍将检查库存、营业、结算及关联计划。")
+        }
     }
 
     private func statusTitle(_ status: CloudPurchaseDetail.Status) -> String {
