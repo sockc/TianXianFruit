@@ -844,7 +844,8 @@ assert "historyContent.disabled(showLocalEntry" not in business_ui85
 assert "showSubtotal: draft.collectors.count > 1" in v2editor
 assert 'deduction(previous[0], flag: $line.wechat.deduct, channel: "微信")' in v2editor
 assert 'flag.wrappedValue.toggle()' in v2editor
-assert "line.acknowledge(previous: pair.0.revision, following: pair.1.revision)" in v2editor
+assert "line.bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)" in v2editor
+assert "guard boundFollowingRevision == following else { return false }" in v2editor
 assert "TXBusinessV2Preparation.adjusted" in v2editor
 assert "model.submitBusinessV2(request, draft: draft)" in v2editor
 assert "model.submitBillV3(request, plan: plan)" in v2editor
