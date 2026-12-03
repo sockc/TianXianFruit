@@ -11124,10 +11124,8 @@ private fun SessionScreen(
         overnightStore.snapshots()
     }
     val overnightAuditRevision = OvernightReceiptRefresh.revision.intValue
-    val overnightAuditIssues = remember(
-        todayRecords, overnightSnapshots, overnightAuditRevision, date
-    ) {
-        val sales = todayRecords.flatMap { saved ->
+    val overnightAuditSales = remember(todayRecords) {
+        todayRecords.flatMap { saved ->
             val exactSplits = saved.receiptSplits.filter {
                 it.partnerId > 0L && (it.wechatIncome > 0.005 ||
                     it.alipayIncome > 0.005 || it.cashIncome > 0.005)
@@ -11152,21 +11150,31 @@ private fun SessionScreen(
                 parts.sumOf { it.wechat },parts.sumOf { it.alipay },
                 parts.sumOf { it.cash })
         }
+    }
+    val overnightAuditIssues = remember(
+        overnightAuditSales, overnightSnapshots, overnightAuditRevision, date, currentBook.id
+    ) {
+        val drafts = overnightStore.naturalDrafts()
+        val pending = overnightStore.pendingCollectors(date)
+        val verified = OvernightReceiptAuditPolicy.automaticallyVerifiedCollectors(
+            date, overnightAuditSales, overnightSnapshots, drafts, pending)
         OvernightReceiptAuditPolicy.inspect(
-            date, sales, overnightStore.snapshots(),
-            overnightStore.naturalDrafts(), overnightStore.pendingCollectors(date)
+            date, overnightAuditSales, overnightSnapshots, drafts, pending - verified
         )
     }
+    LaunchedEffect(currentBook.id, date, overnightAuditSales, overnightSnapshots, overnightAuditRevision) {
+        val verified = OvernightReceiptAuditPolicy.automaticallyVerifiedCollectors(
+            date, overnightAuditSales, overnightStore.snapshots(),
+            overnightStore.naturalDrafts(), overnightStore.pendingCollectors(date))
+        // Only local review flags; never save or regenerate historical business/settlement.
+        verified.forEach { partner -> overnightStore.acknowledgeReview(date, partner) }
+    }
     var showOvernightAuditDetail by remember(date) { mutableStateOf(false) }
-    var pendingOvernightAuditAck by remember(date) { mutableStateOf<Long?>(null) }
 
     // Already saved historic records may contain FINAL/NET values. Do not
     // run midnight formulas on them unless their raw source is known.
     val legacyNetRowIds = remember { mutableStateListOf<Long>() }
     val deductionChoices = remember { mutableStateMapOf<String, Triple<Boolean, Boolean, Boolean>>() }
-    var pendingLegacyOvernightConfirm by remember(date, currentBook.id) {
-        mutableStateOf<Long?>(null)
-    }
     fun deductionKey(partnerId: Long) = "$date|$partnerId"
     fun chosenDeduction(partnerId: Long): Triple<Boolean,Boolean,Boolean> =
         deductionChoices[deductionKey(partnerId)]
@@ -11254,7 +11262,6 @@ private fun SessionScreen(
         oldCustomer = ""
         receiptRows.clear()
         legacyNetRowIds.clear()
-        pendingLegacyOvernightConfirm = null
         receiptRows.add(
             ReceiptDraftRow(
                 rowId = nextReceiptRowId++,
@@ -11274,7 +11281,6 @@ private fun SessionScreen(
     fun loadRecord(r: StoreDailyRecord) {
         editingRecordId = r.id
         editingRecordDate = r.date
-        pendingLegacyOvernightConfirm = null
         onWorkDateChange(r.date)
         storeId = r.storeId
         historicalStoreName = r.storeName
@@ -11550,45 +11556,6 @@ private fun SessionScreen(
             openingStock = ""
             closingStock = ""
         }
-    }
-
-    // Old records store final/net figures. Their original natural-day values
-    // cannot be inferred. Ask before counting a newly recorded next morning.
-    if (pendingLegacyOvernightConfirm != null) {
-        val pendingRowId = pendingLegacyOvernightConfirm
-        val pendingRow = receiptRows.firstOrNull { it.rowId == pendingRowId }
-        AlertDialog(
-            onDismissRequest = { pendingLegacyOvernightConfirm = null },
-            title = { Text("确认将凌晨收款计入营业额") },
-            text = {
-                Text("这条历史营业记录只保存了实际收款，无法判断当时是否已经手动加过凌晨金额。" +
-                    "确认后，按原来保存的金额加上这次登记的凌晨收款，" +
-                    "暂不重复扣除昨日凌晨。请核对营业额后再点“保存修改”。" +
-                    "如果原来已包含凌晨收款，请选择“暂不计入”，避免重复计算。")
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = pendingRow?.partnerId != null,
-                    onClick = {
-                        val rowId = pendingLegacyOvernightConfirm
-                        val pid = pendingRow?.partnerId
-                        if (pid != null && rowId != null &&
-                            collectorOwnsAdjustment(pid)) {
-                            deductionChoices[deductionKey(pid)] = Triple(false,false,false)
-                            legacyNetRowIds.remove(rowId)
-                            message = "已将新增凌晨收款加入待保存营业额；请核对后保存修改"
-                            isError = false
-                        }
-                        pendingLegacyOvernightConfirm = null
-                    }
-                ) { Text("计入并核对") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingLegacyOvernightConfirm = null }) {
-                    Text("暂不计入")
-                }
-            }
-        )
     }
 
     fun saveBusinessEdits(): Boolean {
@@ -11954,7 +11921,7 @@ private fun SessionScreen(
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("凌晨收款待核对 · ${overnightAuditIssues.map { it.partnerId }.distinct().size} 位收款人",
+                        Text("凌晨收款异常 · ${overnightAuditIssues.map { it.partnerId }.distinct().size} 位收款人",
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF986000),
                             style = MaterialTheme.typography.bodySmall)
@@ -12315,13 +12282,10 @@ private fun SessionScreen(
                     },
                     onOvernightChanged = {
                         overnightTick++
-                        message = "凌晨收款已登记；已保存营业记录如受影响，将显示待核对提示，不会自动改动结算金额"
+                        message = if (editingRecordId != null && row.rowId in legacyNetRowIds)
+                            "凌晨已登记；旧营业缺少可信原始金额，保留原营业额，防止重复计入"
+                        else "凌晨收款已登记，自动计入本次营业预览，保存后同步"
                         isError = false
-                        if (editingRecordId != null &&
-                            row.rowId in legacyNetRowIds &&
-                            (row.partnerId?.let(::collectorOwnsAdjustment) == true)) {
-                            pendingLegacyOvernightConfirm = row.rowId
-                        }
                         onChanged()
                     },
                     onWechatToggle = {
@@ -12331,7 +12295,8 @@ private fun SessionScreen(
                                 message = "该收款人的凌晨金额已在另一位置处理，此处只录本位置收款"
                                 isError = false
                             } else if (row.rowId in legacyNetRowIds) {
-                                pendingLegacyOvernightConfirm = row.rowId
+                                message = "旧营业缺少可信原始金额，不能重复加减凌晨收款"
+                                isError = true
                             } else {
                                 deductionChoices[deductionKey(pid)] = Triple(
                                     !previous.first,previous.second,previous.third)
@@ -12345,7 +12310,8 @@ private fun SessionScreen(
                                 message = "该收款人的凌晨金额已在另一位置处理，此处只录本位置收款"
                                 isError = false
                             } else if (row.rowId in legacyNetRowIds) {
-                                pendingLegacyOvernightConfirm = row.rowId
+                                message = "旧营业缺少可信原始金额，不能重复加减凌晨收款"
+                                isError = true
                             } else {
                                 deductionChoices[deductionKey(pid)] = Triple(
                                     previous.first,!previous.second,previous.third)
@@ -12359,19 +12325,12 @@ private fun SessionScreen(
                                 message = "该收款人的凌晨金额已在另一位置处理，此处只录本位置收款"
                                 isError = false
                             } else if (row.rowId in legacyNetRowIds) {
-                                pendingLegacyOvernightConfirm = row.rowId
+                                message = "旧营业缺少可信原始金额，不能重复加减凌晨收款"
+                                isError = true
                             } else {
                                 deductionChoices[deductionKey(pid)] = Triple(
                                     previous.first,previous.second,!previous.third)
                             }
-                        }
-                    },
-                    onUseNaturalInput = {
-                        if (row.partnerId?.let(::collectorOwnsAdjustment) == true) {
-                            pendingLegacyOvernightConfirm = row.rowId
-                        } else {
-                            message = "该收款人的凌晨金额已由另一个位置处理，不能重复加入"
-                            isError = false
                         }
                     },
                     onChange = { updated ->
@@ -12878,7 +12837,7 @@ private fun SessionScreen(
             text = {
                 Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("已保存的营业额不会自动变更。请检查微信、支付宝、现金原始金额以及凌晨扣减是否只计入一次。",
+                    Text("系统已自动核对凌晨来源。仅显示尚有金额差异或归属冲突的记录；打开原营业记录可查看自动计算结果，保存后才更新营业额。",
                         style = MaterialTheme.typography.bodySmall)
                     overnightAuditIssues.groupBy { it.partnerId }.forEach { (partner, issues) ->
                         Text(partners.firstOrNull { it.id == partner }?.name ?: "收款人 #$partner",
@@ -12905,48 +12864,12 @@ private fun SessionScreen(
                                 }
                             }) { Text("核对 ${record.storeName} · ${money(record.revenue)}") }
                         }
-                        if (issues.any { it.reason == OvernightReviewReason.MORNING_CHANGED }) {
-                            TextButton(onClick = {
-                                showOvernightAuditDetail = false
-                                pendingOvernightAuditAck = partner
-                            }) {
-                                Text("已人工核对 · 保留原营业额")
-                            }
-                        }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showOvernightAuditDetail = false }) {
                     Text("关闭")
-                }
-            }
-        )
-    }
-
-    pendingOvernightAuditAck?.let { partner ->
-        AlertDialog(
-            onDismissRequest = { pendingOvernightAuditAck = null },
-            title = { Text("确认已人工核对？") },
-            text = {
-                Text("此操作只清除本设备的凌晨补录待核对标记，不会修改营业额、利润和结算。若系统检测到实际金额差异、跨位置冲突或原扣减位置已删除，相关风险提示仍会保留。")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (overnightStore.acknowledgeReview(date, partner)) {
-                        message = "已确认本设备的凌晨补录提醒，正式营业额及结算未改变"
-                        isError = false
-                        onChanged()
-                    } else {
-                        message = "确认状态保存失败，请重试"
-                        isError = true
-                    }
-                    pendingOvernightAuditAck = null
-                }) { Text("确认已核对") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingOvernightAuditAck = null }) {
-                    Text("取消")
                 }
             }
         )
@@ -13001,7 +12924,6 @@ private fun ReceiptSplitDraftRow(
     onWechatToggle: () -> Unit,
     onAlipayToggle: () -> Unit,
     onCashToggle: () -> Unit,
-    onUseNaturalInput: () -> Unit,
     onChange: (ReceiptDraftRow) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -13161,9 +13083,8 @@ private fun ReceiptSplitDraftRow(
                 overnightState?.following?.amount("CASH")
             ).any { (it ?: 0.0)>0.005 }
             if(legacyNet && hasFollowingNight) {
-                Text("历史净额暂未计入新登记的凌晨收款，点击确认加入",
-                    modifier=Modifier.clickable(onClick=onUseNaturalInput)
-                        .padding(vertical=3.dp),
+                Text("旧营业缺少可信原始金额，保留原净额，防止重复计入凌晨收款",
+                    modifier=Modifier.padding(vertical=3.dp),
                     fontSize=10.sp,color=Color(0xFF996A00))
             }
             if(overnightState?.hasConflict==true) {
