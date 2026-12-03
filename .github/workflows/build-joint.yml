@@ -44,7 +44,7 @@ permissions:
   contents: write
 concurrency:
   group: joint-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/ios-v1.0.7-build133-core-parity' }}
 jobs:
   android:
     uses: ./.github/workflows/build-apk.yml
