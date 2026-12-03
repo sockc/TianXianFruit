@@ -716,7 +716,8 @@ assert (root.parent / "Tests" / "BusinessV2DraftTests.swift").exists()
 print("V1.0.2 isolated V2 input draft and preview guard PASS")
 
 assert "matchesSources(previous: previousRevision, following: followingRevision)" in v2editor
-assert "确认采用当前来源版本" in v2editor
+assert "确认采用当前来源版本" not in v2editor
+assert "bindCurrentSources" in v2editor
 assert '$0.kind == "NATURAL"' in v2editor
 print("V1.0.2 explicit overnight source revision acknowledgement guard PASS")
 
@@ -1330,3 +1331,12 @@ assert 'autoStart: true)' in swift["BusinessCloudDetailView.swift"]
 assert 'if deleteRequested && allowed { confirmDelete = true }' in swift["BusinessCloudDetailView.swift"]
 assert 'if autoStart && value.matches(ledger:' in swift["TXBusinessLinkedDeletePanel.swift"]
 print("Build 133 direct history editing and confirmed, scoped deletion PASS")
+
+# Build 133 automatic overnight source adoption; edited following morning
+# must still conflict with a newer cloud revision. Reserved requests are immutable.
+assert 'guard boundFollowingRevision == following else { return false }' in v2editor
+assert 'next.collectors[index].bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
+assert 'reserved == nil, billPlan == nil, billReserved == nil, !working' in v2editor
+assert 'try outbox.reserve(immutable)' in swift["LedgerViewModel.swift"]
+assert 'guard input.matchesSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
+print("Build 133 automatic overnight source binding, preserved replacement conflict and request lock PASS")
