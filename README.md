@@ -2,9 +2,9 @@
 
 用于水果经营的 Android / iOS 账本：采购、库存盘点、营业收款、合伙人资金结算、统计、天气和云同步。
 
-当前 Android 源码版本：**V1.4.7.141**，versionCode **179**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
+当前 Android 源码版本：**V1.4.7.142**，versionCode **180**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 132**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。线上服务端 V1.0.63 已部署；V63 待采购仅现有唯一 OWNER/账本配对已授权并通过六项双端实机验收，其他三个新权限保持关闭。本次正式发布使用已通过联合 CI 和实机验收的原安装包，实际发布状态以 GitHub Releases 为准。
+当前 iOS 源码版本：**V1.0.7 Build 133**（以 `ios/project.yml` 为准），最低 iOS 15.0，TrollStore 安装。线上服务端 V1.0.63 已部署；V63 待采购仅现有唯一 OWNER/账本配对已授权并通过六项双端实机验收，其他三个新权限保持关闭。当前为联合候选，尚待构建及实机验收。正式安装包以 GitHub Releases 为准。
 
 ## 经营口径
 
@@ -27,7 +27,7 @@ gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 
 ## 检查
 
-凌晨收款审计采用只读检查，不自动改写正式营业额、利润分配或已结算资金。离线多设备冲突仍需要同步后的人工核对，不能把提示机制等同于服务器端强制互斥。
+凌晨收款审计采用只读检查，不自动改写正式营业额、利润分配或已结算资金。正常凌晨来源自动核验，只有来源、金额、归属冲突才保留异常提示；不能把提示机制等同于服务器端强制互斥。
 
 
 PR 执行业务边界单元测试、SQLite 同步回归测试、Android Lint 和 Debug 构建。正式 Release 发布前再次执行业务检查。
