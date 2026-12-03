@@ -82,6 +82,8 @@ struct TXPurchasePlanEditPanel: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
     let bookID: String
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var allowed = ""
     @State private var selection: TXPurchasePlanEditTarget?
     @State private var working = false
@@ -125,7 +127,13 @@ struct TXPurchasePlanEditPanel: View {
             }
             if model.selectedBookID == bookID && !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id:key) { await verify() }
+        .task(id:key) {
+            await verify()
+            if autoStart && !attemptedAutoStart && active {
+                attemptedAutoStart = true
+                open()
+            }
+        }
         .onChange(of:scope) { _ in selection = nil; message = "" }
         .sheet(item:$selection) { target in
             TXPurchasePlanEditForm(target:target,snapshot:model.snapshot) { edited in
