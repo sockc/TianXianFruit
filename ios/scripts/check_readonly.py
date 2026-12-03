@@ -453,8 +453,8 @@ assert (root.parent / "Tests" / "BusinessCustomerRoutingTests.swift").exists()
 
 # Build49: day-to-day actions are visible; cloud write gates and local lock stay intact.
 assert "HomePage(selectedTab: $selectedTab)" in main
-assert 'coreAction("营业"' in main and 'coreAction("采购"' in main
-assert 'coreAction("结算"' in main
+assert 'case .business: BusinessPage()' in main and 'case .purchase: PurchaseWorkspaceView()' in main
+assert 'case .settlement: SettlementTableView()' in main
 assert "saveThenSync()" in swift["BusinessLocalEntryView.swift"]
 assert "cloudWriteAvailable" in swift["BusinessLocalEntryView.swift"]
 assert "BusinessFormalSubmit.send(model, draft: draft)" in swift["BusinessLocalEntryView.swift"]
@@ -527,7 +527,8 @@ assert '.navigationBarHidden(true)' in swift["Views.swift"]
 assert 'Color(UIColor.systemGroupedBackground).ignoresSafeArea()' in swift["Views.swift"]
 # Build 105: keep the dashboard toolbar adaptive rather than fixed-height.
 dashboard_ui = swift["Views.swift"].split("private struct DashboardView: View", 1)[1].split("private struct HomePage: View", 1)[0]
-assert '.frame(minHeight: 40)' in dashboard_ui
+assert 'TXMainNavigationBar(selected: $selectedTab)' in dashboard_ui
+assert 'minHeight: 112' in swift["Views.swift"]
 assert 'static let header = Color(UIColor.secondarySystemGroupedBackground)' in swift["AndroidStyleShell.swift"]
 assert 'TXBusinessReceiptSummaryView(lines: lines)' in swift["BusinessLocalEntryView.swift"]
 assert 'Section(header: Text("营业日期、位置与时间"))' in swift["BusinessLocalEntryView.swift"]
@@ -575,8 +576,8 @@ print("V0.9.9 PASS: formal book capability checks and device authentication path
 
 # V1.0.0 RC1: normal pages preserve drafts and distinguish failed sync.
 assert 'TXAppPresentation.versionLabel' in swift['Views.swift']
-assert 'coreAction("库存"' in swift['Views.swift']
-assert '"同步异常"' in swift['Views.swift']
+assert 'case .inventory: TXInventory094Page()' in swift['Views.swift']
+assert '"同步异常"' in swift['AndroidStyleShell.swift']
 assert 'showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseChanged(attempt)' in swift['PurchaseWorkspaceView.swift']
 assert 'DisclosureGroup(isExpanded: $showAudit)' in swift['TXFundOverviewPanel.swift']
 assert '服务端库存写入未授权' in swift['TXInventory094Page.swift']
@@ -978,7 +979,7 @@ assert 'v54SubmitMetadata' in swift['LedgerViewModel.swift']
 assert 'TXBusinessMetadataPanel(' in swift['BusinessCloudDetailView.swift']
 
 # Build 105 presentation-only customer split and record actions.
-assert 'TXHomeWeekBars' in swift['Views.swift']
+assert 'TXHomeWeekLine' in swift['Views.swift']
 assert 'receiptList(selectedRows)' in swift['ReadOnlyInsightsViews.swift']
 assert 'TXCustomerScrollOffset' in swift['ReadOnlyInsightsViews.swift']
 assert 'showRecordActions' in swift['BusinessCloudDetailView.swift']
@@ -1367,7 +1368,9 @@ assert 'index.parents[parentID]' in swift["CloudPurchaseDetail.swift"]
 assert 'index.children[parentID]' in swift["CloudPurchaseDetail.swift"]
 assert 'LazyVStack' in recent
 assert 'proxy.scrollTo(target, anchor: .top)' in swift["Views.swift"]
-assert 'if selectedTab == .home {\n                    compactBookBar' in swift["Views.swift"]
+assert 'case .home: HomePage(selectedTab: $selectedTab)' in dashboard_ui
+assert 'model.selectBook(book.id)' not in dashboard_ui
+assert 'model.selectBook(book.id)' in swift["Views.swift"].split("private struct HomePage: View", 1)[1].split("private struct BusinessDraftDisplayRow", 1)[0]
 assert 'accessibilityLabel("同步账本")' not in swift["Views.swift"]
 assert 'TXCoreSyncControl()' in swift["AndroidStyleShell.swift"]
 assert 'TXLastBookPreference.save(bookID, account: account.username)' in swift["LedgerViewModel.swift"]
@@ -1376,3 +1379,28 @@ assert 'restorePreferredBook(for: profile.account)' in swift["LedgerViewModel.sw
 assert 'let available = books.filter(\\.isAvailable)' in swift["TXLastBookPreference.swift"]
 assert (root.parent / "Tests" / "TXHistoryPerformanceTests.swift").exists()
 print("History native gestures, indexed purchase rows and scoped book preference PASS")
+
+# Build 133 Android-aligned home; preserve existing recorded profit and
+# separate manual customer counts from imported receipt statistics.
+home133 = swift["Views.swift"].split("private struct HomePage: View", 1)[1].split("private struct BusinessDraftDisplayRow", 1)[0]
+assert home133.index("brandHeader\n") < home133.index("WeatherHomeSummary().padding") < home133.index('TXDayBar(date: $model.workDate, label: "经营日期"')
+assert home133.count("TXCoreSyncControl()") == 1
+assert 'TXHomeReadout(snapshot: model.snapshot, date: model.workDate)' in home133
+assert 'TXInventory096Readout.report(model, date: today)' in home133
+assert 'report?.recordedProfit' in home133 and 'r.knownAvailable' in home133
+assert 'TXHomeMetric(title: "营业额"' in home133 and 'TXHomeMetric(title: "采购金额"' in home133
+assert 'TXHomeMetric(title: "实际利润"' in home133 and 'TXHomeMetric(title: "预估利润 ›"' in home133
+assert 'customerCounts(summary)' in home133 and 'homeCustomerSummary' in home133
+assert 'guard let point else { connected = false; continue }' in home133
+assert 'coreAction(' not in home133
+assert 'TXHomePreferences.key(account: account, book: book)' in home133
+assert 'guard request.id == preferenceKey else { return }' in home133
+homeprefs133 = swift["TXHomePresentation.swift"]
+assert '.prefix(8)' in homeprefs133 and 'seen.insert($0).inserted' in homeprefs133
+assert 'values.count == rows.count ? values.reduce(0, +) : nil' in homeprefs133
+assert 'TXBusinessManualCountPolicy.count' in homeprefs133
+assert 'byDay[day]?.reduce' in homeprefs133
+assert 'model.chooseWeatherLocation(store.id)' in swift["WeatherAlertsView.swift"]
+assert '日级预报 · 非营业时段逐小时天气' in swift["WeatherAlertsView.swift"]
+assert (root.parent / "Tests" / "TXHomePresentationTests.swift").exists()
+print("Build 133 Android-style home, scoped settings and read-only metrics PASS")
