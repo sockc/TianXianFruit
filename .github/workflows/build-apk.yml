@@ -143,6 +143,7 @@ jobs:
           steps.version.outputs.version_name != '1.4.7.138' &&
           steps.version.outputs.version_name != '1.4.7.139' &&
           steps.version.outputs.version_name != '1.4.7.141' &&
+          steps.version.outputs.version_name != '1.4.7.142' &&
           (startsWith(github.ref, 'refs/tags/v') ||
           github.ref == 'refs/heads/main' ||
           (github.event_name == 'workflow_dispatch' && inputs.publish_release))
