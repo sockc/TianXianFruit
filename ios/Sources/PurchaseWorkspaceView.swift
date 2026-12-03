@@ -191,9 +191,9 @@ struct PurchaseWorkspaceView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            LazyVStack(alignment: .leading, spacing: 7) {
                 dateHeader.disabled(inlineEntry)
-                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar() }
+                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
                 metrics
                 if submittingID != nil {
                     Label("正在保存采购并核对云端记录…", systemImage: "arrow.triangle.2.circlepath")
@@ -201,8 +201,6 @@ struct PurchaseWorkspaceView: View {
                 }
                 if inlineEntry {
                     inlineEditor
-                    Divider()
-                    TXRecentPurchaseDaysView(selectedDate: day)
                 } else {
                     purchaseActions
                     if model.v33HasPending {
