@@ -1279,3 +1279,18 @@ assert (root.parent / "Tests" / "TXDateGesture133Tests.swift").exists()
 print("Build 133 exclusive date gesture and persisted DAILY transfer entry PASS")
 assert daybar133.count("guard isEnabled else { return }") == 2
 assert 'if isEnabled && BusinessDates.key(next) != BusinessDates.key(date)' in daybar133
+
+# Build 133 purchase auto-fill only on explicit identity selection; retain the
+# original manual hint and exact-total checks. No change to write contracts.
+purchase133 = swift["PurchaseWorkspaceEditorView.swift"]
+assert 'PurchaseLastPricePolicy.unambiguousSuggestion' in purchase133
+assert 'guard line.sourcePlanItemSyncID == nil, fruit.id != line.fruitSyncID' in purchase133
+assert 'guard line.sourcePlanItemSyncID == nil, unit != line.unit' in purchase133
+assert 'ForEach(["箱", "筐", "件", "袋"]' in purchase133
+assert '.onChange(of: line.fruitSyncID)' not in purchase133
+assert '.onChange(of: line.unit)' not in purchase133
+assert 'amounts.count == 1' in swift["PurchaseLastPricePolicy.swift"]
+assert (root.parent / "Tests" / "TXPurchasePrice133Tests.swift").exists()
+assert 'initialDate: date, initialTransferID: item.id' in settlement_ui
+assert 'TXSettlementPreparationPolicy.canEditSavedTransfer(' in settlement_ui
+print("Build 133 explicit purchase price suggestion and direct saved transfer entry PASS")
