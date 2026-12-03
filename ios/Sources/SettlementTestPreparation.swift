@@ -503,6 +503,7 @@ struct TXSettlementTestWorkbenchView: View {
             transferID = ""; amount = ""; clearPreview()
             restoreOperation()
         }
+        .onChange(of: model.localWriteSyncRevision) { _ in restoreOperation() }
         .onChange(of: model.currentCursor) { _ in
             clearPreview()
             restoreOperation()

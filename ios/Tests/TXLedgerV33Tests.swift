@@ -2,6 +2,30 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testLocalHistoryDispatchRejectsFinanceAndInventoryAndPreservesRequest() throws {
+        let body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
+            account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
+            date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        var history = TXLedgerV33Proposal(feature: "business_counts_v57", body: body,
+            stockDrafts: [], priceDrafts: [])
+        XCTAssertTrue(history.localHistoryEligible)
+        history.localDispatchState = "ready"
+        var sending = history
+        sending.localDispatchState = "sending"
+        XCTAssertTrue(try TXLedgerV33Store.sameRequest(history, sending))
+        let encoded = try JSONEncoder().encode(sending)
+        let decoded = try JSONDecoder().decode(TXLedgerV33Proposal.self, from: encoded)
+        XCTAssertEqual(decoded.localDispatchState, "sending")
+        XCTAssertTrue(try TXLedgerV33Store.sameRequest(history, decoded))
+        sending.localDispatchState = "invalid"
+        XCTAssertFalse(sending.localDispatchValid)
+        for feature in ["daily", "profit", "inventory", "business_linked_edit_v61", "purchase_pending_v63"] {
+            var p = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+            p.localDispatchState = "ready"
+            XCTAssertFalse(p.localDispatchValid)
+        }
+    }
+
     func testCapabilitiesFailClosed() throws {
         let json = """
         {"version":1,"scope":"iOS_TEST_","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":true,"daily_generate":false}

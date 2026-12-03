@@ -273,7 +273,7 @@ struct BusinessCloudDetailView: View {
                     guard historyAllowed, original == scope else { return }
                     Task {
                         let result = await model.v44SubmitBusinessHistory(value, date: date, expectedScope: original)
-                        if original == scope { historyMessage = result; await verifyHistory() }
+                        if original == scope { historyMessage = result; if result != TXLedgerV33Proposal.localSavedMessage { await verifyHistory() } }
                     }
                 }
             }
@@ -437,6 +437,7 @@ struct TXInlineBusinessHistory: View {
         let result = await model.v44SubmitBusinessHistory(value, date: date, expectedScope: original)
         if scope == original {
             message = result
+            if result == TXLedgerV33Proposal.localSavedMessage { onClose(); return }
             if deleteRequested && !model.v33HasPending && model.snapshot.records["store_daily_record|" + recordID] == nil &&
                 model.snapshot.versions["store_daily_record|" + recordID] == value.expected_row_version + 1 { onClose() }
         }
@@ -668,6 +669,7 @@ private struct TXFormalBusinessCountsPanel: View {
         let result = await model.v57SubmitBusinessCounts(target, date: date, expectedScope: original)
         if scope == original {
             message = result
+            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
             if !model.v33HasPending && model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == version + 1,
                TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["new_customer"]) == target.new_customer,
                TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["old_customer"]) == target.old_customer {
@@ -781,6 +783,7 @@ private struct TXFormalBusinessDetailsPanel: View {
         let result = await model.v58SubmitBusinessDetails(target, date: date, expectedScope: original)
         if scope == original {
             message = result
+            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
             if !model.v33HasPending && target.readback(model.snapshot, date: date) { editing = false }
         }
     }
@@ -915,6 +918,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
         let result = await model.v59SubmitBusinessUnified(target, date: date, expectedScope: original)
         if scope == original {
             message = result
+            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
             if !model.v33HasPending && target.readback(model.snapshot, date: date) { editing = false }
         }
     }

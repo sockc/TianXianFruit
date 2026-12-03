@@ -45,23 +45,18 @@ final class TXSettlementAtomicCoordinator: ObservableObject {
                 guard TXSettlementSubmissionPolicy.canBegin(proposal, prior: latest) else { throw TXSettlementAtomicError.locked }
             }
             // Save immutable account/book/UUID/expected versions BEFORE any POST.
+            guard scopeMatches(proposal, model), !model.isLedgerV33Busy,
+                  !model.isSettlementCommitBusy, !model.v33HasPending,
+                  TXSettlementCommitReadback.original(proposal, in: model.snapshot),
+                  TXSettlementSubmissionPolicy.canBegin(proposal, prior: try store.load(account: proposal.account, book: proposal.bookID))
+            else { throw TXSettlementAtomicError.stale }
             let locked = TXSettlementCommitAttempt(
-                proposal: proposal, phase: .unknown, receipt: nil, updatedAt: Date())
+                proposal: proposal, phase: .unknown, receipt: nil, updatedAt: Date(),
+                localDispatchState: "ready")
             try store.save(locked)
             attempt = locked
             message = locked.label
-            let receipt = try await model.commitSettlement(proposal)
-            guard receipt.matches(proposal) else {
-                throw TXSettlementAtomicError.invalidReceipt
-            }
-            var accepted = locked
-            accepted.phase = .accepted
-            accepted.receipt = receipt
-            accepted.updatedAt = Date()
-            try store.save(accepted)
-            attempt = accepted
-            await model.refresh()
-            try confirmReadback(model)
+            model.requestLocalWriteSync()
         } catch {
             message = error.localizedDescription + "；不得使用新操作ID重发"
         }
@@ -70,6 +65,10 @@ final class TXSettlementAtomicCoordinator: ObservableObject {
     func recover(model: LedgerViewModel) async {
         guard !busy, var previous = attempt,
               previous.phase != .confirmed else { return }
+        if previous.localDispatchState != nil {
+            model.requestLocalWriteSync()
+            return
+        }
         busy = true
         defer { busy = false }
         do {
@@ -214,6 +213,10 @@ struct TXSettlementAtomicSubmitView: View {
                 if coordinator.attempt?.phase == .confirmed {
                     Button("完成并返回结算表") { dismiss() }
                         .buttonStyle(.borderedProminent)
+                } else if coordinator.attempt?.localDispatchState != nil {
+                    Text("本机已保存，服务器确认前不计作已结清。")
+                        .font(.caption).foregroundColor(.orange)
+                    Button("返回结算表") { dismiss() }.buttonStyle(.bordered)
                 }
                 // Recover the original operation before any new financial write.
                 SyncFooter()
@@ -221,6 +224,7 @@ struct TXSettlementAtomicSubmitView: View {
         }
         .navigationTitle("结算操作核对")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: model.localWriteSyncRevision) { _ in coordinator.restore(proposal) }
         .task {
             coordinator.restore(proposal)
             if matchingTestBook {

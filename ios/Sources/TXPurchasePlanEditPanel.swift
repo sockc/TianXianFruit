@@ -144,7 +144,7 @@ struct TXPurchasePlanEditPanel: View {
                 Task {
                     let result = await model.v51SubmitPlanEdit(edited,date:order.date,expectedScope:original)
                     working = false
-                    if original == scope { message = result; await verify() }
+                    if original == scope { message = result; if result != TXLedgerV33Proposal.localSavedMessage { await verify() } }
                 }
             }
         }

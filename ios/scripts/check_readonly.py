@@ -386,7 +386,7 @@ atomic_settlement = swift["SettlementAtomicClient.swift"]
 atomic_submit = swift["SettlementAtomicSubmitView.swift"]
 assert "operationLookup" in atomic_settlement
 assert "scope == \"iOS_TEST_\"" in atomic_settlement
-assert "TXSettlementCommitReadback.assessment" in atomic_submit
+assert "TXSettlementCommitReadback.assessment" in atomic_submit and "syncLocalSettlement" in swift["LedgerViewModel.swift"]
 assert "try store.save(locked)" in atomic_submit
 assert "findSettlementOperation" in swift["LedgerViewModel.swift"]
 assert "refreshSettlementCapabilities" in swift["LedgerViewModel.swift"]
@@ -1471,3 +1471,8 @@ assert "queued.localDispatchState = \"ready\"" in swift["LedgerViewModel.swift"]
 assert "sending.localDispatchState = \"sending\"" in swift["LedgerViewModel.swift"]
 assert "try TXLedgerV33Store.sameRequest(stored, p)" in swift["LedgerViewModel.swift"]
 assert "dispatchLocalHistory: true" in swift["LedgerViewModel.swift"]
+
+assert 'localDispatchState: "ready"' in swift["SettlementAtomicSubmitView.swift"]
+assert 'attempt.localDispatchState = "sending"' in swift["LedgerViewModel.swift"]
+assert "try await findSettlementOperation(p)" in swift["LedgerViewModel.swift"]
+assert "TXSettlementCommitReadback.original(p, in: snapshot)" in swift["LedgerViewModel.swift"]

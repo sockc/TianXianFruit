@@ -830,6 +830,8 @@ final class LedgerViewModel: ObservableObject {
             count += try TXBusinessV2Outbox().queued(account: user.username, book: book).count
             count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
             if try TXLedgerV33Store.load(user.username, book)?.localDispatchState != nil { count += 1 }
+            if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book),
+               transfer.localDispatchState != nil, transfer.phase != .confirmed { count += 1 }
             localPendingCount = count
             if count == 0 && !localWriteSyncBusy { localWriteSyncIssue = nil }
         } catch {
@@ -868,7 +870,20 @@ final class LedgerViewModel: ObservableObject {
                 var visitedBusiness = Set<String>()
                 var visitedInventory = Set<String>()
                 var visitedHistory = Set<String>()
+                var visitedSettlement = Set<String>()
                 while sameScope() {
+                    if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book.id),
+                       transfer.localDispatchState != nil, transfer.phase != .confirmed,
+                       !visitedSettlement.contains(transfer.proposal.id) {
+                        visitedSettlement.insert(transfer.proposal.id)
+                        do {
+                            try await self.syncLocalSettlement(transfer, token: token)
+                        } catch {
+                            if sameScope() { self.localWriteSyncIssue = "结算 " + transfer.proposal.date + "：原登记请求已保留，" + error.localizedDescription }
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        continue
+                    }
                     if let history = try TXLedgerV33Store.load(user.username, book.id),
                        history.localDispatchState != nil,
                        !visitedHistory.contains(history.body.operation_id) {
@@ -997,6 +1012,60 @@ final class LedgerViewModel: ObservableObject {
         }
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try outbox.removeQueued(intent, verified: true)
+    }
+
+    /// Only the original confirmed-by-user single-transfer registration is
+    /// dispatched once. Unknown results use GET; no auto-generated transfer.
+    private func syncLocalSettlement(_ original: TXSettlementCommitAttempt, token: String) async throws {
+        let p = original.proposal
+        @MainActor func scoped() -> Bool {
+            accessToken == token && account?.username.lowercased() == p.account.lowercased() &&
+                selectedBookID?.lowercased() == p.bookID.lowercased() && v34LocalCandidate
+        }
+        guard scoped(), original.localDispatchState != nil, original.localDispatchValid else {
+            throw TXSettlementAtomicError.scope
+        }
+        let store = try TXSettlementCommitStore()
+        var attempt = original
+        let receipt: TXSettlementCommitReceipt
+        if attempt.localDispatchState == "ready" {
+            let before = lastSyncAt
+            await refresh()
+            guard scoped(), errorMessage == nil, let after = lastSyncAt, before == nil || after > before!,
+                  !v33HasPending, TXSettlementCommitReadback.original(p, in: snapshot),
+                  let saved = try store.load(account: p.account, book: p.bookID),
+                  saved.localDispatchState == "ready", saved.proposal == p else {
+                throw TXSettlementAtomicError.stale
+            }
+            attempt.localDispatchState = "sending"
+            attempt.updatedAt = Date()
+            try store.save(attempt)
+            receipt = try await commitSettlement(p)
+        } else if let saved = attempt.receipt {
+            receipt = saved
+        } else {
+            guard let found = try await findSettlementOperation(p) else {
+                throw TXSettlementAtomicError.unknown
+            }
+            receipt = found
+        }
+        guard scoped(), receipt.matches(p) else { throw TXSettlementAtomicError.invalidReceipt }
+        attempt.phase = .accepted
+        attempt.receipt = receipt
+        attempt.updatedAt = Date()
+        try store.save(attempt)
+        await refresh()
+        guard scoped() else { throw TXSettlementAtomicError.scope }
+        if errorMessage == nil, TXSettlementCommitReadback.assessment(p, receipt: receipt, snap: snapshot, cursor: currentCursor) == .waitingForSync {
+            await refresh(forceFull: true)
+        }
+        guard scoped() else { throw TXSettlementAtomicError.scope }
+        let assessment = TXSettlementCommitReadback.assessment(p, receipt: receipt, snap: snapshot, cursor: currentCursor)
+        guard assessment == .verified else { throw CloudAPIError(status: 0, message: assessment.explanation) }
+        attempt.phase = .confirmed
+        attempt.localDispatchState = nil
+        attempt.updatedAt = Date()
+        try store.save(attempt)
     }
 
     private func syncLocalInventory(date: String, account user: Account, book: CloudBook, token: String) async throws {

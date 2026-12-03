@@ -204,7 +204,7 @@ struct TXPurchaseItemsPanel: View {
                     Task {
                         let result = await model.v52SubmitPurchaseItems(edited,date:order.date,expectedScope:original,preservingStock:stockMode)
                         working = false
-                        if original == scope { message = result; await verify() }
+                        if original == scope { message = result; if result != TXLedgerV33Proposal.localSavedMessage { await verify() } }
                     }
                 }
             }

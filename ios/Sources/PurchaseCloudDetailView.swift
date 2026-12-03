@@ -115,7 +115,7 @@ struct PurchaseCloudDetailView: View {
         Task {
             let result = await model.v43SubmitPurchaseHistory(target, date: currentOrder.date, expectedScope: originalScope)
             deletingOrder = false
-            if originalScope == scope { historyMessage = result; await checkHistory() }
+            if originalScope == scope { historyMessage = result; if result != TXLedgerV33Proposal.localSavedMessage { await checkHistory() } }
         }
     }
     private var detail: CloudPurchaseDetail {
@@ -266,7 +266,7 @@ struct PurchaseCloudDetailView: View {
                     guard historyAllowed, original == scope, value.action != "delete" || historyDeleteAllowed else { return }
                     Task {
                         let result = await model.v43SubmitPurchaseHistory(value, date: order.date, expectedScope: original)
-                        if original == scope { historyMessage = result; await checkHistory() }
+                        if original == scope { historyMessage = result; if result != TXLedgerV33Proposal.localSavedMessage { await checkHistory() } }
                     }
                 }
             }

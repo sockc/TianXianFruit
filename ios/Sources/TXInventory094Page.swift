@@ -156,7 +156,7 @@ struct TXInventory094Page: View {
             try TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)
             model.refreshLocalWriteStatus()
         } catch {
-            error = "库存已保存本机，但自动同步队列保存失败，请手动同步"
+            self.error = "库存已保存本机，但自动同步队列保存失败，请手动同步"
             return
         }
         autosaveDelay = Task { @MainActor in
