@@ -1261,3 +1261,19 @@ assert 'historicalNames[id]?.contains(name) != true' in swift["TXFundDataAdapter
 assert 'historicalNames[id]?.contains(name) != true' in swift["TXDailySettlement092.swift"]
 assert 'isDisjoint(with: historical)' in swift["CloudModels.swift"]
 print("V63 historical label validation retains numeric identity checks PASS")
+
+# Build 133: date tap and drag are mutually exclusive. Keep date changes
+# behind the same guarded binding; the primary settlement page only opens
+# already persisted DAILY transfers via the pre-existing operation path.
+daybar133 = swift["AndroidStyleShell.swift"].split("struct TXDayBar: View {", 1)[1].split("struct TXPageDateHeader", 1)[0]
+assert ".exclusively(before: TapGesture())" in daybar133
+assert "case .first(let value):" in daybar133 and "case .second:" in daybar133
+assert "DragGesture(minimumDistance: 10)" in daybar133
+assert daybar133.count("showCalendar = true") == 1
+assert ".accessibilityAction { openCalendar() }" in daybar133
+assert 'guard BusinessDates.key(next) != BusinessDates.key(date)' in daybar133
+assert 'SettlementTransferDetailRow(item: item, compact: true)' in settlement_ui
+assert '$0.date == endDate && $0.kind.uppercased() == "DAILY"' in settlement_ui
+assert "TXSettlementPreparationPolicy.canEditSavedTransfer(" in settlement_ui
+assert (root.parent / "Tests" / "TXDateGesture133Tests.swift").exists()
+print("Build 133 exclusive date gesture and persisted DAILY transfer entry PASS")
