@@ -228,9 +228,16 @@ struct TXHomeReadout {
             let id = snapshot.records["store_daily_record|" + row.id]?.payload["store_sync_id"]?.text ?? ""
             return id.isEmpty ? "legacy:" + row.storeName : "id:" + id
         }
-        rankings = Array(grouped.map { id, rows in
-            Ranking(id: id, name: rows.first?.storeName ?? "未知位置",
-                    amount: rows.reduce(0) { $0 + $1.revenue })
-        }.sorted { $0.amount == $1.amount ? $0.id < $1.id : $0.amount > $1.amount }.prefix(3))
+        var totals: [Ranking] = []
+        for (id, rows) in grouped {
+            let amount: Double = rows.reduce(0.0) { total, row in total + row.revenue }
+            let name = rows.first?.storeName ?? "未知位置"
+            totals.append(Ranking(id: id, name: name, amount: amount))
+        }
+        totals.sort { lhs, rhs in
+            if lhs.amount == rhs.amount { return lhs.id < rhs.id }
+            return lhs.amount > rhs.amount
+        }
+        rankings = Array(totals.prefix(3))
     }
 }
