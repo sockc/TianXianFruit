@@ -35,6 +35,34 @@ internal object OvernightReceiptAuditPolicy {
         s != null && listOf(s.amount("WECHAT"), s.amount("ALIPAY"),
             s.amount("CASH")).any { (it ?: 0.0) > 0.005 }
 
+    /** Clear a pending marker only when the exact original saved totals and
+     * current projection both agree with one authoritative sale. No writes
+     * to sales, no inference from legacy net values, no cross-position guess.
+     */
+    fun automaticallyVerifiedCollectors(
+        date: String,
+        sales: List<OvernightCollectorSale>,
+        mornings: List<OvernightReceiptSnapshot>,
+        drafts: List<NaturalDayReceiptDraft>,
+        pendingCollectors: Set<Long>
+    ): Set<Long> {
+        if (runCatching { LocalDate.parse(date) }.isFailure) return emptySet()
+        fun equal(a: Double?, b: Double): Boolean =
+            a != null && a.isFinite() && b.isFinite() && abs(a - b) < 0.005
+        return pendingCollectors.filter { partner ->
+            val sale = sales.filter { it.partnerId == partner }.singleOrNull()
+                ?: return@filter false
+            val source = drafts.filter { it.businessDate == date && it.partnerId == partner }
+                .singleOrNull() ?: return@filter false
+            if (sale.storeId != source.storeId ||
+                OvernightReceiptDeletionPolicy.isClearedNatural(source)) return@filter false
+            val adjusted = OvernightReceiptPolicy.adjustment(source, mornings) ?: return@filter false
+            equal(source.savedWechat, sale.wechat) && equal(source.savedAlipay, sale.alipay) &&
+                equal(source.savedCash, sale.cash) && equal(adjusted.adjustedWechat, sale.wechat) &&
+                equal(adjusted.adjustedAlipay, sale.alipay) && equal(adjusted.adjustedCash, sale.cash)
+        }.toSet()
+    }
+
     fun inspect(
         date: String,
         sales: List<OvernightCollectorSale>,
@@ -74,7 +102,7 @@ internal object OvernightReceiptAuditPolicy {
             }
             if (partner in pendingCollectors) {
                 flag(OvernightReviewReason.MORNING_CHANGED, activeStores,
-                    "凌晨收款曾补录或修改，已保存营业额需要人工核对")
+                    "凌晨收款有变化，已保存营业额尚未通过自动核验")
             }
             if (source != null && (cleared || source.storeId !in activeStores) &&
                 hasMorning) {
