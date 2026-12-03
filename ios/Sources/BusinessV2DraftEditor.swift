@@ -821,9 +821,11 @@ private struct TXBusinessV2CollectorEditor: View {
         Button {
             if !line.replaceFollowing { changeFollowing(true) }
         } label: {
-            Text(amount.map(BusinessCommitPolicy.money) ?? "—")
-                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 28)
+            Text(amount.map(BusinessCommitPolicy.money) ?? "录入")
+                .font(.caption.monospacedDigit())
+                .foregroundColor(sourceMatches ? TXTheme.primary : .secondary)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!sourceMatches)
             .accessibilityLabel(channel + "本次凌晨收款，点击录入")
@@ -917,6 +919,9 @@ private struct TXBusinessV2CollectorEditor: View {
                         Text("留空=未登记，输入0=登记零；保存时自动计入营业额。").font(.caption2).foregroundColor(.secondary)
                     }
                 }
+            } else {
+                Text(line.partner.isEmpty ? "选择收款人后录入凌晨收款" : "凌晨收款 · 正在核对来源，暂不能录入")
+                    .font(.caption2).foregroundColor(.secondary)
             }
         }
         .onChange(of: line.partner) { _ in
