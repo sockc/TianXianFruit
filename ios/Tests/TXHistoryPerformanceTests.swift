@@ -6,14 +6,16 @@ final class TXHistoryPerformanceTests: XCTestCase {
         let name = "history-book-tests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let first = CloudBook(id: "a", name: "A", role: "OWNER", deleted: nil, purged: nil)
-        let second = CloudBook(id: "b", name: "B", role: "OWNER", deleted: nil, purged: nil)
+        let first = CloudBook(id: "a", name: "A", role: "OWNER", deleted: false, purged: false)
+        let second = CloudBook(id: "b", name: "B", role: "OWNER", deleted: false, purged: false)
         TXLastBookPreference.save("b", account: "owner-a", defaults: defaults)
         XCTAssertEqual(TXLastBookPreference.load(account: "owner-a", defaults: defaults), "b")
         XCTAssertNil(TXLastBookPreference.load(account: "owner-b", defaults: defaults))
         XCTAssertEqual(TXLastBookPreference.choose(books: [first, second], preferred: "b"), "b")
         XCTAssertEqual(TXLastBookPreference.choose(books: [first], preferred: "b"), "a")
         XCTAssertNil(TXLastBookPreference.choose(books: [], preferred: "b"))
+        let deleted = CloudBook(id: "b", name: "B", role: "OWNER", deleted: true, purged: false)
+        XCTAssertEqual(TXLastBookPreference.choose(books: [first, deleted], preferred: "b"), "a")
     }
 
     func testSharedPurchaseIndexPreservesIdentityAndAmountChecks() throws {
