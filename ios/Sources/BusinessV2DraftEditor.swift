@@ -375,6 +375,19 @@ struct TXBusinessV2DraftEditor: View {
         } catch { message = error.localizedDescription }
     }
 
+    private func autoRefreshSourcesIfNeeded() async {
+        guard loaded, permitted, storageError == nil, !sourcesReady,
+              !attemptedAutomaticSourceRefresh, reserved == nil, billPlan == nil,
+              billReserved == nil, !model.isUsingCachedAuthorization,
+              !model.isBusy, !model.isCustomerBusy, !working else { return }
+        attemptedAutomaticSourceRefresh = true
+        // Read-only synchronization; never request write capabilities here.
+        if model.lastSyncAt == nil || model.errorMessage != nil { await model.refresh() }
+        guard permitted, !Task.isCancelled else { return }
+        await model.refreshCustomer()
+        bindInitialSources()
+    }
+
     private func refreshSources() async {
         guard !working, permitted else { return }
         await model.refresh()
@@ -686,16 +699,12 @@ struct TXBusinessV2DraftEditor: View {
     private var observedContent: some View {
         editorContent
             .onAppear(perform: load)
-            .task(id: loaded) {
-                guard loaded, permitted, storageError == nil, !sourcesReady, !attemptedAutomaticSourceRefresh,
-                      reserved == nil, billPlan == nil, billReserved == nil,
-                      !model.isUsingCachedAuthorization, !model.isBusy, !model.isCustomerBusy else { return }
-                attemptedAutomaticSourceRefresh = true
-                // Read-only sync, not a permission recheck or a financial write.
-                if model.lastSyncAt == nil || model.errorMessage != nil { await model.refresh() }
-                guard permitted, !Task.isCancelled else { return }
-                await model.refreshCustomer()
-                bindInitialSources()
+            .task(id: loaded) { await autoRefreshSourcesIfNeeded() }
+            .onChange(of: model.isBusy) { busy in
+                if !busy { Task { await autoRefreshSourcesIfNeeded() } }
+            }
+            .onChange(of: model.isCustomerBusy) { busy in
+                if !busy { Task { await autoRefreshSourcesIfNeeded() } }
             }
             .onChange(of: draft) { _ in prepared = nil; billPrepared = nil; message = "" }
             .onChange(of: draft.collectors.map(\.partner)) { _ in bindInitialSources() }
