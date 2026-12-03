@@ -1169,7 +1169,8 @@ assert "selectedAndPreviousDays(" in history128
 assert "CloudPurchaseDetail(order: order, snapshot: model.snapshot)" in history128
 assert "ForEach(detail.items)" in history128
 assert "detail.status != .matched" in history128
-assert 'accessibilityHint("打开订单操作")' in history128
+assert 'accessibilityHint("点击编辑，长按删除")' in history128
+assert '.txHistoryPress(canDelete: canDelete, edit: { open(.edit) }, delete: { open(.delete) })' in history128
 print("Build 127 inline daily purchases and compact non-destructive business recovery PASS")
 
 assert 'input("重量", value: $line.unitWeightJin)' in purchase_editor_ui
