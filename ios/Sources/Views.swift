@@ -82,15 +82,6 @@ private struct DashboardView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                if let issue = model.localWriteSyncIssue {
-                    HStack(spacing: 8) {
-                        Label(issue, systemImage: "exclamationmark.icloud")
-                            .font(.caption2).foregroundColor(.orange)
-                        Spacer(minLength: 4)
-                        Button("重试") { model.requestLocalWriteSync() }
-                            .font(.caption.bold()).disabled(model.localWriteSyncBusy)
-                    }.padding(.horizontal, 9).padding(.vertical, 5)
-                }
                 Group {
                     switch selectedTab {
                     case .home: HomePage(selectedTab: $selectedTab)
@@ -103,6 +94,23 @@ private struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !keyboardVisible {
+                    if model.localPendingCount > 0 || model.localWriteSyncIssue != nil {
+                        HStack(spacing: 6) {
+                            if let issue = model.localWriteSyncIssue {
+                                Label(issue, systemImage: "exclamationmark.icloud")
+                                    .font(.caption2).foregroundColor(.orange).lineLimit(2)
+                            } else {
+                                Label("本机已保存 · \(model.localPendingCount) 项待同步",
+                                      systemImage: "icloud.and.arrow.up")
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if model.localWriteSyncIssue != nil {
+                                Button("重试") { model.requestLocalWriteSync() }
+                                    .font(.caption.bold()).disabled(model.localWriteSyncBusy)
+                            }
+                        }.padding(.horizontal, 9).padding(.vertical, 5)
+                    }
                     TXMainNavigationBar(selected: $selectedTab)
                         .disabled(model.inlineLedgerEditing)
                 }

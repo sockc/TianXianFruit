@@ -1220,7 +1220,7 @@ assert "model.v42SubmitManagement(rules: values" in rule130
 inventory130 = swift["TXInventory094Page.swift"]
 assert "showInventorySummary" in inventory130 and "stockFilter" in inventory130
 assert "queueAutosave()" in inventory130 and "TXInventory094DraftStore.save(next, scope: scope)" in inventory130
-assert "originalRevision: originalRevision, currentRevision: revision" in inventory130
+assert "TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)" in inventory130
 print("Build 130 compact master and inventory UI, guarded inline ratios PASS")
 
 # Build 131: analytics use only observed transactions and saved accounting records.
@@ -1458,4 +1458,8 @@ assert "queued.localPlanOnly = true" in swift["LedgerViewModel.swift"]
 assert "guard draft.localPlanOnly != true" in swift["LedgerViewModel.swift"]
 assert "intent.localPlanStarted = true" in swift["LedgerViewModel.swift"]
 assert "intent.localPlanConfirmed = true" in swift["LedgerViewModel.swift"]
-assert "storedPlan != nil || p.body.finance_proof != nil" in swift["LedgerViewModel.swift"]
+assert "queryOnly || storedPlan != nil || p.body.finance_proof != nil" in swift["LedgerViewModel.swift"]
+
+assert "queryOnly: true" in swift["LedgerViewModel.swift"]
+assert "localPendingCount" in swift["Views.swift"]
+assert "if count == 0 && !localWriteSyncBusy" in swift["LedgerViewModel.swift"]

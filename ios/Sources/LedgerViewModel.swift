@@ -58,6 +58,8 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var localWriteSyncBusy = false
     @Published private(set) var localWriteSyncIssue: String?
     @Published private(set) var localWriteSyncRevision = 0
+    @Published private(set) var localInventorySyncRevision = 0
+    @Published private(set) var localPendingCount = 0
     private var localWriteWorkerID: UUID?
     // Memory-only presentation permissions; live write checks remain mandatory.
     @Published private(set) var permissionRevision = 0
@@ -740,6 +742,7 @@ final class LedgerViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+        refreshLocalWriteStatus()
     }
 
     func restoreSession() async {
@@ -812,8 +815,30 @@ final class LedgerViewModel: ObservableObject {
     /// The worker belongs to the account-scoped model, not to a page.
     /// Only explicitly saved new drafts are eligible; older drafts do not
     /// become new orders on upgrade. All writes use the existing atomic API.
+    func refreshLocalWriteStatus() {
+        guard let user = account, let book = selectedBookID else {
+            localPendingCount = 0
+            return
+        }
+        do {
+            let store = try PurchaseWorkspaceStore()
+            let drafts = try store.load(account: user.username, bookID: book)
+            var count = 0
+            for draft in drafts where draft.autoSyncRequested == true && draft.localPlanConfirmed != true {
+                if try store.attempt(id: draft.id, account: user.username, bookID: book)?.phase != .confirmed { count += 1 }
+            }
+            count += try TXBusinessV2Outbox().queued(account: user.username, book: book).count
+            count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
+            localPendingCount = count
+            if count == 0 && !localWriteSyncBusy { localWriteSyncIssue = nil }
+        } catch {
+            localWriteSyncIssue = "本机待同步队列读取失败，保留原记录：" + error.localizedDescription
+        }
+    }
+
     func requestLocalWriteSync() {
-        guard localWriteWorkerID == nil, !restoring, !sessionVerificationPending,
+        refreshLocalWriteStatus()
+        guard localPendingCount > 0, localWriteWorkerID == nil, !restoring, !sessionVerificationPending,
               !isUsingCachedAuthorization, !isBusy, !isCustomerBusy,
               !isPurchaseCommitBusy, !isBusinessCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
               let user = account, let book = selectedBook, let token = accessToken,
@@ -821,7 +846,6 @@ final class LedgerViewModel: ObservableObject {
         let worker = UUID()
         localWriteWorkerID = worker
         localWriteSyncBusy = true
-        localWriteSyncIssue = nil
         Task { @MainActor in
             @MainActor func sameScope() -> Bool {
                 self.localWriteWorkerID == worker && self.accessToken == token &&
@@ -832,6 +856,7 @@ final class LedgerViewModel: ObservableObject {
                 if self.localWriteWorkerID == worker {
                     self.localWriteWorkerID = nil
                     self.localWriteSyncBusy = false
+                    self.refreshLocalWriteStatus()
                     self.localWriteSyncRevision += 1
                 }
             }
@@ -840,13 +865,25 @@ final class LedgerViewModel: ObservableObject {
                 let businessOutbox = try TXBusinessV2Outbox()
                 var visited = Set<String>()
                 var visitedBusiness = Set<String>()
+                var visitedInventory = Set<String>()
                 while sameScope() {
                     let candidates = try store.load(account: user.username, bookID: book.id)
                     guard let draft = candidates.first(where: {
                         $0.autoSyncRequested == true && $0.localPlanConfirmed != true && !visited.contains($0.id)
                     }) else {
                         guard let intent = try businessOutbox.queued(account: user.username, book: book.id)
-                            .first(where: { !visitedBusiness.contains($0.scope.id) }) else { break }
+                            .first(where: { !visitedBusiness.contains($0.scope.id) }) else {
+                            guard let date = try TXInventoryLocalSyncStore.dates(account: user.username, book: book.id)
+                                .first(where: { !visitedInventory.contains($0) }) else { break }
+                            visitedInventory.insert(date)
+                            do {
+                                try await self.syncLocalInventory(date: date, account: user, book: book, token: token)
+                            } catch {
+                                if sameScope() { self.localWriteSyncIssue = "库存 " + date + "：已保存本机，" + error.localizedDescription }
+                            }
+                            if sameScope() { self.localInventorySyncRevision += 1 }
+                            continue
+                        }
                         visitedBusiness.insert(intent.scope.id)
                         do {
                             try await self.syncQueuedBusiness(intent, outbox: businessOutbox, token: token)
@@ -946,6 +983,43 @@ final class LedgerViewModel: ObservableObject {
         }
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try outbox.removeQueued(intent, verified: true)
+    }
+
+    private func syncLocalInventory(date: String, account user: Account, book: CloudBook, token: String) async throws {
+        guard accessToken == token, account?.username == user.username, selectedBookID == book.id,
+              cachedV33Allows("inventory_auto") else { throw TXSettlementAtomicError.unavailable }
+        let scope = [user.username, book.id, date].joined(separator: "|")
+        let result: String
+        if let pending = try TXLedgerV33Store.load(user.username, book.id) {
+            guard pending.feature == "inventory", pending.scope == scope else { throw TXSettlementAtomicError.locked }
+            // The automatic worker only queries the original operation.
+            result = try await v33Run(pending, recovering: true, automatic: true, queryOnly: true)
+        } else {
+            let stocks = try TXInventory094DraftStore.load(scope: scope)
+            let prices = try TXInventory095PriceStore.load(scope: scope)
+            if stocks.isEmpty && prices.isEmpty {
+                try TXInventoryLocalSyncStore.set(date: date, account: user.username, book: book.id, pending: false)
+                return
+            }
+            let before = lastSyncAt
+            await refresh()
+            guard accessToken == token, account?.username == user.username, selectedBookID == book.id,
+                  errorMessage == nil, let after = lastSyncAt, before == nil || after > before!
+            else { throw TXSettlementAtomicError.stale }
+            result = await v33SubmitInventory(date: date, automatic: true, expectedScope: scope, expectedCursor: currentCursor)
+        }
+        guard result == "服务端提交成功，已同步核对全部变更记录" else {
+            throw CloudAPIError(status: 0, message: result)
+        }
+        guard accessToken == token, account?.username == user.username, selectedBookID == book.id else {
+            throw TXSettlementAtomicError.scope
+        }
+        if try TXInventory094DraftStore.load(scope: scope).isEmpty,
+           try TXInventory095PriceStore.load(scope: scope).isEmpty {
+            try TXInventoryLocalSyncStore.set(date: date, account: user.username, book: book.id, pending: false)
+        } else {
+            throw CloudAPIError(status: 409, message: "部分库存草稿仍待核对，未覆盖异常商品")
+        }
     }
 
     /// Local plan creation is a separate intent, never a purchase order.
@@ -1075,8 +1149,13 @@ final class LedgerViewModel: ObservableObject {
         attempt.phase = .accepted; attempt.receipt = receipt; attempt.updatedAt = Date()
         try store.updateAttempt(attempt, account: user.username, bookID: book.id)
         try requireScope()
-        await refresh(forceFull: true)
+        await refresh()
         try requireScope()
+        if errorMessage == nil, !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+            records: Array(snapshot.records.values)) {
+            await refresh(forceFull: true)
+            try requireScope()
+        }
         guard errorMessage == nil, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
             records: Array(snapshot.records.values)) else {
             throw CloudAPIError(status: 0, message: "原采购回执已保存，云端明细等待核对")
@@ -1206,6 +1285,7 @@ final class LedgerViewModel: ObservableObject {
         localWriteWorkerID = nil
         localWriteSyncBusy = false
         localWriteSyncIssue = nil
+        localPendingCount = 0
         clearSessionPermissions()
         purchaseCommitError = nil
         inlinePurchaseEditing = false
@@ -1978,7 +2058,7 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
     private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false,
-                        queuedLocalPlan: PurchaseWorkspaceDraft? = nil) async throws -> String {
+                        queuedLocalPlan: PurchaseWorkspaceDraft? = nil, queryOnly: Bool = false) async throws -> String {
         guard !isLedgerV33Busy, !isBusy, !isSettlementCommitBusy,
               !isBusinessCommitBusy, !isPurchaseCommitBusy, v33Authorized,
               let token = accessToken, let name = account?.username, let book = selectedBookID,
@@ -2040,7 +2120,7 @@ extension LedgerViewModel {
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (storedPlan != nil || p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (queryOnly || storedPlan != nil || p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {

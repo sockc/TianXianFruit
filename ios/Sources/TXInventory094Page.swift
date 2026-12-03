@@ -39,6 +39,35 @@ enum TXInventory094DraftStore {
     }
 }
 
+/// Only newly and explicitly saved stock/price edits may be resumed
+/// automatically. Old drafts are not silently enrolled on upgrade.
+enum TXInventoryLocalSyncStore {
+    private static func url(account: String, book: String) throws -> URL {
+        try TXInventory094DraftStore.url(scope: "inventory-auto-intents|" + account + "|" + book)
+    }
+
+    static func dates(account: String, book: String) throws -> [String] {
+        let file = try url(account: account, book: book)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let dates = try JSONDecoder().decode([String].self, from: Data(contentsOf: file))
+        guard Set(dates).count == dates.count, dates.allSatisfy({
+            guard let date = BusinessDates.parse($0) else { return false }
+            return BusinessDates.key(date) == $0
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        return dates
+    }
+
+    static func set(date: String, account: String, book: String, pending: Bool) throws {
+        guard let parsed = BusinessDates.parse(date), BusinessDates.key(parsed) == date else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        var values = Set(try dates(account: account, book: book))
+        if pending { values.insert(date) } else { values.remove(date) }
+        try JSONEncoder().encode(values.sorted()).write(to: url(account: account, book: book),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
 struct TXInventory094Page: View {
     @EnvironmentObject private var model: LedgerViewModel
     private var day: Date { model.workDate }
@@ -108,39 +137,33 @@ struct TXInventory094Page: View {
             drafts = try TXInventory094DraftStore.load(scope: scope)
             prices = try TXInventory095PriceStore.load(scope: scope)
             loadedScope = scope; storageOK = true
-            freshAutosaveSession = drafts.isEmpty && prices.isEmpty
+            let alreadyQueued = try TXInventoryLocalSyncStore.dates(
+                account: model.account?.username ?? "", book: model.selectedBookID ?? "").contains(date)
+            freshAutosaveSession = (drafts.isEmpty && prices.isEmpty) || alreadyQueued
         } catch { self.error = "本地库存或价格草稿读取失败，已禁用编辑；原文件未覆盖" }
         loadedRevision = revision
         report = model.lastSyncAt == nil ? nil :
             TXInventory094Policy.evaluate(model.snapshot, date: date, prices: prices)
     }
 
-    /// Only fresh edits schedule auto-submit. Existing drafts restored from disk
-    /// are never silently uploaded. Delay is cancellable; the durable operation
-    /// itself is not attached to a view task, so navigation cannot cancel it.
+    /// Persist the opt-in before any delay, so leaving the page or closing
+    /// the app cannot silently discard the scheduled sync.
     private func queueAutosave() {
         autosaveDelay?.cancel()
-        guard autoEnabled, freshAutosaveSession, editable else { return }
-        let originalScope = scope, originalRevision = revision
-        let originalDate = date, cursor = model.currentCursor
+        guard autoEnabled, freshAutosaveSession, editable,
+              let account = model.account?.username, let book = model.selectedBookID else { return }
+        do {
+            try TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)
+            model.refreshLocalWriteStatus()
+        } catch {
+            error = "库存已保存本机，但自动同步队列保存失败，请手动同步"
+            return
+        }
         autosaveDelay = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 1_500_000_000) }
             catch { return }
-            guard !Task.isCancelled, TXLedgerV33AutosavePolicy.canSubmit(enabled: autoEnabled,
-                  fresh: freshAutosaveSession, originalScope: originalScope, currentScope: scope,
-                  originalRevision: originalRevision, currentRevision: revision,
-                  editable: editable, busy: model.isBusy || model.isLedgerV33Busy,
-                  pending: model.v33HasPending),
-                  !model.isLedgerV33Busy, !model.v33HasPending else { return }
-            // Do not cancel an already submitted operation when the view
-            // disappears or the cursor advances during readback.
-            Task { @MainActor in
-                let result = await model.v33SubmitInventory(date: originalDate, automatic: true,
-                    expectedScope: originalScope, expectedCursor: cursor)
-                guard scope == originalScope else { return }
-                reload()
-                autoMessage = result
-            }
+            guard !Task.isCancelled else { return }
+            model.requestLocalWriteSync()
         }
     }
 
@@ -358,7 +381,13 @@ struct TXInventory094Page: View {
             autosaveDelay?.cancel(); autoMessage = ""; autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
             stockFilter = "全部"; search = ""; showSearch = false; showInventorySummary = false
         }
-        .onDisappear { autosaveDelay?.cancel() }
+        .onChange(of: model.localInventorySyncRevision) { _ in
+            reload()
+        }
+        .onDisappear {
+            autosaveDelay?.cancel()
+            model.requestLocalWriteSync()
+        }
         .sheet(item: $priceEditor) { row in
             TXInventory095PriceEditor(row: row, date: date, revision: revision,
                 onSave: savePrice)
