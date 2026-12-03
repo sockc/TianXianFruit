@@ -76,9 +76,6 @@ private struct DashboardView: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                if selectedTab == .home {
-                    compactBookBar
-                }
                 Group {
                     switch selectedTab {
                     case .home: HomePage(selectedTab: $selectedTab)
@@ -115,95 +112,159 @@ private struct DashboardView: View {
         .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
     }
 
-    private var compactBookBar: some View {
-        HStack(spacing: 9) {
-            if model.books.count > 1 {
-                Picker("账本", selection: Binding(
-                    get: { model.selectedBookID ?? "" },
-                    set: { model.selectBook($0) }
-                )) {
-                    ForEach(model.books) { Text($0.name).tag($0.id) }
-                }
-                .pickerStyle(.menu)
-                .font(.subheadline.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .disabled(model.inlineLedgerEditing || model.isBusy || model.isCustomerBusy)
-            } else {
-                Text(model.selectedBook?.name ?? "无可用账本")
-                    .font(.subheadline.bold())
-                    .lineLimit(1)
-            }
-            if model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
-                Text("测试账本")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(.orange)
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.12),
-                                in: Capsule())
-            }
-            Spacer(minLength: 4)
-
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 40)
-        .background(Color(UIColor.systemGroupedBackground))
-        .overlay(alignment: .bottom) { Divider() }
-    }
 }
 
 private struct HomePage: View {
     @EnvironmentObject private var model: LedgerViewModel
     @Binding var selectedTab: TXMainTab
-
-    private func coreAction(_ name: String, _ subtitle: String, _ symbol: String,
-                            to tab: TXMainTab) -> some View {
-        Button {
-            selectedTab = tab
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundColor(TXTheme.primary)
-                Text(name).font(.subheadline.bold()).foregroundColor(.primary)
-                Text(subtitle).font(.system(size: 10))
-                    .foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .frame(maxWidth: .infinity, minHeight: 60)
-            .background(Color(UIColor.secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var coreOperations: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("日常操作").font(.headline)
-            HStack(spacing: 8) {
-                coreAction("营业", "录入收款", "square.and.pencil", to: .business)
-                coreAction("采购", "商品采购", "cart", to: .purchase)
-                coreAction("库存", "库存盘点", "shippingbox", to: .inventory)
-                coreAction("结算", "资金结算", "checkmark.circle", to: .settlement)
-            }
-        }
-    }
-
+    @State private var preferences = TXHomePreferences()
+    @State private var loadedPreferencesKey = ""
+    @State private var settingsRequest: SettingsRequest?
     @State private var profitReport: TXInventory096Analysis.Report?
+    @State private var readout: TXHomeReadout?
     @State private var profitReportKey = ""
+    private struct SettingsRequest: Identifiable {
+        let id: String
+        let draft: TXHomePreferences
+    }
+
+    private var preferenceKey: String {
+        guard let account = model.account?.username, let book = model.selectedBookID else { return "" }
+        return TXHomePreferences.key(account: account, book: book)
+    }
+    private var display: TXHomePreferences {
+        loadedPreferencesKey == preferenceKey ? preferences : TXHomePreferences()
+    }
     private var today: String { BusinessDates.key(model.workDate) }
-    private var week: [StoreDailyRow] { model.snapshot.sales(since: BusinessDates.daysAgo(6, from: model.workDate), until: today) }
     private var reportKey: String { [model.account?.username ?? "", model.selectedBookID ?? "", today, String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0)].joined(separator: "|") }
     private var report: TXInventory096Analysis.Report? { profitReportKey == reportKey ? profitReport : nil }
+    private var currentReadout: TXHomeReadout? { profitReportKey == reportKey ? readout : nil }
     private var estimate: String {
         guard let r = report else { return "—" }
         if !r.issues.isEmpty { return "待核对" }
         if !r.hasAvailable { return "—" }
-        if r.missingAvailable > 0 { return "缺\(r.missingAvailable)项" }
+        if r.missingAvailable > 0 { return "缺资料\(r.missingAvailable)种" }
         return r.knownAvailable.formatted(.number.precision(.fractionLength(0)))
     }
-    private func money(_ n: Double) -> String { n.formatted(.number.precision(.fractionLength(2))) }
-    private var daily: [StoreDailyRow] { model.snapshot.sales(since: today, until: today) }
+    private func money(_ n: Double) -> String { n.formatted(.number.precision(.fractionLength(0...2))) }
+
+    private func showSettings() {
+        guard !preferenceKey.isEmpty, !model.inlineLedgerEditing else { return }
+        settingsRequest = SettingsRequest(id: preferenceKey, draft: display)
+    }
+
+    private var brandHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(model.books.filter(\.isAvailable)) { book in
+                        Button { model.selectBook(book.id) } label: {
+                            if model.selectedBookID == book.id {
+                                Label(book.name, systemImage: "checkmark")
+                            } else { Text(book.name) }
+                        }
+                    }
+                } label: {
+                    Label(model.selectedBook?.name ?? "无可用账本", systemImage: "book.closed")
+                        .font(.caption.bold()).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .disabled(model.inlineLedgerEditing || model.isBusy || model.isCustomerBusy)
+                if model.selectedBook?.name.hasPrefix("iOS_TEST_") == true {
+                    Text("测试账本").font(.caption2.bold()).foregroundColor(.yellow)
+                }
+                Spacer(minLength: 4)
+                Button(action: showSettings) { Image(systemName: "gearshape").font(.title3).padding(4) }
+                    .accessibilityLabel("首页设置").disabled(preferenceKey.isEmpty)
+            }
+            Text(display.title).font(.system(size: 24, weight: .bold)).lineLimit(1).minimumScaleFactor(0.65)
+            if !display.subtitle.isEmpty {
+                Text(display.subtitle).font(.caption).lineLimit(2)
+            }
+            HStack {
+                Spacer()
+                if display.fruitIcons { Text("🍇🍊🍓").font(.subheadline) }
+                if !display.tagline.isEmpty { Text(display.tagline).font(.caption2).lineLimit(1) }
+            }
+        }
+        .foregroundColor(.white).tint(.white)
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .background {
+            GeometryReader { geometry in
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.04, green: 0.43, blue: 0.23),
+                        Color(red: 0.08, green: 0.56, blue: 0.32)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if let bytes = display.background, let image = UIImage(data: bytes) {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                        Color.black.opacity(0.32)
+                    }
+                }
+            }
+        }.clipped()
+    }
+
+    private func customerCounts(_ summary: TXHomeReadout) -> some View {
+        let total = summary.newCustomers.flatMap { a in summary.oldCustomers.map { a + $0 } }
+        return HStack(spacing: 6) {
+            Label("客户", systemImage: "person.2").font(.caption.bold())
+            Text(total.map { String($0) + "人" } ?? "—").font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+            Spacer(minLength: 3)
+            Text("新 " + (summary.newCustomers.map { String($0) } ?? "—") +
+                 " · 老 " + (summary.oldCustomers.map { String($0) } ?? "—"))
+                .font(.caption).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+        }.padding(9).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityHint("营业记录已保存的手工人数，缺失不视为零")
+    }
+
+    private func dailyCard(_ summary: TXHomeReadout) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(summary.daily.isEmpty ? "当日未记录位置" : Array(Set(summary.daily.map(\.storeName))).sorted().joined(separator: " · "),
+                  systemImage: "mappin").font(.caption).foregroundColor(.secondary).lineLimit(2)
+            HStack(spacing: 8) {
+                TXHomeMetric(title: "营业额", value: summary.daily.isEmpty ? "—" : money(summary.daily.reduce(0) { $0 + $1.revenue }), tint: .orange, symbol: "wallet.pass")
+                TXHomeMetric(title: "采购金额", value: money(summary.purchases), tint: .blue, symbol: "cart")
+            }
+            HStack(spacing: 8) {
+                TXHomeMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .green, symbol: "checkmark.circle")
+                NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
+                    TXHomeMetric(title: "预估利润 ›", value: estimate, tint: .purple, symbol: "plus.forwardslash.minus")
+                }.buttonStyle(.plain)
+            }
+            if report?.hasLocal == true {
+                Text("预估含本地草稿 · 未同步").font(.caption2).foregroundColor(.orange)
+            }
+            customerCounts(summary)
+        }
+    }
+
+    private var shortcuts: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("快捷操作").font(.headline)
+                Spacer()
+                Button("编辑", action: showSettings).font(.caption).disabled(preferenceKey.isEmpty)
+            }
+            if display.shortcuts.isEmpty {
+                Text("暂未设置首页快捷操作").font(.caption).foregroundColor(.secondary)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
+                    ForEach(Array(display.shortcuts.enumerated()), id: \.element) { index, item in
+                        NavigationLink(destination: item.destination(date: model.workDate)) {
+                            VStack(spacing: 5) {
+                                Image(systemName: item.symbol).font(.system(size: 19, weight: .medium))
+                                    .foregroundColor([Color.green, .orange, .blue, .purple][index % 4])
+                                Text(item.title).font(.caption2.bold()).foregroundColor(.primary)
+                                    .lineLimit(1).minimumScaleFactor(0.65)
+                            }.frame(maxWidth: .infinity, minHeight: 52)
+                            .background([Color.green, .orange, .blue, .purple][index % 4].opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
 
     private var homeCustomerSummary: some View {
         let receipts = model.customerSnapshot.selected(dateStart: today, dateEnd: today)
@@ -228,101 +289,97 @@ private struct HomePage: View {
         }.padding(9).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
     }
 
+
+    private func trends(_ summary: TXHomeReadout) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("最近7天营业额趋势").font(.subheadline.bold())
+                Spacer()
+                NavigationLink(destination: BusinessStatsView(initialDate: model.workDate)) { Text("详情 ›").font(.caption) }
+            }
+            TXHomeWeekLine(days: summary.days, values: summary.trend)
+        }.padding(10).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func rankings(_ summary: TXHomeReadout) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(BusinessDates.calendar.component(.month, from: model.workDate))月营业额前三").font(.subheadline.bold())
+                Spacer()
+                NavigationLink(destination: BusinessStatsView(initialDate: model.workDate)) { Text("详情 ›").font(.caption) }
+            }
+            ForEach(Array(summary.rankings.enumerated()), id: \.element.id) { index, rank in
+                HStack {
+                    Text(String(index + 1) + ".").font(.caption.bold()).foregroundColor(.secondary)
+                    Text(rank.name).font(.subheadline).lineLimit(1)
+                    Spacer()
+                    Text(money(rank.amount)).font(.subheadline.bold()).monospacedDigit()
+                }
+            }
+        }.padding(10).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Text("天鲜果业").font(.headline.bold()).foregroundColor(TXTheme.primary)
-                    Spacer(minLength: 4)
-                    Text(today == BusinessDates.key(Date()) ? "今日概览" : "历史经营")
-                        .font(.caption).foregroundColor(.secondary)
-                }
-                HStack(spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                brandHeader
+                WeatherHomeSummary().padding(.horizontal, 9)
+                VStack(alignment: .leading, spacing: 8) {
                     TXDayBar(date: $model.workDate, label: "经营日期", allowFuture: false)
-                    TXCoreSyncControl()
-                }
-                if model.lastSyncAt == nil {
-                    EmptyStateView(title: "尚未读取云端账本", icon: "icloud.and.arrow.down",
-                                   detail: "点击右上角刷新；首次成功后可离线查看")
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top) {
-                            Text(today == BusinessDates.key(Date()) ? "今日营业额" : "当日营业额")
-                                .font(.subheadline.bold()).foregroundColor(.secondary)
-                            Spacer(minLength: 4)
-                            Text(daily.isEmpty ? "无已同步营业位置" : Array(Set(daily.map(\.storeName))).sorted().joined(separator: " · "))
-                                .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.trailing).lineLimit(2)
-                        }
-                        Text(daily.isEmpty ? "—" : money(sum(daily, \.revenue)))
-                            .font(.system(.largeTitle, design: .rounded).weight(.bold)).monospacedDigit()
-                            .lineLimit(1).minimumScaleFactor(0.6)
-                            .foregroundColor(TXTheme.primary)
-                        Divider()
-                        TXAdaptiveHorizontal {
-                            HStack(alignment: .top, spacing: 6) {
-                                TXHomeMetric(title: "采购金额", value: money(sum(model.snapshot.purchases.filter { $0.date == today }, \.totalCost)), tint: .orange)
-                                TXHomeMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .primary)
-                                NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
-                                    TXHomeMetric(title: "预估利润 ›", value: estimate, tint: .primary)
-                                }.buttonStyle(.plain)
-                            }
-                        } stacked: {
-                            VStack(spacing: 6) {
-                                TXHomeMetric(title: "采购金额", value: money(sum(model.snapshot.purchases.filter { $0.date == today }, \.totalCost)), tint: .orange)
-                                TXHomeMetric(title: "实际利润", value: report?.recordedProfit.map { money($0) } ?? "—", tint: .primary)
-                                NavigationLink(destination: TXInventory096Detail(initialDate: model.workDate)) {
-                                    TXHomeMetric(title: "预估利润 ›", value: estimate, tint: .primary)
-                                }.buttonStyle(.plain)
-                            }
-                        }
-                        if report?.hasLocal == true {
-                            Text("预估含本地草稿 · 未同步").font(.caption2).foregroundColor(.orange)
-                        }
+                    HStack {
+                        Text(today == BusinessDates.key(Date()) ? "今日经营" : "当日经营").font(.headline)
+                        Spacer()
+                        TXCoreSyncControl()
                     }
-                    .padding(10)
-                    .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
-                    coreOperations
-                    homeCustomerSummary
+                    if model.lastSyncAt == nil {
+                        EmptyStateView(title: "尚未读取云端账本", icon: "icloud.and.arrow.down",
+                                       detail: "点击同步状态刷新；首次成功后可离线查看")
+                    } else if let summary = currentReadout {
+                        dailyCard(summary)
+                    } else {
+                        ProgressView("正在读取经营摘要").font(.caption)
+                    }
+                }.padding(10).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 9)
+                if model.lastSyncAt != nil {
+                    homeCustomerSummary.padding(.horizontal, 9)
+                    shortcuts.padding(.horizontal, 9)
+                    if let summary = currentReadout {
+                        trends(summary).padding(.horizontal, 9)
+                        if !summary.rankings.isEmpty { rankings(summary).padding(.horizontal, 9) }
+                    }
                     DisclosureGroup("库存与利润明细") {
                         TXInventory096Overview(date: today, compact: true)
-                    }.font(.caption)
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("最近7天营业表现").font(.headline)
-                            Spacer()
-                            NavigationLink(destination: BusinessStatsView()) { Text("统计 ›").font(.caption) }
-                        }
-                        TXHomeWeekBars(days: BusinessDates.recentDays(7, from: model.workDate), records: week, selected: today)
-                    }
-                    .padding(12)
-                    .background(Color(UIColor.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 12))
-                    if daily.count > 1 {
-                        Text("当日有 \(daily.count) 条位置营业记录，已分别计入合计。")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
-                    // Daily figures come from saved cloud records; no estimated settlement.
+                    }.font(.caption).padding(.horizontal, 12)
                 }
-                WeatherHomeSummary()
-                HStack(spacing: 8) {
-                    NavigationLink(destination: CustomerInsightsView(initialDate: today, initialTab: "位置")) {
-                        Label("位置分析", systemImage: "mappin").frame(maxWidth: .infinity)
-                    }
-                    NavigationLink(destination: BusinessStatsView(initialDate: model.workDate)) {
-                        Label("经营日历", systemImage: "calendar").frame(maxWidth: .infinity)
-                    }
-                }.font(.subheadline).buttonStyle(.bordered)
-                SyncFooter()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            }.padding(.bottom, 10)
         }
         .background(Color(UIColor.systemGroupedBackground))
+        .task(id: preferenceKey) {
+            let key = preferenceKey
+            preferences = TXHomePreferences.load(key: key)
+            loadedPreferencesKey = key
+        }
+        .onChange(of: preferenceKey) { _ in settingsRequest = nil }
+        .sheet(item: $settingsRequest) { request in
+            TXHomeSettingsView(draft: request.draft) { value in
+                guard request.id == preferenceKey else { return }
+                value.save(key: request.id)
+                preferences = value
+                loadedPreferencesKey = request.id
+            }
+        }
         .task(id: reportKey) {
-            profitReport = nil; profitReportKey = ""
-            guard model.lastSyncAt != nil else { return }
-            profitReport = TXInventory096Readout.report(model, date: today)
-            profitReportKey = reportKey
+            let key = reportKey
+            guard model.lastSyncAt != nil else {
+                readout = nil; profitReport = nil; profitReportKey = ""; return
+            }
+            let summary = TXHomeReadout(snapshot: model.snapshot, date: model.workDate)
+            let profit = TXInventory096Readout.report(model, date: today)
+            guard key == reportKey, !Task.isCancelled else { return }
+            readout = summary
+            profitReport = profit
+            profitReportKey = key
         }
     }
 }
@@ -331,50 +388,80 @@ private struct TXHomeMetric: View {
     let title: String
     let value: String
     let tint: Color
+    let symbol: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption2).foregroundColor(.secondary)
-            Text(value).font(.subheadline.bold()).foregroundColor(tint).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.65)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 5) {
+            Label(title, systemImage: symbol).font(.caption).foregroundColor(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.75)
+            Text(value).font(.title2.bold()).foregroundColor(tint).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.55)
+        }.frame(maxWidth: .infinity, minHeight: 57, alignment: .leading)
+            .padding(9).background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
             .accessibilityElement(children: .combine)
     }
 }
 
-private struct TXHomeWeekBars: View {
+private struct TXHomeWeekLine: View {
     let days: [String]
-    let records: [StoreDailyRow]
-    let selected: String
+    let values: [Double?]
     @Environment(\.sizeCategory) private var sizeCategory
     var body: some View {
-        let grouped = Dictionary(grouping: records, by: \.date)
-        let values = days.map { day in grouped[day]?.reduce(0.0) { $0 + $1.revenue } }
-        let maximum = max(1, values.compactMap { $0 }.max() ?? 0)
         if sizeCategory.isAccessibilityCategory {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(days.indices, id: \.self) { i in
                     HStack {
                         Text(String(days[i].dropFirst(5)))
                         Spacer()
-                        Text(values[i].map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—")
+                        Text(values[i].map { $0.formatted(.number.precision(.fractionLength(0...2))) } ?? "—")
                     }.font(.caption)
                 }
             }
         } else {
-            HStack(alignment: .bottom, spacing: 3) {
-                ForEach(days.indices, id: \.self) { i in
-                    VStack(spacing: 3) {
-                        Text(values[i].map { $0.formatted(.number.precision(.fractionLength(0))) } ?? "—")
-                            .font(.caption2).lineLimit(1).minimumScaleFactor(0.5).monospacedDigit()
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(days[i] == selected ? TXTheme.primary : TXTheme.primary.opacity(0.32))
-                            .frame(height: values[i].map { max(2, CGFloat(max(0, $0) / maximum) * 54) } ?? 0)
-                        Text(String(days[i].dropFirst(5))).font(.caption2).lineLimit(1).minimumScaleFactor(0.65)
-                    }.frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(days[i] + " 营业额 " + (values[i].map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "无已同步记录"))
+            VStack(spacing: 3) {
+                GeometryReader { geometry in
+                    let width = geometry.size.width
+                    let height = geometry.size.height
+                    let highest = max(1, values.compactMap { $0 }.max() ?? 0)
+                    let lowest = min(0, values.compactMap { $0 }.min() ?? 0)
+                    let step = width / CGFloat(max(1, days.count))
+                    let points: [CGPoint?] = values.enumerated().map { i, amount in
+                        amount.map { CGPoint(x: (CGFloat(i) + 0.5) * step,
+                            y: 20 + CGFloat((highest - $0) / (highest - lowest)) * max(1, height - 28)) }
+                    }
+                    ZStack {
+                        Path { path in
+                            for ratio in [0.0, 0.5, 1.0] {
+                                let y = 20 + CGFloat(ratio) * max(1, height - 28)
+                                path.move(to: CGPoint(x: 0, y: y))
+                                path.addLine(to: CGPoint(x: width, y: y))
+                            }
+                        }.stroke(Color.secondary.opacity(0.15), lineWidth: 1)
+                        Path { path in
+                            var connected = false
+                            for point in points {
+                                guard let point else { connected = false; continue }
+                                if connected { path.addLine(to: point) } else { path.move(to: point) }
+                                connected = true
+                            }
+                        }.stroke(TXTheme.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        ForEach(days.indices, id: \.self) { i in
+                            if let point = points[i], let amount = values[i] {
+                                Circle().fill(TXTheme.primary).frame(width: 6, height: 6).position(point)
+                                Text(amount.formatted(.number.precision(.fractionLength(0))))
+                                    .font(.system(size: 9, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.5)
+                                    .frame(width: step).position(x: point.x, y: max(7, point.y - 12))
+                            }
+                        }
+                    }
+                }.frame(height: 112)
+                HStack(spacing: 0) {
+                    ForEach(days.indices, id: \.self) { i in
+                        Text(String(days[i].dropFirst(5))).font(.caption2)
+                            .lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth: .infinity)
+                            .accessibilityLabel(days[i] + " 营业额 " + (values[i].map { String($0) } ?? "无记录"))
+                    }
                 }
-            }.frame(minHeight: 88, alignment: .bottom)
+            }
         }
     }
 }
