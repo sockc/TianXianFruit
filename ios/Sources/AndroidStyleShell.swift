@@ -76,29 +76,41 @@ struct TXDayBar: View {
                     .contentShape(Rectangle())
             }.accessibilityLabel("上一日")
             }
-            Button {
-                calendarDraft = TXWorkDayPolicy.clamped(date, allowFuture: allowFuture)
-                showCalendar = true
-            } label: {
-                HStack(spacing: 5) {
-                    Spacer(minLength: 0)
-                    Text(displayDate).font(.subheadline.bold())
-                        .monospacedDigit()
-                        .lineLimit(sizeCategory.isAccessibilityCategory ? 2 : 1)
-                        .minimumScaleFactor(0.8)
-                    Spacer(minLength: 0)
-                    Image(systemName: "calendar").font(.caption)
-                }
-                .frame(maxWidth: .infinity, minHeight: TXCoreLayout.dateTargetHeight)
-                .padding(.horizontal, 5)
-                .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+            // A normal Button plus simultaneous drag can fire both actions
+            // on iOS. Use a single exclusive gesture on the date surface:
+            // once a drag begins, even a short/vertical drag cannot open
+            // the calendar. The parent scroll view may still scroll.
+            HStack(spacing: 5) {
+                Spacer(minLength: 0)
+                Text(displayDate).font(.subheadline.bold())
+                    .monospacedDigit()
+                    .lineLimit(sizeCategory.isAccessibilityCategory ? 2 : 1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                Image(systemName: "calendar").font(.caption)
             }
+            .frame(maxWidth: .infinity, minHeight: TXCoreLayout.dateTargetHeight)
+            .padding(.horizontal, 5)
+            .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10)
+                    .exclusively(before: TapGesture())
+                    .onEnded { outcome in
+                        switch outcome {
+                        case .first(let value):
+                            let days = TXWorkDayPolicy.swipeDays(horizontal: value.translation.width,
+                                                                 vertical: value.translation.height)
+                            if days != 0 { step(days) }
+                        case .second:
+                            openCalendar()
+                        }
+                    }
+            )
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(label + " " + displayDate)
-            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
-                let days = TXWorkDayPolicy.swipeDays(horizontal: value.translation.width,
-                                                     vertical: value.translation.height)
-                if days != 0 { step(days) }
-            })
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openCalendar() }
             if showStepButtons {
             Button { step(1) } label: {
                 Image(systemName: "chevron.right")
@@ -148,8 +160,15 @@ struct TXDayBar: View {
         }
     }
 
+    private func openCalendar() {
+        calendarDraft = TXWorkDayPolicy.clamped(date, allowFuture: allowFuture)
+        showCalendar = true
+    }
+
     private func step(_ days: Int) {
-        date = TXWorkDayPolicy.shifted(date, days: days, allowFuture: allowFuture)
+        let next = TXWorkDayPolicy.shifted(date, days: days, allowFuture: allowFuture)
+        guard BusinessDates.key(next) != BusinessDates.key(date) else { return }
+        date = next
     }
 }
 
