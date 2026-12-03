@@ -930,7 +930,7 @@ assert 'purchase/plan-delete-test' in swift['CloudAPI.swift']
 assert 'purchase/plan-delete-preview-test' in swift['CloudAPI.swift']
 assert 'purchase_plan_delete == true' in swift['TXLedgerV33.swift']
 assert 'target.matches(snapshot)' in swift['LedgerViewModel.swift']
-assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID)' in swift['PurchaseCloudDetailView.swift']
+assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID,' in swift['PurchaseCloudDetailView.swift']
 
 # Build 96 dual-stream linked deletion, not generic push.
 assert 'business/linked-delete-test' in swift['CloudAPI.swift']
@@ -955,13 +955,13 @@ assert 'TXBusinessLinkedReentryPanel(date: selectedKey)' in swift['Views.swift']
 assert 'purchase/plan-edit-test' in swift['CloudAPI.swift']
 assert 'purchase_plan_edit == true' in swift['TXLedgerV33.swift']
 assert 'v51SubmitPlanEdit' in swift['LedgerViewModel.swift']
-assert 'TXPurchasePlanEditPanel(order: order, bookID: bookID)' in swift['PurchaseCloudDetailView.swift']
+assert 'TXPurchasePlanEditPanel(order: order, bookID: bookID,' in swift['PurchaseCloudDetailView.swift']
 
 # Build 100 independent purchase item lifecycle.
 assert 'purchase/items-test' in swift['CloudAPI.swift']
 assert 'purchase_items == true' in swift['TXLedgerV33.swift']
 assert 'v52SubmitPurchaseItems' in swift['LedgerViewModel.swift']
-assert 'TXPurchaseItemsPanel(order: order, bookID: bookID)' in swift['PurchaseCloudDetailView.swift']
+assert 'TXPurchaseItemsPanel(order: order, bookID: bookID,' in swift['PurchaseCloudDetailView.swift']
 
 # Build 101 separate stock-preserving purchase gate.
 assert 'purchase/inventory-items-test' in swift['CloudAPI.swift']
@@ -1308,5 +1308,25 @@ assert 'if billReservation { return available.contains(.bill) ? .bill : nil }' i
 assert 'if let preferred, available.contains(preferred)' in swift["BusinessCloudDetailView.swift"]
 assert (root.parent / "Tests" / "TXBusinessEntry133Tests.swift").exists()
 assert 'showRecordActions: model.cachedV33Allows("purchase_plan_delete")' in purchase132
-assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID)' in swift["PurchaseCloudDetailView.swift"]
+assert 'TXPurchasePlanDeletePanel(order: order, bookID: bookID,' in swift["PurchaseCloudDetailView.swift"]
 print("Build 133 verified post-save counts and existing whole-order restore entry PASS")
+
+# Recent history rows share an exclusive long press/tap recognizer. An
+# explicit gesture may open an editor or preview, never submit a deletion.
+assert 'LongPressGesture(minimumDuration: 0.5, maximumDistance: 10)' in recent
+assert '.exclusively(before: TapGesture())' in recent
+assert 'if canDelete { delete() }' in recent
+assert 'onRequestDelete?(record)' in recent
+assert '.txHistoryPress(canDelete: canDelete, edit: { openExistingRecord(row) }' in swift["Views.swift"]
+assert 'historyRequest: request' in recent
+assert 'guard action != .delete || canDelete else { return }' in recent
+assert 'account == self.account && bookID == self.bookID' in purchase_details
+assert 'current.expected_row_version == original.expected_row_version' in purchase_details
+assert 'current.lines.map(\\.expected_row_version) == original.lines.map(\\.expected_row_version)' in purchase_details
+assert 'Button("确认删除", role: .destructive) { confirmRequestedDelete() }' in purchase_details
+assert 'autoStart: historyRequest?.entry == .delete && plannedOrder' in purchase_details
+assert 'await load()' in swift["TXPurchasePlanDeletePanel.swift"]
+assert 'autoStart: true)' in swift["BusinessCloudDetailView.swift"]
+assert 'if deleteRequested && allowed { confirmDelete = true }' in swift["BusinessCloudDetailView.swift"]
+assert 'if autoStart && value.matches(ledger:' in swift["TXBusinessLinkedDeletePanel.swift"]
+print("Build 133 direct history editing and confirmed, scoped deletion PASS")
