@@ -1277,3 +1277,5 @@ assert '$0.date == endDate && $0.kind.uppercased() == "DAILY"' in settlement_ui
 assert "TXSettlementPreparationPolicy.canEditSavedTransfer(" in settlement_ui
 assert (root.parent / "Tests" / "TXDateGesture133Tests.swift").exists()
 print("Build 133 exclusive date gesture and persisted DAILY transfer entry PASS")
+assert daybar133.count("guard isEnabled else { return }") == 2
+assert 'if isEnabled && BusinessDates.key(next) != BusinessDates.key(date)' in daybar133
