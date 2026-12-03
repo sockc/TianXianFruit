@@ -11262,6 +11262,7 @@ private fun SessionScreen(
         oldCustomer = ""
         receiptRows.clear()
         legacyNetRowIds.clear()
+        deductionChoices.clear()
         receiptRows.add(
             ReceiptDraftRow(
                 rowId = nextReceiptRowId++,
@@ -11285,6 +11286,7 @@ private fun SessionScreen(
         storeId = r.storeId
         historicalStoreName = r.storeName
         receiptRows.clear()
+        deductionChoices.clear()
         val savedSplits =
             if (r.receiptSplits.isNotEmpty()) {
                 r.receiptSplits
@@ -11421,6 +11423,8 @@ private fun SessionScreen(
                 kotlin.math.abs((saved.cash.toDoubleOrNull() ?: 0.0) -
                     referenceCash)<0.005
             if (matches && source != null) {
+                deductionChoices["${r.date}|${source.partnerId}"] =
+                    Triple(source.deductWechat, source.deductAlipay, source.deductCash)
                 receiptRows[index] = saved.copy(
                     wechat=cleanNumber(source.wechat),
                     alipay=cleanNumber(source.alipay),
