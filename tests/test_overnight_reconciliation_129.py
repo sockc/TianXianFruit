@@ -36,9 +36,16 @@ class OvernightReconciliation129Test(unittest.TestCase):
 
     def test_business_screen_displays_review_without_background_rewrite(self):
         self.assertIn("OvernightReceiptAuditPolicy.inspect(",UI)
-        self.assertIn("凌晨收款待核对",UI)
+        self.assertIn("凌晨收款异常",UI)
         self.assertIn("查看受影响的营业记录",UI)
-        self.assertIn("不会自动变更",UI)
+        self.assertIn("保存后才更新营业额",UI)
+        self.assertIn("OvernightReceiptAuditPolicy.automaticallyVerifiedCollectors(",UI)
+        self.assertNotIn("已人工核对 · 保留原营业额",UI)
+        self.assertNotIn("pendingLegacyOvernightConfirm",UI)
+        effect=UI.split("LaunchedEffect(currentBook.id, date, overnightAuditSales",1)[1].split("var showOvernightAuditDetail",1)[0]
+        self.assertIn("overnightStore.acknowledgeReview(date, partner)",effect)
+        self.assertNotIn("saveStoreDailyRecord(",effect)
+        self.assertNotIn("invalidateCashSettlement",effect)
         self.assertIn("if (!collectorOwnsAdjustment(pid))",UI)
         self.assertIn("collectorOwnsAdjustment(pid)) {",UI)
         self.assertIn("acknowledgeReview(date, partnerId)",UI)
