@@ -814,6 +814,13 @@ final class LedgerViewModel: ObservableObject {
 
     func refreshSessionIfNeeded() async {
         if sessionVerificationPending { await restoreSession() }
+        // A failed startup capability fetch must not strand pending plans
+        // or inventory until the user manually enters a page.
+        refreshLocalWriteStatus()
+        if localPendingCount > 0, !sessionVerificationPending, !isUsingCachedAuthorization,
+           !localWriteSyncBusy, !isBusy, !isCustomerBusy, ledgerPermission == nil {
+            await refreshAllTestWriteCapabilities()
+        }
         requestLocalWriteSync()
     }
 
@@ -828,6 +835,19 @@ final class LedgerViewModel: ObservableObject {
         do {
             let store = try PurchaseWorkspaceStore()
             let drafts = try store.load(account: user.username, bookID: book)
+            // Confirmed is persisted only after exact server receipt/readback.
+            // If termination interrupted the subsequent unlink, remove ONLY
+            // that matching, already-confirmed CREATE request; no cloud write.
+            if !localWriteSyncBusy, !isLedgerV33Busy,
+               let pending = try TXLedgerV33Store.load(user.username, book),
+               pending.feature == "purchase_pending_v63", pending.localDispatchState == nil,
+               pending.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true,
+               drafts.contains(where: {
+                   $0.confirmsPlanOperation(id: pending.body.operation_id, account: user.username,
+                       bookID: book, date: pending.body.date)
+               }) {
+                try TXLedgerV33Store.clear(pending)
+            }
             var count = 0
             for draft in drafts where draft.autoSyncRequested == true && draft.localPlanConfirmed != true {
                 if try store.attempt(id: draft.id, account: user.username, bookID: book)?.phase != .confirmed { count += 1 }

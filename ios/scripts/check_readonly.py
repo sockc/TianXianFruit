@@ -1476,3 +1476,7 @@ assert 'localDispatchState: "ready"' in swift["SettlementAtomicSubmitView.swift"
 assert 'attempt.localDispatchState = "sending"' in swift["LedgerViewModel.swift"]
 assert "try await findSettlementOperation(p)" in swift["LedgerViewModel.swift"]
 assert "TXSettlementCommitReadback.original(p, in: snapshot)" in swift["LedgerViewModel.swift"]
+
+# Build 137 restart: only a matching confirmed CREATE can clear its residual lock.
+assert "confirmsPlanOperation(id: pending.body.operation_id" in swift["LedgerViewModel.swift"]
+assert "localPlanConfirmed == true" in swift["PurchaseWorkspaceModels.swift"]

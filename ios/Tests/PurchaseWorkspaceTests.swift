@@ -184,7 +184,14 @@ final class PurchaseWorkspaceTests: XCTestCase {
         XCTAssertNil(saved.localPlanConfirmed)
         plan.localPlanConfirmed = true
         try reopened.save(plan, account: "seller", bookID: "one")
-        XCTAssertEqual(try store.load(account: "seller", bookID: "one").first?.localPlanConfirmed, true)
+        let confirmed = try XCTUnwrap(store.load(account: "seller", bookID: "one").first)
+        XCTAssertEqual(confirmed.localPlanConfirmed, true)
+        XCTAssertTrue(confirmed.confirmsPlanOperation(id: plan.id, account: "seller", bookID: "one", date: plan.date))
+        XCTAssertFalse(saved.confirmsPlanOperation(id: plan.id, account: "seller", bookID: "one", date: plan.date))
+        XCTAssertFalse(confirmed.confirmsPlanOperation(id: UUID().uuidString, account: "seller", bookID: "one", date: plan.date))
+        XCTAssertFalse(confirmed.confirmsPlanOperation(id: plan.id, account: "other", bookID: "one", date: plan.date))
+        XCTAssertFalse(confirmed.confirmsPlanOperation(id: plan.id, account: "seller", bookID: "two", date: plan.date))
+        XCTAssertFalse(confirmed.confirmsPlanOperation(id: plan.id, account: "seller", bookID: "one", date: "2026-12-01"))
         XCTAssertTrue(try reopened.load(account: "seller", bookID: "two").isEmpty)
     }
 

@@ -169,6 +169,15 @@ struct PurchaseWorkspaceDraft: Codable, Equatable, Identifiable {
     var localPlanStarted: Bool? = nil
     var localPlanConfirmed: Bool? = nil
 
+    /// A crash between persisted confirmation and removal of the shared
+    /// request lock must never block the next operation or create a new POST.
+    func confirmsPlanOperation(id: String, account: String, bookID: String, date: String) -> Bool {
+        localPlanOnly == true && localPlanStarted == true && localPlanConfirmed == true &&
+            autoSyncRequested == true && self.id.lowercased() == id.lowercased() &&
+            self.account.lowercased() == account.lowercased() &&
+            self.bookID == bookID && self.date == date
+    }
+
     var total: Decimal? { try? PurchaseDraftPolicy.total(lines) }
 }
 
