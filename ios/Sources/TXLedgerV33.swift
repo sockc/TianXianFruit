@@ -804,15 +804,26 @@ struct TXLedgerV33Proposal: Codable {
     static let localHistoryFeatures: Set<String> = [
         "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
         "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
-        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59"
+        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59",
+        "basic", "basic_create", "partner_create"
     ]
     static let localSavedMessage = "已保存本机，等待后台同步"
+    // Only ordinary directory edits and guarded creations may share the durable
+    // queue. Partner rename/exit, rules and deletions retain online confirmation.
+    var localMasterEligible: Bool {
+        if feature == "partner_create" { return body.partner_create?.valid == true }
+        guard ["basic", "basic_create"].contains(feature), let edit = body.basic_edit,
+              edit.valid, ["fruit", "store"].contains(edit.table),
+              edit.isCreation == (feature == "basic_create") else { return false }
+        return edit.table != "store" || edit.enabled == nil
+    }
     var localHistoryEligible: Bool {
         guard Self.localHistoryFeatures.contains(feature), body.finance_proof == nil,
               financeInvalidates == nil, stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }
         if feature == "purchase_pending_v63" {
             return body.pending_lines?.allSatisfy { ["edit", "delete"].contains($0.action) } == true
         }
+        if ["basic", "basic_create", "partner_create"].contains(feature) { return localMasterEligible }
         return true
     }
     var localDispatchValid: Bool {

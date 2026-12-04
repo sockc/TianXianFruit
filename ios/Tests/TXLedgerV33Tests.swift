@@ -2,6 +2,30 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testV65LocalMasterQueueExcludesFinancialLifecycle() throws {
+        var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
+            account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
+            date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        body.basic_edit = TXBasicEdit(table: "fruit", sync_id: UUID().uuidString,
+            expected_row_version: 0, name: "苹果", default_unit: "件", enabled: 1)
+        var p = TXLedgerV33Proposal(feature: "basic_create", body: body, stockDrafts: [], priceDrafts: [])
+        XCTAssertTrue(p.localHistoryEligible)
+        p.localDispatchState = "ready"
+        XCTAssertTrue(p.matchesFeature)
+        let decoded = try JSONDecoder().decode(TXLedgerV33Proposal.self, from: JSONEncoder().encode(p))
+        XCTAssertTrue(decoded.matchesFeature)
+        XCTAssertEqual(decoded.body.basic_edit, body.basic_edit)
+        body.basic_edit = TXBasicEdit(table: "partner", sync_id: "partner", expected_row_version: 1, name: "姓名")
+        XCTAssertFalse(TXLedgerV33Proposal(feature: "basic_partner", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
+        body.basic_edit = TXBasicEdit(table: "store", sync_id: "store", expected_row_version: 1,
+            name: "位置", enabled: 0, address: "", latitude: "", longitude: "",
+            default_start_time: "16:00", default_end_time: "23:59")
+        XCTAssertFalse(TXLedgerV33Proposal(feature: "basic", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
+        body.basic_edit = nil
+        body.partner_create = TXManagementPartnerCreate(sync_id: UUID().uuidString, name: "新合伙人")
+        XCTAssertTrue(TXLedgerV33Proposal(feature: "partner_create", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
+    }
+
     func testLocalHistoryDispatchRejectsFinanceAndInventoryAndPreservesRequest() throws {
         var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
             account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",

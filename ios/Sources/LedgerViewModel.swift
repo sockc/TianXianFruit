@@ -1758,7 +1758,7 @@ extension LedgerViewModel {
             }
             var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
             body.basic_edit = edit
-            return try await v33Run(.init(feature: edit.table == "partner" ? "basic_partner" : (edit.isCreation ? "basic_create" : "basic"), body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: feature, body: body, stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
     func v42SubmitManagement(delete: TXManagementDelete? = nil, rules: [TXManagementRule]? = nil,
@@ -1827,8 +1827,8 @@ extension LedgerViewModel {
                       }) else { throw TXSettlementAtomicError.stale }
                 body.rule_set = ruleSet
             }
-            return try await v33Run(.init(feature: partner == nil ? "rule_set" : "partner_create",
-                body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: partner == nil ? "rule_set" : "partner_create",
+                body: body, stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -2216,7 +2216,7 @@ extension LedgerViewModel {
         let transfer = try TXSettlementCommitStore().load(account: name, book: book.id)
         guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
         if !book.name.hasPrefix("iOS_TEST_") {
-            try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后保存历史记录修改")
+            try await TXFormalLedgerAccess.confirmFinance(reason: proposal.localMasterEligible ? "验证身份后保存基础资料" : "验证身份后保存历史记录修改")
         }
         guard accessToken == token, account?.username == name, selectedBookID == book.id,
               v33Authorized, !isBusy, !isLedgerV33Busy, !isSettlementCommitBusy,
@@ -2253,6 +2253,17 @@ extension LedgerViewModel {
         guard result == "服务端提交成功，已同步核对全部变更记录" else {
             throw CloudAPIError(status: 0, message: result)
         }
+    }
+
+    // Pending directory values are presentation-only, never inserted into the
+    // authoritative ledger snapshot or used as unallocated Android numeric IDs.
+    var pendingMasterDirectoryProposal: TXLedgerV33Proposal? {
+        guard let name = account?.username, let book = selectedBookID,
+              let proposal = try? TXLedgerV33Store.load(name, book),
+              proposal.localDispatchState != nil, proposal.localMasterEligible,
+              proposal.matchesFeature, proposal.body.account == name,
+              proposal.body.book_id == book else { return nil }
+        return proposal
     }
 
     var canCancelLocalHistory: Bool {
@@ -2352,12 +2363,15 @@ extension LedgerViewModel {
         let formalPurchaseReadbackOnly = recovering && (["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) || p.feature == "purchase_pending_v63") && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
+        let formalMasterEditReadbackOnly = recovering && queryOnly && p.localMasterEligible && p.feature == "basic" &&
+            cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
+            (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&
             cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || (selectedBook?.role == "EDITOR" && p.feature == "basic_create"))
         let formalLifecycleReadbackOnly = recovering && ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(p.feature) && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let storeStatusReadbackOnly = recovering && storeStatus && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly || formalMasterEditReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
