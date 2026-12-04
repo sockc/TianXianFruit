@@ -77,6 +77,14 @@ enum TXInventory094Policy {
         return amount
     }
 
+    /// Android's historical SQLite migration adds loss_quantity DEFAULT 0.
+    /// Only an absent legacy field receives that default, not JSON null,
+    /// negative values or any malformed explicit number.
+    static func legacyLoss(_ payload: [String: JSONValue]) -> Double? {
+        guard let value = payload["loss_quantity"] else { return 0 }
+        return quantity(value)
+    }
+
     static func evaluate(_ snapshot: ReadOnlySnapshot, date: String,
                          prices: [TXInventory095PriceDraft] = []) -> Report {
         let events = Array(snapshot.records.values)
@@ -152,9 +160,14 @@ enum TXInventory094Policy {
             if day > date { continue }
             let name = p["fruit_name"]?.text ?? ""
             if name.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" { continue }
-            guard let k = key(p), !name.isEmpty, let qty = quantity(p["remaining_quantity"]),
-                  let loss = quantity(p["loss_quantity"]) else {
-                issue("库存身份或数量不完整：" + day, at: key(p)); continue
+            guard let k = key(p), !name.isEmpty else {
+                issue("库存商品身份、名称或单位不完整：" + day, at: key(p)); continue
+            }
+            guard let qty = quantity(p["remaining_quantity"]) else {
+                issue("库存剩余数量缺失或无效：" + day, at: k); continue
+            }
+            guard let loss = legacyLoss(p) else {
+                issue("库存损耗数量无效：" + day, at: k); continue
             }
             let value = Stock(name: name, date: day, quantity: qty, loss: loss, event: e)
             if day == date { current[k, default: []].append(value) }

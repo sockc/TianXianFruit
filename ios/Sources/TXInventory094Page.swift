@@ -253,10 +253,14 @@ struct TXInventory094Page: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
+                // Keep the date on its own full-width row on compact
+                // iPhones. The sync control no longer squeezes the date.
                 HStack(spacing: 6) {
-                    TXPageDateHeader(title: "库存", date: $model.workDate)
+                    Text("库存").font(.headline.bold())
+                    Spacer()
                     TXCoreSyncControl()
                 }
+                TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)
                 HStack(spacing: 8) {
                     Picker("商品筛选", selection: $stockFilter) {
                         ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
@@ -331,7 +335,9 @@ struct TXInventory094Page: View {
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     if rows.isEmpty {
-                        Text("当前筛选没有匹配库存，未保存不等于实际库存为零")
+                        Text(report.quarantinedKeys.isEmpty && !report.hasGlobalIssues
+                             ? "当前筛选没有匹配库存，未保存不等于实际库存为零"
+                             : "当前筛选无可核对库存；异常记录未计入，不能视为实际库存为零")
                             .font(.caption).foregroundColor(.secondary).padding(.vertical, 10)
                     }
                     if prices.contains(where: { value in

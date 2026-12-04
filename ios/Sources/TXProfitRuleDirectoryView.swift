@@ -10,6 +10,10 @@ struct TXProfitRuleReadout {
     }
     let rows: [Row]
     let warnings: [String]
+    /// Android falls back to the enabled rule with the smallest numeric ID.
+    /// This is a read-only display, never a new persisted center marker.
+    let effectiveCenterID: String?
+    let centerIsExplicit: Bool
     var total: Double { rows.reduce(0) { $0 + $1.percent } }
 
     static func inspect(_ snapshot: ReadOnlySnapshot) -> Self {
@@ -17,6 +21,8 @@ struct TXProfitRuleReadout {
         var rows: [Row] = []
         var warnings: [String] = []
         var seen = Set<Int64>()
+        var numericRules: [(id: String, order: Int64, explicit: Bool)] = []
+        var numericIDs = Set<Int64>()
         for rule in snapshot.records.values.filter({ $0.tableName == "profit_rule" }).sorted(by: { $0.syncId < $1.syncId }) {
             let p = rule.payload
             guard let pid = AndroidNumericIdentity.exact(p["partner_id"]),
@@ -30,16 +36,24 @@ struct TXProfitRuleReadout {
                 warnings.append("存在停用或状态未知合伙人的规则：" + name); continue
             }
             guard seen.insert(pid).inserted else { warnings.append("合伙人存在多条规则：" + name); continue }
-            let flag = TXFundDataAdapter.number(p["is_settlement_center"]) ?? 0
-            guard flag == 0 || flag == 1 else { warnings.append("资金中心标记不明确：" + name); continue }
+            guard let flag = TXFundDataAdapter.settlementCenterMarker(p["is_settlement_center"]) else {
+                warnings.append("资金中心标记不明确：" + name); continue
+            }
             rows.append(.init(id: rule.syncId, partner: name, percent: percent, centerFlag: flag == 1))
+            if let order = AndroidNumericIdentity.exact(p["id"]), numericIDs.insert(order).inserted {
+                numericRules.append((rule.syncId, order, flag == 1))
+            }
         }
         let ordered = rows.sorted { $0.partner == $1.partner ? $0.id < $1.id : $0.partner < $1.partner }
         if rows.filter(\.centerFlag).count > 1 { warnings.append("存在多个资金中心标记，请在安卓核对") }
         if !rows.isEmpty && abs(rows.reduce(0) { $0 + $1.percent } - 100) > 0.000001 {
             warnings.append("可识别比例合计不是100%，请在安卓核对")
         }
-        return .init(rows: ordered, warnings: Array(Set(warnings)).sorted())
+        let explicit = numericRules.filter { $0.explicit }
+        let validOrder = numericRules.count == rows.count && warnings.isEmpty
+        let effective = validOrder ? (explicit.max { $0.order < $1.order } ?? numericRules.min { $0.order < $1.order }) : nil
+        return .init(rows: ordered, warnings: Array(Set(warnings)).sorted(),
+                     effectiveCenterID: effective?.id, centerIsExplicit: effective?.explicit == true)
     }
 }
 
@@ -144,13 +158,23 @@ struct TXProfitRuleDirectoryView: View {
                 Text(model.selectedBook?.name ?? "未选择账本")
                 Text(canEdit ? (historicalRatiosOnly ? "历史日期须有完整已保存利润分配。仅修改默认比例，保留原资金中心；新未分配日期使用新比例。" : "整组修改默认比例，合计100%，只选择一个资金中心。") : (canManageRules ? "可通过整组规则管理调整比例、增删规则；历史分配及原资金中心受保护。" : "当前默认比例只读；未获得授权或历史分配尚不完整。"))
                     .font(.caption).foregroundColor(.secondary)
-                if canEdit && !editing {
-                    Button("修改利润比例", action: openEditor)
+                HStack {
+                    Text("当前资金中心")
+                    Spacer()
+                    if let id = report.effectiveCenterID,
+                       let row = report.rows.first(where: { $0.id == id }) {
+                        Text(row.partner + (report.centerIsExplicit ? "" : "（默认）"))
+                            .foregroundColor(TXTheme.primary)
+                    } else {
+                        Text("待核对").foregroundColor(.orange)
+                    }
                 }
                 if canManageRules && !editing {
-                    Button("管理利润规则（比例、新增、删除）") { lifecycleEditing = true }
-                } else if !canEdit {
-                    Text("规则写入未授权，或历史利润分配未满足保护条件。").font(.caption2).foregroundColor(.orange)
+                    Button("编辑利润分配规则") { lifecycleEditing = true }
+                } else if canEdit && !editing {
+                    Button("编辑利润分配规则", action: openEditor)
+                } else if !canEdit && !canManageRules {
+                    Text("暂不能写入规则：请检查账本权限、设备版本及历史资金记录。").font(.caption2).foregroundColor(.orange)
                 }
                 if model.v33HasPending {
                     Button("核对上次操作") { Task { message = await model.v33Recover(); await verify() } }
@@ -171,7 +195,11 @@ struct TXProfitRuleDirectoryView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(row.partner)
-                                if row.centerFlag { Text("资金中心标记").font(.caption).foregroundColor(.secondary) }
+                                if report.effectiveCenterID == row.id {
+                                    Text(report.centerIsExplicit ? "资金中心" : "资金中心（安卓默认）").font(.caption).foregroundColor(TXTheme.primary)
+                                } else if row.centerFlag {
+                                    Text("资金中心标记待核对").font(.caption).foregroundColor(.orange)
+                                }
                             }
                             Spacer()
                             Text(row.percent.formatted(.number.precision(.fractionLength(0...4))) + "%")
@@ -234,16 +262,25 @@ private struct TXProfitRuleLifecycleEditor: View {
                   let percent = TXFundDataAdapter.number(event.payload["percent"]), percent.isFinite,
                   let person = persons.first(where: { AndroidNumericIdentity.exact($0.payload["id"]) == pid }),
                   persons.filter({ AndroidNumericIdentity.exact($0.payload["id"]) == pid }).count == 1,
-                  let flag = TXFundDataAdapter.number(event.payload["is_settlement_center"]), flag == 0 || flag == 1,
+                  let flag = TXFundDataAdapter.settlementCenterMarker(event.payload["is_settlement_center"]),
                   event.rowVersion > 0 else { return nil }
             return TXManagementRuleChange(sync_id: event.syncId, expected_row_version: event.rowVersion,
                 partner_sync_id: person.syncId, percent: String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), percent),
                 center: flag == 1, remove: false)
         }
         let centers = inputs.filter(\.center)
-        originalCenter = centers.count == 1 ? centers.first?.id : nil
-        complete = inputs.count == existing.count && (!formal || centers.count == 1)
-        _rows = State(initialValue: inputs.sorted { $0.id < $1.id })
+        let readout = TXProfitRuleReadout.inspect(snapshot)
+        let effective = centers.count == 1 ? centers.first?.id : (centers.isEmpty ? readout.effectiveCenterID : nil)
+        originalCenter = effective
+        complete = inputs.count == existing.count && (!formal || effective != nil)
+        // A missing marker may represent the existing Android default.
+        // Mark that same center in an authorized proposal; do not select a
+        // different center or change history while the server guard is active.
+        var initial = inputs
+        if formal && centers.isEmpty, let effective {
+            for i in initial.indices { initial[i].center = initial[i].id == effective }
+        }
+        _rows = State(initialValue: initial.sorted { $0.id < $1.id })
     }
     private var candidates: [SyncEvent] {
         people.filter { person in

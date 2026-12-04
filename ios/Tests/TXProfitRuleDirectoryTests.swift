@@ -16,6 +16,26 @@ final class TXProfitRuleDirectoryTests: XCTestCase {
         XCTAssertEqual(s.records.count, 3)
         XCTAssertFalse(result.warnings.isEmpty)
     }
+    func testLegacyRuleReadoutShowsExactAndroidDefaultWithoutMutatingRows() {
+        var s = ReadOnlySnapshot()
+        s.apply([
+            .init(tableName: "partner", syncId: "p1", rowVersion: 1, operation: "UPSERT", payload: ["id": .number(1), "name": .string("甲"), "enabled": .number(1)]),
+            .init(tableName: "partner", syncId: "p2", rowVersion: 1, operation: "UPSERT", payload: ["id": .number(2), "name": .string("乙"), "enabled": .number(1)]),
+            .init(tableName: "profit_rule", syncId: "r1", rowVersion: 1, operation: "UPSERT", payload: ["id": .exactInteger(43866149000000002), "partner_id": .number(1), "percent": .number(60)]),
+            .init(tableName: "profit_rule", syncId: "r2", rowVersion: 1, operation: "UPSERT", payload: ["id": .exactInteger(43866149000000001), "partner_id": .number(2), "percent": .number(40)])
+        ])
+        let report = TXProfitRuleReadout.inspect(s)
+        XCTAssertEqual(report.effectiveCenterID, "r2")
+        XCTAssertFalse(report.centerIsExplicit)
+        XCTAssertTrue(report.warnings.isEmpty)
+        XCTAssertNil(s.records["profit_rule|r2"]?.payload["is_settlement_center"])
+        s.apply([.init(tableName: "profit_rule", syncId: "r1", rowVersion: 2, operation: "UPSERT", payload: ["id": .exactInteger(43866149000000002), "partner_id": .number(1), "percent": .number(60), "is_settlement_center": .number(1)])])
+        XCTAssertEqual(TXProfitRuleReadout.inspect(s).effectiveCenterID, "r1")
+        XCTAssertTrue(TXProfitRuleReadout.inspect(s).centerIsExplicit)
+        s.apply([.init(tableName: "profit_rule", syncId: "r1", rowVersion: 3, operation: "UPSERT", payload: ["id": .exactInteger(43866149000000002), "partner_id": .number(1), "percent": .number(60), "is_settlement_center": .null])])
+        XCTAssertNil(TXProfitRuleReadout.inspect(s).effectiveCenterID)
+        XCTAssertFalse(TXProfitRuleReadout.inspect(s).warnings.isEmpty)
+    }
     func testPartnerProposalIsRenameOnly() {
         var p = TXBasicEdit(table: "partner", sync_id: "p", expected_row_version: 3, name: "甲新")
         XCTAssertTrue(p.valid)

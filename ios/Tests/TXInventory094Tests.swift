@@ -85,6 +85,42 @@ final class TXInventory094Tests: XCTestCase {
         XCTAssertFalse(r.issues.isEmpty)
         XCTAssertFalse(r.rows.contains { $0.key.unit == "件" })
     }
+    func testLegacyInventoryMissingLossUsesAndroidMigrationDefault() throws {
+        var s = fixture()
+        let old = stock("old", "2026-11-20", "件", 4)
+        var payload = old.payload
+        payload.removeValue(forKey: "loss_quantity")
+        s.apply([.init(tableName: old.tableName, syncId: old.syncId, rowVersion: 2,
+                       operation: "UPSERT", payload: payload)])
+        let r = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(r.issues.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(r.rows.first { $0.key.unit == "件" }).opening, 4)
+        let historical = TXInventory094Policy.evaluate(s, date: "2026-11-20")
+        XCTAssertEqual(try XCTUnwrap(historical.rows.first).loss, 0)
+        XCTAssertNil(s.records["inventory_snapshot|old"]?.payload["loss_quantity"])
+    }
+
+    func testExplicitInvalidLossOrMissingRemainingStillQuarantined() {
+        for invalid: JSONValue in [.null, .number(-1), .string("bad"), .bool(false)] {
+            var s = fixture()
+            let row = stock("old", "2026-11-20", "件", 4)
+            var payload = row.payload
+            payload["loss_quantity"] = invalid
+            s.apply([.init(tableName: row.tableName, syncId: row.syncId, rowVersion: 2,
+                           operation: "UPSERT", payload: payload)])
+            let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+            XCTAssertTrue(report.quarantinedKeys.contains(.init(product: "grape", unit: "件")))
+            XCTAssertFalse(report.hasGlobalIssues)
+        }
+        var s = fixture()
+        let row = stock("old", "2026-11-20", "件", 4)
+        var payload = row.payload
+        payload.removeValue(forKey: "remaining_quantity")
+        s.apply([.init(tableName: row.tableName, syncId: row.syncId, rowVersion: 2,
+                       operation: "UPSERT", payload: payload)])
+        XCTAssertTrue(TXInventory094Policy.evaluate(s, date: "2026-11-25").quarantinedKeys.contains(.init(product: "grape", unit: "件")))
+    }
+
     func testDraftValidation() {
         XCTAssertTrue(TXInventory094DraftStore.valid("1.25"))
         XCTAssertTrue(TXInventory094DraftStore.valid("0"))
