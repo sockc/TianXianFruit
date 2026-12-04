@@ -333,7 +333,14 @@ final class LedgerViewModel: ObservableObject {
         try await verifyHistoryBillV4(immutable,receipt:receipt,token:token)
     }
     private func verifyHistoryBillV4(_ immutable:TXHistoryBillV4Prepared,receipt:TXHistoryBillV4Receipt,token:String) async throws {
-        try await freshBusinessV2(immutable.scope,token:token)
+        // Keep both-stream verification exact. Prefer incremental pulls; only
+        // fetch complete streams if the original receipt is not yet verified.
+        try await freshBusinessV2(immutable.scope,token:token,forceFull:false)
+        guard historyBillV4Scope(immutable,token:token) else { throw BusinessAtomicError.scope }
+        if !receipt.verified(immutable,records:Array(snapshot.records.values),events:Array(customerSnapshot.events.values),
+                ledgerCursor:currentCursor,customerCursor:customerCursor) {
+            try await freshBusinessV2(immutable.scope,token:token,forceFull:true)
+        }
         guard historyBillV4Scope(immutable,token:token),
               receipt.verified(immutable,records:Array(snapshot.records.values),events:Array(customerSnapshot.events.values),
                 ledgerCursor:currentCursor,customerCursor:customerCursor) else { throw BusinessAtomicError.readback }

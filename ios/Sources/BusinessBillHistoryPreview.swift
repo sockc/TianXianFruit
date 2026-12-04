@@ -200,6 +200,19 @@ struct TXHistoryBillPreview: View {
     @State private var verified = false
     @State private var storageFailed = false
     @State private var showSend = false
+    @State private var scopeGeneration = UUID()
+    @State private var importScope: TXHistoryBillViewScope?
+    private var viewScope: TXHistoryBillViewScope {
+        .init(account: model.account?.username ?? "", bookID: model.selectedBookID ?? "",
+              recordID: recordSyncID, generation: scopeGeneration)
+    }
+    private func resetPreviewScope() {
+        scopeGeneration = UUID()
+        authorization = nil; plan = nil; prepared = nil; batch = nil
+        reserved = nil; confirmed = []; verified = false; partner = ""
+        showSend = false; choose = false; reading = false; working = false
+        importScope = nil; storageFailed = false; error = nil
+    }
     private var record: SyncEvent? {
         guard model.selectedBookID == bookID else { return nil }
         return model.snapshot.records["store_daily_record|"+recordSyncID]
@@ -210,7 +223,8 @@ struct TXHistoryBillPreview: View {
     }
     private var allowed: Bool {
         guard let book = model.selectedBook,book.id == bookID,!model.isUsingCachedAuthorization else { return false }
-        return authorization?.allows(book:book) == true
+        return authorization?.allows(book:book) == true &&
+            model.cachedHistoryBillAuthorization(bookID: bookID) != nil
     }
     private var ready: Bool { permitted && (allowed || model.selectedBook?.name.hasPrefix("iOS_TEST_") == true) && !storageFailed && reserved == nil && !working &&
         model.customerOvernightCovered && model.customerAPIAvailable &&
@@ -225,28 +239,41 @@ struct TXHistoryBillPreview: View {
     private func refreshOnline() async {
         guard !working,model.selectedBookID == bookID else { return }
         authorization = nil
-        let user = model.account?.username
+        let original = viewScope
+        working = true
+        defer { if original == viewScope { working = false } }
         await model.refresh()
-        guard model.selectedBookID == bookID, model.account?.username == user else { return }
-        await model.refreshCustomer(forceFull:true)
-        guard model.selectedBookID == bookID, model.account?.username == user else { return }
+        guard original == viewScope, !Task.isCancelled else { return }
+        await model.refreshCustomer(forceFull: !model.customerOvernightCovered)
+        guard original == viewScope, !Task.isCancelled else { return }
         await model.refreshAllTestWriteCapabilities()
+        guard original == viewScope, !Task.isCancelled else { return }
         authorization = model.cachedHistoryBillAuthorization(bookID: bookID)
         if partner.isEmpty && partners.count == 1, let only = partners.first { partner = only }
     }
     private func send() async {
         guard ready,allowed,let prepared,let batch,prepared.permits(model.account,model.selectedBook) else { return }
+        let original = viewScope
         working = true;error = nil
-        defer { working = false;loadReservation() }
-        do { try await model.submitHistoryBillV4(prepared,batch:batch);verified = true }
-        catch { self.error = error.localizedDescription }
+        defer { if original == viewScope { working = false; loadReservation() } }
+        do {
+            try await model.submitHistoryBillV4(prepared,batch:batch)
+            if original == viewScope { verified = true }
+        } catch {
+            if original == viewScope { self.error = error.localizedDescription }
+        }
     }
     private func recover() async {
         guard !working,let reserved,reserved.permits(model.account,model.selectedBook) else { return }
+        let original = viewScope
         working = true;error = nil
-        defer { working = false }
-        do { try await model.recoverHistoryBillV4(reserved);verified = true }
-        catch { self.error = error.localizedDescription }
+        defer { if original == viewScope { working = false } }
+        do {
+            try await model.recoverHistoryBillV4(reserved)
+            if original == viewScope { verified = true }
+        } catch {
+            if original == viewScope { self.error = error.localizedDescription }
+        }
     }
     private var operationSection: some View {
         Section(header:Text("历史补录联合操作")) {
@@ -270,14 +297,16 @@ struct TXHistoryBillPreview: View {
     }
     private func money(_ amount: Int64) -> String { BusinessCommitPolicy.money(amount) }
     private func selectFiles(_ result: Result<[URL],Error>) {
-        guard ready,!partner.isEmpty,!reading else { return }
+        guard importScope == viewScope, ready,!partner.isEmpty,!reading else { return }
+        importScope = nil
         plan = nil;prepared = nil;batch = nil;confirmed = [];error = nil
         do {
             let urls = try result.get()
             guard (1...12).contains(urls.count) else { throw TXBillCSVError.tooLarge }
+            let original = viewScope
             reading = true
             Task {
-                defer { reading = false }
+                defer { if original == viewScope { reading = false } }
                 do {
                     let value = try await Task.detached(priority:.userInitiated) {
                         try TXBillBatchPreview(urls.map { url in
@@ -288,9 +317,9 @@ struct TXHistoryBillPreview: View {
                             return try TXBillCSV.parse(fileName:url.lastPathComponent,data:Data(contentsOf:url,options:.mappedIfSafe))
                         })
                     }.value
-                    guard ready else { return }
+                    guard original == viewScope, !Task.isCancelled, ready else { return }
                     batch = value
-                } catch { self.error = error.localizedDescription }
+                } catch { if original == viewScope { self.error = error.localizedDescription } }
             }
         } catch { self.error = error.localizedDescription }
     }
@@ -315,11 +344,11 @@ struct TXHistoryBillPreview: View {
                     Text("请选择").tag("")
                     ForEach(model.snapshot.testPartners.filter { partners.contains($0.id) }) { Text($0.name).tag($0.id) }
                 }.disabled(reading || batch != nil)
-                Button("选择完整单日账单") { choose = true }.disabled(!ready || partner.isEmpty || reading)
+                Button("选择完整单日账单") { importScope = viewScope; choose = true }.disabled(!ready || partner.isEmpty || reading)
                 if batch != nil { Button("重新选择收款人或账单") { batch=nil;plan=nil;prepared=nil;confirmed=[];partner="" }.disabled(reading) }
                 Button("刷新客户及凌晨来源") { Task { await refreshOnline() } }.disabled(reading || working || model.isBusy || model.isCustomerBusy)
                 if !allowed && model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
-                    Text("正式账本 V4 未获得服务器授权，不能补录。").font(.caption).foregroundColor(.orange)
+                    Text("正式账本尚未获得历史账单补录及客户数据回读授权。请检查营业、客流及账本权限。").font(.caption).foregroundColor(.orange)
                 } else if !ready { Text("需要在线同步及可靠凌晨来源。").font(.caption).foregroundColor(.orange) }
                 if let error { Text(error).font(.caption).foregroundColor(.red) }
             }
@@ -377,7 +406,8 @@ struct TXHistoryBillPreview: View {
         .onChange(of:model.customerCursor) { _ in plan=nil;prepared=nil }
         .onChange(of:model.currentCursor) { _ in plan=nil;prepared=nil }
         .onChange(of:permitted) { value in if !value { plan=nil;prepared=nil;batch=nil;confirmed=[] } }
-        .onChange(of:model.selectedBookID) { _ in authorization=nil;plan=nil;prepared=nil;batch=nil;reserved=nil;confirmed=[];verified=false }
-        .onChange(of:model.account?.username) { _ in authorization=nil;plan=nil;prepared=nil;batch=nil;confirmed=[];verified=false;loadReservation() }
+        .onChange(of:model.selectedBookID) { _ in resetPreviewScope(); loadReservation() }
+        .onChange(of:model.account?.username) { _ in resetPreviewScope(); loadReservation() }
+        .onChange(of:recordSyncID) { _ in resetPreviewScope(); loadReservation() }
     }
 }
