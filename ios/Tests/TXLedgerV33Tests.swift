@@ -2,6 +2,30 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testV65PendingMasterLookupIsScopedAndNeverResurrectsTombstones() throws {
+        let book = UUID().uuidString
+        let id = UUID().uuidString.lowercased()
+        var body = TXLedgerV33Body(protocol_version: 1, book_id: book,
+            account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
+            date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        body.basic_edit = TXBasicEdit(table: "fruit", sync_id: id, expected_row_version: 0,
+            name: "苹果", default_unit: "件", enabled: 1)
+        var p = TXLedgerV33Proposal(feature: "basic_create", body: body, stockDrafts: [], priceDrafts: [])
+        var snapshot = ReadOnlySnapshot()
+        p.localDispatchState = "ready"
+        XCTAssertEqual(p.pendingCreationLookup(table: "fruit", snapshot: snapshot, account: "tester", book: book),
+            TestLookup(id: id, name: "苹果", localID: ""))
+        XCTAssertTrue(snapshot.records.isEmpty)
+        XCTAssertNil(p.pendingCreationLookup(table: "fruit", snapshot: snapshot, account: "other", book: book))
+        XCTAssertNil(p.pendingCreationLookup(table: "fruit", snapshot: snapshot, account: "tester", book: "other"))
+        XCTAssertNil(p.pendingCreationLookup(table: "store", snapshot: snapshot, account: "tester", book: book))
+        p.localDispatchState = "rejected"
+        XCTAssertNil(p.pendingCreationLookup(table: "fruit", snapshot: snapshot, account: "tester", book: book))
+        p.localDispatchState = "sending"
+        snapshot.apply([SyncEvent(tableName: "fruit", syncId: id, rowVersion: 1, operation: "DELETE", payload: [:])])
+        XCTAssertNil(p.pendingCreationLookup(table: "fruit", snapshot: snapshot, account: "tester", book: book))
+    }
+
     func testV65StoreStatusOnlyWhenExplicitlyChanged() {
         XCTAssertNil(TXBasicEdit.changedStoreStatus(original: 1, enabled: true, allowed: true))
         XCTAssertNil(TXBasicEdit.changedStoreStatus(original: 0, enabled: false, allowed: true))

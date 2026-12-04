@@ -603,7 +603,7 @@ private struct BusinessPage: View {
     // record, but only if the cloud location has an unambiguous identity.
     private var filteredStoreID: String? {
         guard !position.isEmpty else { return nil }
-        let found = model.snapshot.testStores.filter { $0.name == position }
+        let found = model.localEntryStores.filter { $0.name == position }
         return found.count == 1 ? found[0].id : nil
     }
 
@@ -616,7 +616,7 @@ private struct BusinessPage: View {
     // Existing positions stay read-only; a day with other unrecorded positions
     // must still be able to accept new business through the original paths.
     private var allKnownStoresRecorded: Bool {
-        let stores = model.snapshot.testStores
+        let stores = model.localEntryStores
         let day = selectedKey
         let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
         return !stores.isEmpty && stores.allSatisfy { recorded.contains($0.name) }
@@ -651,7 +651,7 @@ private struct BusinessPage: View {
                   !model.inlineLedgerEditing else { return }
             if allowed {
                 let available = Set(v2NewStores)
-                let stores = model.snapshot.testStores.filter { available.contains($0.id) }
+                let stores = model.localEntryStores.filter { available.contains($0.id) }
                 if stores.count == 1, let store = stores.first {
                     openV2(storeID: store.id, name: store.name)
                 } else if stores.isEmpty {
@@ -736,7 +736,7 @@ private struct BusinessPage: View {
     private var v2LocalStores: [String] {
         guard let account = model.account?.username, let book = model.selectedBookID,
               let outbox = try? TXBusinessV2Outbox() else { return [] }
-        return model.snapshot.allTestStores.compactMap { store in
+        return model.localBusinessRecoveryStores(date: selectedKey).compactMap { store in
             let scope = TXBusinessV2EditorScope(account: account, book: book, date: selectedKey, storeID: store.id, storeName: store.name)
             do {
                 if try outbox.load(scope) != nil { return store.id }
@@ -751,14 +751,14 @@ private struct BusinessPage: View {
         let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
         let drafts = Set(localDrafts.map(\.storeID))
         let filter = filteredStoreID
-        return model.snapshot.testStores.filter { store in
+        return model.localEntryStores.filter { store in
             (filter == nil || filter == store.id) &&
             !recorded.contains(store.name) && !drafts.contains(store.id) && !local.contains(store.id)
         }.map(\.id)
     }
     private var v2EntryMenu: some View {
         let available = Set(v2NewStores)
-        let stores = model.snapshot.testStores.filter { available.contains($0.id) }
+        let stores = model.localEntryStores.filter { available.contains($0.id) }
         return Group {
             if stores.count == 1, let store = stores.first {
                 Button {
@@ -799,7 +799,7 @@ private struct BusinessPage: View {
 
     @ViewBuilder private var businessPositionBar: some View {
         Group {
-            if model.snapshot.testStores.isEmpty {
+            if model.localEntryStores.isEmpty {
                 Text("没有启用的营业位置").font(.caption).foregroundColor(.secondary)
             } else if allKnownStoresRecorded {
                 Label("当天已全部录入", systemImage: "checkmark.circle.fill")
@@ -830,7 +830,7 @@ private struct BusinessPage: View {
             DisclosureGroup(isExpanded: $showBusinessRecovery) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("仅用于继续未完成录入或核对保存结果；已保留的原操作不会自动删除。").font(.caption2).foregroundColor(.secondary)
-                    ForEach(model.snapshot.allTestStores.filter { recoverable.contains($0.id) }) { store in
+                    ForEach(model.localBusinessRecoveryStores(date: selectedKey).filter { recoverable.contains($0.id) }) { store in
                         Button { openV2(storeID: store.id, name: store.name) } label: {
                             HStack { Text(store.name); Spacer(); Text("继续／核对"); Image(systemName: "chevron.right") }
                         }.font(.caption)

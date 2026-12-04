@@ -311,9 +311,9 @@ struct TXBusinessV2DraftEditor: View {
             if let stored = try TXBusinessV2DraftStore.load(scope) {
                 draft = stored
             } else {
-                let hours = TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: scope.storeID)
+                let hours = model.localEntryStoreHours(scope.storeID)
                 draft.start = hours.start; draft.end = hours.end
-                if model.snapshot.testPartners.count == 1, let p = model.snapshot.testPartners.first {
+                if model.localEntryPartners.count == 1, let p = model.localEntryPartners.first {
                     draft.collectors[0].partner = p.id
                 }
             }
@@ -325,7 +325,7 @@ struct TXBusinessV2DraftEditor: View {
             billReserved = try TXBillV3Outbox().load(scope)
             // Existing protected requests and bill plans are immutable.
             if reserved == nil && queuedIntent == nil && billPlan == nil && billReserved == nil {
-                let hours = TXBusinessEntryDefaults.hours(records: Array(model.snapshot.records.values), storeID: scope.storeID)
+                let hours = model.localEntryStoreHours(scope.storeID)
                 if draft.start.isEmpty { draft.start = hours.start }
                 if draft.end.isEmpty { draft.end = hours.end }
                 if draft.expense.isEmpty { draft.expense = "0" }
@@ -555,7 +555,7 @@ struct TXBusinessV2DraftEditor: View {
     }
 
     private var unusedCollectors: [String] {
-        model.snapshot.testPartners.map(\.id).filter { id in !draft.collectors.contains(where: { $0.partner == id }) }
+        model.localEntryPartners.map(\.id).filter { id in !draft.collectors.contains(where: { $0.partner == id }) }
     }
 
     private var collectorFields: some View {
@@ -578,7 +578,7 @@ struct TXBusinessV2DraftEditor: View {
                     Text("费用付款人").font(.caption2).foregroundColor(.secondary)
                     Picker("费用付款人", selection: $draft.payer) {
                         Text("未指定").tag("")
-                        ForEach(model.snapshot.testPartners) { Text($0.name).tag($0.id) }
+                        ForEach(model.localEntryPartners) { Text($0.name).tag($0.id) }
                     }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
                 }.frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 2) {
@@ -847,8 +847,8 @@ private struct TXBusinessV2CollectorEditor: View {
     }
 
     private var showsCollectorColumn: Bool {
-        showSubtotal || model.snapshot.testPartners.count != 1 ||
-            model.snapshot.testPartners.first?.id != line.partner
+        showSubtotal || model.localEntryPartners.count != 1 ||
+            model.localEntryPartners.first?.id != line.partner
     }
 
     // Each cell has the same width as its receipt channel, with an optional
@@ -884,7 +884,7 @@ private struct TXBusinessV2CollectorEditor: View {
                         Text("收款人").font(.caption2).foregroundColor(.secondary)
                         Picker("收款人", selection: $line.partner) {
                             Text("请选择").tag("")
-                            ForEach(model.snapshot.testPartners.filter { !excludedPartnerIDs.contains($0.id) || $0.id == line.partner }) { Text($0.name).tag($0.id) }
+                            ForEach(model.localEntryPartners.filter { !excludedPartnerIDs.contains($0.id) || $0.id == line.partner }) { Text($0.name).tag($0.id) }
                         }.pickerStyle(.menu).lineLimit(1).frame(minHeight: 32)
                     }.frame(maxWidth: .infinity)
                 }

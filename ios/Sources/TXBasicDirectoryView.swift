@@ -277,7 +277,7 @@ struct TXBasicDirectoryView: View {
                          (pending.feature == "basic" ? " · 修改" : " · 新增")).font(.subheadline.bold())
                     Text(pending.localDispatchState == "rejected" ? "同步未通过，原请求已保留" :
                         "已保存本机，等待后台同步").font(.caption).foregroundColor(.orange)
-                    Text("服务器确认前仍使用原有资料；新增资料确认编号后才进入业务选择。")
+                    Text("新增资料可先用于本机采购和营业；服务器确认正式编号后才同步依赖业务，不提前计入云端账目。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
                 if model.canCancelLocalHistory {

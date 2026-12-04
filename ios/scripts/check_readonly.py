@@ -1157,7 +1157,7 @@ assert 'formal_basic_delete_unused_v62 == true' in swift['TXLedgerV33.swift']
 assert 'delete?.table != "partner"' in vm117
 assert 'cap.allows("store_status_v62", book: selectedBook)' in vm117
 assert 'storeStatusReadbackOnly' in vm117
-assert 'model.snapshot.allTestStores.filter { recoverable.contains($0.id) }' in swift['Views.swift']
+assert 'model.localBusinessRecoveryStores(date: selectedKey).filter { recoverable.contains($0.id) }' in swift['Views.swift']
 for path in ('business/linked-delete-preview-formal-v62', 'business/linked-reentry-candidates-formal-v62', 'business/linked-delete-formal-v62', 'business/linked-reentry-formal-v62', 'purchase/items-formal-v62', 'purchase/history-test', 'purchase/plan-edit-preview-test', 'purchase/plan-delete-preview-test', 'purchase/plan-edit-test', 'purchase/plan-delete-test'):
     assert 'path == "/api/v1/ledger-v33/' + path + '"' in regular, path
 print("Build 125 master lifecycle and exact transport whitelist PASS")

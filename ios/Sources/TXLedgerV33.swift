@@ -817,6 +817,23 @@ struct TXLedgerV33Proposal: Codable {
               edit.isCreation == (feature == "basic_create") else { return false }
         return edit.table != "store" || edit.enabled == nil
     }
+    // Draft-only projection. Never insert a synthetic row into the cloud
+    // snapshot, allocate an Android numeric ID, or revive a tombstoned UUID.
+    func pendingCreationLookup(table: String, snapshot: ReadOnlySnapshot,
+                               account: String, book: String) -> TestLookup? {
+        guard body.account == account, body.book_id == book, matchesFeature,
+              localMasterEligible, ["ready", "sending"].contains(localDispatchState ?? "") else { return nil }
+        let identity: String
+        let name: String
+        if feature == "partner_create", table == "partner", let person = body.partner_create {
+            identity = person.sync_id; name = person.name
+        } else if feature == "basic_create", let edit = body.basic_edit, edit.table == table {
+            identity = edit.sync_id; name = edit.name
+        } else { return nil }
+        guard UUID(uuidString: identity) != nil, snapshot.versions[table + "|" + identity] == nil else { return nil }
+        return TestLookup(id: identity, name: name, localID: "")
+    }
+
     var localHistoryEligible: Bool {
         guard Self.localHistoryFeatures.contains(feature), body.finance_proof == nil,
               financeInvalidates == nil, stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }

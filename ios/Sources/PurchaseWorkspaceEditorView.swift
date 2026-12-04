@@ -129,8 +129,8 @@ struct PurchaseWorkspaceEditorView: View {
                 Text("采购人").font(.caption).foregroundColor(.secondary)
                 Picker("采购人", selection: $buyerSyncID) {
                     Text("请选择采购人").tag("")
-                    ForEach(model.snapshot.testPartners) { buyer in
-                        Text(buyer.name).tag(buyer.id)
+                    ForEach(model.localEntryPartners) { buyer in
+                        Text(buyer.name + (buyer.localID.isEmpty ? " · 待核对编号" : "")).tag(buyer.id)
                     }
                 }
                 .pickerStyle(MenuPickerStyle())
@@ -180,7 +180,7 @@ struct PurchaseWorkspaceEditorView: View {
             ForEach($lines) { $line in
                 PurchaseWorkspaceLineCard(
                     line: $line,
-                    fruits: model.snapshot.testFruits,
+                    fruits: model.localEntryFruits,
                     purchaseDate: BusinessDates.key(date),
                     canDelete: lines.count > 1,
                     onDelete: {
@@ -271,14 +271,14 @@ struct PurchaseWorkspaceEditorView: View {
                 defaultsApplied = true
             if original == nil, initialImportSource == nil,
                lines.count == 1, lines[0].fruitSyncID.isEmpty,
-               model.snapshot.testFruits.filter({ $0.name == "总价" }).count == 1,
-               let placeholder = model.snapshot.testFruits.first(where: { $0.name == "总价" }) {
+               model.localEntryFruits.filter({ $0.name == "总价" }).count == 1,
+               let placeholder = model.localEntryFruits.first(where: { $0.name == "总价" }) {
                 lines[0].fruitSyncID = placeholder.id
                 lines[0].fruitName = placeholder.name
                 automaticLines = lines
             }
             if original == nil, buyerSyncID.isEmpty {
-                let buyers = model.snapshot.testPartners
+                let buyers = model.localEntryPartners
                 if let remembered = UserDefaults.standard.string(forKey: buyerPreferenceKey),
                    buyers.contains(where: { $0.id == remembered }) {
                     buyerSyncID = remembered
@@ -364,8 +364,8 @@ struct PurchaseWorkspaceEditorView: View {
                 createdAt: original?.createdAt ?? now,
                 updatedAt: now)
             try PurchaseWorkspaceDraftPolicy.validate(
-                proposed, buyers: model.snapshot.testPartners,
-                fruits: model.snapshot.testFruits)
+                proposed, buyers: model.localEntryPartners,
+                fruits: model.localEntryFruits)
             guard onSave(proposed) else {
                 throw PurchaseWorkspaceStoreError.invalid
             }
@@ -377,7 +377,7 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private func resolvedBuyer() throws -> TestLookup {
-        guard let value = model.snapshot.testPartners.first(where: {
+        guard let value = model.localEntryPartners.first(where: {
             $0.id == buyerSyncID
         }) else { throw TestWriteError.missingData("采购人") }
         return value

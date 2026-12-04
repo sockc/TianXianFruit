@@ -923,9 +923,16 @@ final class LedgerViewModel: ObservableObject {
                         do {
                             try await self.syncLocalHistory(history)
                         } catch {
-                            if sameScope() { self.localWriteSyncIssue = "历史记录 " + history.body.date + "：已保存本机，" + error.localizedDescription }
+                            if sameScope() {
+                                self.localWriteSyncIssue = (history.localMasterEligible ? "基础资料" : "历史记录 " + history.body.date) +
+                                    "：已保存本机，" + error.localizedDescription
+                            }
                         }
                         if sameScope() { self.localWriteSyncRevision += 1 }
+                        // Do not prepare dependent business while a master
+                        // request has an unresolved outcome. Keep all drafts.
+                        if history.localMasterEligible, sameScope(),
+                           try TXLedgerV33Store.load(user.username, book.id) != nil { break }
                         continue
                     }
                     let candidates = try store.load(account: user.username, bookID: book.id)
@@ -982,10 +989,13 @@ final class LedgerViewModel: ObservableObject {
               (1...12).contains(draft.collectors.count),
               Set(draft.collectors.map(\.partner)).count == draft.collectors.count,
               draft.collectors.allSatisfy({ line in
-                  !line.partner.isEmpty && snapshot.testPartners.contains(where: { $0.id == line.partner })
+                  !line.partner.isEmpty && localEntryPartners.contains(where: { $0.id == line.partner })
               }) else { throw BusinessAtomicError.invalidDraft }
+        guard localEntryStores.contains(where: { $0.id == scope.storeID && $0.name == scope.storeName }) else {
+            throw BusinessAtomicError.invalidDraft
+        }
         let expense = try BusinessCollectorDraftPolicy.cents(draft.expense, label: "日常开销")
-        guard expense == 0 || snapshot.testPartners.contains(where: { $0.id == draft.payer }) else {
+        guard (expense == 0 && draft.payer.isEmpty) || localEntryPartners.contains(where: { $0.id == draft.payer }) else {
             throw BusinessAtomicError.invalidDraft
         }
         _ = try BusinessCollectorDraftPolicy.cents(draft.opening, label: "开摊库存")
@@ -1032,6 +1042,12 @@ final class LedgerViewModel: ObservableObject {
                 throw BusinessAtomicError.scope
             }
             var draft = intent.draft
+            // Only authoritative master rows can enter a prepared request.
+            guard snapshot.testStores.contains(where: { $0.id == scope.storeID && $0.name == scope.storeName }),
+                  draft.collectors.allSatisfy({ line in snapshot.testPartners.contains(where: { $0.id == line.partner }) }),
+                  draft.payer.isEmpty || snapshot.testPartners.contains(where: { $0.id == draft.payer }) else {
+                throw CloudAPIError(status: 409, message: "依赖的位置或合伙人尚未同步，或已变更；本机营业保留")
+            }
             let sources = Array(customerSnapshot.events.values)
             for index in draft.collectors.indices {
                 let pair = try TXBusinessV2DraftPolicy.sources(sources, date: scope.date, partner: draft.collectors[index].partner)
@@ -1158,16 +1174,16 @@ final class LedgerViewModel: ObservableObject {
               UUID(uuidString: draft.id) != nil, BusinessDates.parse(draft.date) != nil,
               (1...30).contains(draft.lines.count),
               draft.lines.allSatisfy({ line in line.sourcePlanItemSyncID == nil &&
-                  snapshot.testFruits.contains(where: { fruit in fruit.id == line.fruitSyncID }) }) else {
+                  localEntryFruits.contains(where: { fruit in fruit.id == line.fruitSyncID }) }) else {
             throw TXSettlementAtomicError.scope
         }
         // Validate names as well as identities before recording the intention.
         for line in draft.lines {
-            guard snapshot.testFruits.contains(where: { $0.id == line.fruitSyncID && $0.name == line.fruitName }) else {
+            guard localEntryFruits.contains(where: { $0.id == line.fruitSyncID && $0.name == line.fruitName }) else {
                 throw TXSettlementAtomicError.stale
             }
         }
-        guard draft.buyerSyncID.isEmpty || snapshot.testPartners.contains(where: {
+        guard draft.buyerSyncID.isEmpty || localEntryPartners.contains(where: {
             $0.id == draft.buyerSyncID && $0.name == draft.buyerName
         }) else { throw TXSettlementAtomicError.stale }
         _ = try PurchaseDraftPolicy.total(draft.lines)
@@ -1249,6 +1265,12 @@ final class LedgerViewModel: ObservableObject {
             await refresh(forceFull: true)
             try requireScope()
             guard errorMessage == nil, let after = lastSyncAt, before == nil || after > before! else { throw PurchaseAtomicError.scopeChanged }
+            guard snapshot.testPartners.contains(where: { $0.id == draft.buyerSyncID && $0.name == draft.buyerName }),
+                  draft.lines.allSatisfy({ line in snapshot.testFruits.contains(where: {
+                      $0.id == line.fruitSyncID && $0.name == line.fruitName
+                  }) }) else {
+                throw CloudAPIError(status: 409, message: "依赖的商品或采购人尚未同步，或已变更；本机采购保留")
+            }
             let events = Array(snapshot.records.values)
             let review = PurchaseCloudReconcilePolicy.inspect(draft, events: events)
             let additional = review.status == .potentialDuplicate &&
@@ -2279,6 +2301,43 @@ extension LedgerViewModel {
               proposal.matchesFeature, proposal.body.account == name,
               proposal.body.book_id == book else { return nil }
         return proposal
+    }
+
+    // These lookups are used only by local entry forms, not finance/report
+    // adapters or cloud request builders. A confirmed row takes precedence.
+    private func localEntryLookups(_ table: String, confirmed: [TestLookup]) -> [TestLookup] {
+        guard let account = account?.username, let book = selectedBookID,
+              let pending = pendingMasterDirectoryProposal?.pendingCreationLookup(
+                table: table, snapshot: snapshot, account: account, book: book),
+              !confirmed.contains(where: { $0.id == pending.id }) else { return confirmed }
+        return (confirmed + [pending]).sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+    }
+    var localEntryFruits: [TestLookup] { localEntryLookups("fruit", confirmed: snapshot.testFruits) }
+    var localEntryPartners: [TestLookup] { localEntryLookups("partner", confirmed: snapshot.testPartners) }
+    var localEntryStores: [TestLookup] { localEntryLookups("store", confirmed: snapshot.testStores) }
+
+    // Keep saved business drafts reachable even if the pending store creation
+    // is rejected or the user cancels it. This list never enables new entry.
+    func localBusinessRecoveryStores(date: String) -> [TestLookup] {
+        var values = localEntryLookups("store", confirmed: snapshot.allTestStores)
+        guard let user = account?.username, let book = selectedBookID,
+              let queued = try? TXBusinessV2Outbox().queued(account: user, book: book) else { return values }
+        for item in queued where item.scope.date == date {
+            if !values.contains(where: { $0.id == item.scope.storeID }) {
+                values.append(.init(id: item.scope.storeID, name: item.scope.storeName, localID: ""))
+            }
+        }
+        return values
+    }
+
+    func localEntryStoreHours(_ id: String) -> (start: String, end: String) {
+        if let account = account?.username, let book = selectedBookID,
+           let proposal = pendingMasterDirectoryProposal,
+           proposal.pendingCreationLookup(table: "store", snapshot: snapshot, account: account, book: book)?.id == id,
+           let edit = proposal.body.basic_edit, let start = edit.default_start_time, let end = edit.default_end_time {
+            return (start, end)
+        }
+        return TXBusinessEntryDefaults.hours(records: Array(snapshot.records.values), storeID: id)
     }
 
     var canCancelLocalHistory: Bool {
