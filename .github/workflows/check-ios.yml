@@ -25,6 +25,10 @@ concurrency:
 
 jobs:
   verify:
+    # Internal dev branches already execute static checks and full XCTest in
+    # their platform-specific IPA build. Avoid a second macOS runner for the
+    # cumulative PR diff. Fork PRs and manual checks keep the original job.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'dev/')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

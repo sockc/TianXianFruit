@@ -34,7 +34,6 @@ on:
       - feature/joint-v1.4.7.140-build132-pending-purchase
       - feature/ios-v1.0.7-build133-core-parity
       - feature/joint-v1.4.7.143-build134-v64-rebuild
-      - dev/v64-formal-ledger
   workflow_dispatch:
     inputs:
       publish_release:
@@ -46,7 +45,7 @@ permissions:
   contents: write
 concurrency:
   group: joint-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/feature/ios-v1.0.7-build133-core-parity' || github.ref == 'refs/heads/dev/v64-formal-ledger') }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/ios-v1.0.7-build133-core-parity' }}
 jobs:
   android:
     uses: ./.github/workflows/build-apk.yml

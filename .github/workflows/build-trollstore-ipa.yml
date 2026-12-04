@@ -6,6 +6,10 @@ on:
   push:
     branches:
       - feature/ios-build134-purchase-finance-v64
+      - 'dev/**'
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-trollstore-ipa.yml'
 
 permissions:
   contents: read

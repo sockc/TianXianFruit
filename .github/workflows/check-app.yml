@@ -4,6 +4,15 @@ on:
   push:
     branches:
       - feature/ios-v1.0.4-build94-master-identity
+      - 'dev/**'
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - '**/*.gradle'
+      - '**/*.gradle.kts'
+      - 'gradle/**'
+      - 'gradle.properties'
+      - 'gradlew*'
   pull_request:
     paths:
       - "app/**"
@@ -22,6 +31,9 @@ concurrency:
 
 jobs:
   verify:
+    # Internal dev branches check Android on actual Android source changes,
+    # rather than repeating the whole cumulative PR diff on an iOS-only push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'dev/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
