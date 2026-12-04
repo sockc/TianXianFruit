@@ -202,6 +202,11 @@ struct SettlementTableView: View {
                         .accessibilityAddTraits(settlementSection == section ? .isSelected : [])
                     }
                 }
+                if model.localPendingCount > 0 {
+                    Label("有本机待同步记录，结算金额仍以已确认云端数据为准。",
+                          systemImage: "icloud.and.arrow.up")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
                 if settlementSection == "当日计算" {
                     TXPageDateHeader(title: "当日结算", date: $model.workDate)
                         .onChange(of: selectedDate) { _ in visibleDays = 14 }

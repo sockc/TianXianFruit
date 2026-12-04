@@ -17,7 +17,15 @@ struct TXLedgerV33Capabilities: Decodable {
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var formal_rule_set_v63: Bool? = nil
+    var formal_rule_center_confirm_v68: Bool? = nil
     var formal_partner_exit_v63: Bool? = nil
+    var purchase_finance_v64_features: [String]? = nil
+    func allowsPurchaseFinanceV64(_ feature: String, book: CloudBook?) -> Bool {
+        version == 1 && scope == "formal" && book?.role == "OWNER" &&
+        TXFormalLedgerAccess.scopeMatches(scope, book: book) && atomic && idempotency && operation_lookup &&
+        TXPurchaseFinanceV64Proof.features.contains(feature) &&
+        purchase_finance_v64_features?.contains(feature) == true && allows(feature, book: book)
+    }
     var purchase_history: Bool? = nil
     var formal_operations_v62: Bool? = nil
     var formal_purchase_pending_v63: Bool? = nil
@@ -207,9 +215,23 @@ struct TXLedgerV33Capabilities: Decodable {
                 book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
                 purchase_history == true
         }
+        // The confirmation capability admits only an exact, unchanged
+        // group via the original rule_set wire contract. It must not expose
+        // the full editor while historical safeguards block normal writes.
+        if feature == "rule_center_confirm_v68" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" &&
+                formal_rule_center_confirm_v68 == true
+        }
+        if feature == "rule_set_full" {
+            if scope == "formal" {
+                return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                    atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_rule_set_v63 == true
+            }
+            return allows("rule_set", book: book)
+        }
         if feature == "rule_set", scope == "formal" {
-            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_rule_set_v63 == true
+            return allows("rule_set_full", book: book) || allows("rule_center_confirm_v68", book: book)
         }
         if feature == "partner_create" || feature == "rule_set" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
@@ -782,6 +804,7 @@ struct TXLedgerV33Body: Codable {
     var plan_sync_id: String? = nil
     var plan_version: Int64? = nil
     var pending_lines: [TXPendingPlanLineV63]? = nil
+    var finance_proof: TXPurchaseFinanceV64Proof? = nil
 }
 
 struct TXLedgerV33Proposal: Codable {
@@ -789,8 +812,66 @@ struct TXLedgerV33Proposal: Codable {
     let body: TXLedgerV33Body
     let stockDrafts: [TXInventory094Draft]
     let priceDrafts: [TXInventory095PriceDraft]
+    // Durable local expectation; never encoded in the HTTP body.
+    var financeInvalidates: Bool? = nil
+    // Local-only dispatch state. Never serialized into the HTTP body.
+    var localDispatchState: String? = nil
+    static let localHistoryFeatures: Set<String> = [
+        "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
+        "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
+        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59",
+        "business_linked_edit_v61", "basic", "basic_create", "partner_create"
+    ]
+    static let localSavedMessage = "已保存本机，等待后台同步"
+    // Only ordinary directory edits and guarded creations may share the durable
+    // queue. Partner rename/exit, rules and deletions retain online confirmation.
+    var localMasterEligible: Bool {
+        if feature == "partner_create" { return body.partner_create?.valid == true }
+        guard ["basic", "basic_create"].contains(feature), let edit = body.basic_edit,
+              edit.valid, ["fruit", "store"].contains(edit.table),
+              edit.isCreation == (feature == "basic_create") else { return false }
+        return edit.table != "store" || edit.enabled == nil
+    }
+    // Draft-only projection. Never insert a synthetic row into the cloud
+    // snapshot, allocate an Android numeric ID, or revive a tombstoned UUID.
+    func pendingCreationLookup(table: String, snapshot: ReadOnlySnapshot,
+                               account: String, book: String) -> TestLookup? {
+        guard body.account == account, body.book_id == book, matchesFeature,
+              localMasterEligible, ["ready", "sending"].contains(localDispatchState ?? "") else { return nil }
+        let identity: String
+        let name: String
+        if feature == "partner_create", table == "partner", let person = body.partner_create {
+            identity = person.sync_id; name = person.name
+        } else if feature == "basic_create", let edit = body.basic_edit, edit.table == table {
+            identity = edit.sync_id; name = edit.name
+        } else { return nil }
+        guard UUID(uuidString: identity) != nil, snapshot.versions[table + "|" + identity] == nil else { return nil }
+        return TestLookup(id: identity, name: name, localID: "")
+    }
+
+    var localHistoryEligible: Bool {
+        guard Self.localHistoryFeatures.contains(feature), body.finance_proof == nil,
+              financeInvalidates == nil, stockDrafts.isEmpty, priceDrafts.isEmpty else { return false }
+        if feature == "purchase_pending_v63" {
+            return body.pending_lines?.allSatisfy { ["edit", "delete"].contains($0.action) } == true
+        }
+        if ["basic", "basic_create", "partner_create"].contains(feature) { return localMasterEligible }
+        if feature == "business_linked_edit_v61" { return body.business_linked_edit_v61?.valid == true }
+        return true
+    }
+    var localDispatchValid: Bool {
+        guard let state = localDispatchState else { return true }
+        return localHistoryEligible && ["ready", "sending", "rejected"].contains(state)
+    }
     var scope: String { [body.account, body.book_id, body.date].joined(separator: "|") }
     var matchesFeature: Bool {
+        guard localDispatchValid, (body.finance_proof == nil) == (financeInvalidates == nil) else { return false }
+        if let proof = body.finance_proof {
+            guard proof.valid, TXPurchaseFinanceV64Proof.features.contains(feature),
+                  body.partner_version == nil, stockDrafts.isEmpty, priceDrafts.isEmpty,
+                  (feature != "purchase_plan_delete" && body.purchase_history?.action != "delete") || financeInvalidates == true
+            else { return false }
+        }
         if let version = body.partner_version {
             guard feature == "rule_set", version > 0, version < Int64.max,
                   let sid = body.partner_sync_id, !sid.isEmpty,
@@ -1001,7 +1082,20 @@ struct TXLedgerV33Receipt: Codable {
         let id: Int64
     }
     var partner_exit_v63: PartnerExit? = nil
+    var purchase_finance_v64: Bool? = nil
     func matches(_ p: TXLedgerV33Proposal) -> Bool {
+        if let proof = p.body.finance_proof, let invalidate = p.financeInvalidates {
+            guard purchase_finance_v64 == true, p.matchesFeature,
+                  customer_cursor == nil, customer_changes == nil, deletion_operation_id == nil,
+                  partner_exit_v63 == nil, Set(self.changes.map(\.key)).count == self.changes.count,
+                  proof.receiptMatches(self.changes, invalidate: invalidate) else { return false }
+        } else if purchase_finance_v64 != nil || p.body.finance_proof != nil || p.financeInvalidates != nil {
+            return false
+        }
+        // Existing exact purchase target checks apply to purchase events only.
+        // Financial changes are checked separately above and again at readback.
+        let changes = p.body.finance_proof == nil ? self.changes :
+            self.changes.filter { !TXPurchaseFinanceV64Proof.tables.contains($0.table_name) }
         if feature == "purchase_pending_v63" {
             guard p.matchesFeature, p.feature == feature,
                   ["committed","already_committed"].contains(status),
@@ -1277,6 +1371,9 @@ struct TXLedgerV33Receipt: Codable {
                   (change.operation == "DELETE" ? snapshot.records[change.key] == nil :
                    snapshot.records[change.key]?.rowVersion == change.row_version)
               }) else { return false }
+        if let proof = p.body.finance_proof, let invalidate = p.financeInvalidates {
+            guard proof.readback(snapshot, invalidate: invalidate) else { return false }
+        }
         if feature == "purchase_pending_v63" {
             let parent = p.body.plan_sync_id ?? "ios-plan-" + operation_id.lowercased()
             guard let plan = snapshot.records["purchase_plan|" + parent], plan.payload["plan_date"]?.text == date,
@@ -1526,10 +1623,11 @@ enum TXLedgerV33Policy {
     static func inventory(snapshot: ReadOnlySnapshot, date: String,
                           stocks: [TXInventory094Draft], prices: [TXInventory095PriceDraft]) throws -> [TXLedgerV33Line] {
         let report = TXInventory094Policy.evaluate(snapshot, date: date)
-        guard report.issues.isEmpty else { throw TXSettlementAtomicError.stale }
+        guard !report.hasGlobalIssues else { throw TXSettlementAtomicError.stale }
         var lines: [TXLedgerV33Line] = []
         for draft in stocks {
-            guard let row = report.rows.first(where: { $0.key == draft.key }),
+            guard !report.quarantines(draft),
+                  let row = report.rows.first(where: { $0.key == draft.key }),
                   row.basis == draft.basis,
                   TXInventory094DraftStore.valid(draft.remaining),
                   TXInventory094DraftStore.valid(draft.loss),
@@ -1543,7 +1641,8 @@ enum TXLedgerV33Policy {
                 amount: draft.remaining, loss: draft.loss))
         }
         for draft in prices {
-            guard draft.date == date, TXInventory095PriceDraft.valid(draft.value),
+            guard !report.quarantines(draft),
+                  draft.date == date, TXInventory095PriceDraft.valid(draft.value),
                   let row = report.rows.first(where: { $0.key.product == draft.product &&
                       (draft.kind == .retail || $0.key.unit == draft.unit) }),
                   draft.basis == (draft.kind == .cost ? row.manualBasis : row.retailBasis),
@@ -1571,6 +1670,83 @@ enum TXLedgerV33Policy {
     }
 }
 
+/// Local-only FIFO. Creation intents have no network authority until promoted
+/// to the original single-operation lock. Never queue financial edits here.
+enum TXMasterCreationQueue {
+    static func key(_ p: TXLedgerV33Proposal) -> String? {
+        guard p.localDispatchState == "ready", p.matchesFeature, p.localMasterEligible,
+              UUID(uuidString: p.body.operation_id) != nil else { return nil }
+        if p.feature == "basic_create", let edit = p.body.basic_edit, edit.isCreation {
+            return edit.table + "|" + edit.sync_id
+        }
+        if p.feature == "partner_create", let person = p.body.partner_create {
+            return "partner|" + person.sync_id
+        }
+        return nil
+    }
+
+    static func sameCreation(_ intent: TXLedgerV33Proposal, _ active: TXLedgerV33Proposal) -> Bool {
+        key(intent) != nil && intent.feature == active.feature && active.matchesFeature &&
+        intent.body.account == active.body.account && intent.body.book_id == active.body.book_id &&
+        intent.body.operation_id == active.body.operation_id && intent.body.date == active.body.date &&
+        intent.body.basic_edit == active.body.basic_edit && intent.body.partner_create == active.body.partner_create
+    }
+
+    private static func url(_ account: String, _ book: String) throws -> URL {
+        try TXInventory094DraftStore.url(scope: "master-create-v65|" + account.lowercased() + "|" + book.lowercased())
+    }
+
+    static func load(_ account: String, _ book: String, file: URL? = nil) throws -> [TXLedgerV33Proposal] {
+        let path = try file ?? url(account, book)
+        guard FileManager.default.fileExists(atPath: path.path) else { return [] }
+        let rows = try JSONDecoder().decode([TXLedgerV33Proposal].self, from: Data(contentsOf: path))
+        let keys = rows.compactMap(key)
+        guard rows.count <= 200, keys.count == rows.count, Set(keys).count == rows.count,
+              Set(rows.map { $0.body.operation_id }).count == rows.count,
+              rows.allSatisfy({ $0.body.account == account && $0.body.book_id == book }) else {
+            throw TXSettlementAtomicError.storage
+        }
+        return rows
+    }
+
+    private static func write(_ rows: [TXLedgerV33Proposal], _ account: String, _ book: String, file: URL?) throws {
+        let path = try file ?? url(account, book)
+        try JSONEncoder().encode(rows).write(to: path, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func append(_ p: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = p.body.account, book = p.body.book_id
+        guard let identity = key(p) else { throw TXSettlementAtomicError.scope }
+        var rows = try load(account, book, file: file)
+        guard rows.count < 200, !rows.contains(where: {
+            key($0) == identity || $0.body.operation_id == p.body.operation_id
+        }) else { throw TXSettlementAtomicError.locked }
+        rows.append(p)
+        try write(rows, account, book, file: file)
+    }
+
+    static func cancelWaiting(_ p: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = p.body.account, book = p.body.book_id
+        var rows = try load(account, book, file: file)
+        guard let index = rows.firstIndex(where: { $0.body.operation_id == p.body.operation_id }),
+              sameCreation(rows[index], p) else { throw TXSettlementAtomicError.locked }
+        rows.remove(at: index)
+        try write(rows, account, book, file: file)
+    }
+
+    // Called only after the exact active request is durably installed.
+    // If termination interrupted promotion, remove the matching FIFO head
+    // before any POST or recovery. Never rebuild an already promoted request.
+    static func acknowledgePromotion(_ active: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = active.body.account, book = active.body.book_id
+        var rows = try load(account, book, file: file)
+        guard let index = rows.firstIndex(where: { $0.body.operation_id == active.body.operation_id }) else { return }
+        guard index == 0, sameCreation(rows[index], active) else { throw TXSettlementAtomicError.storage }
+        rows.removeFirst()
+        try write(rows, account, book, file: file)
+    }
+}
+
 enum TXLedgerV33Store {
     private static func url(_ account: String, _ book: String) throws -> URL {
         try TXInventory094DraftStore.url(scope: "ledger-v33|" + account.lowercased() + "|" + book.lowercased())
@@ -1592,7 +1768,18 @@ enum TXLedgerV33Store {
     }
     static func clear(_ p: TXLedgerV33Proposal) throws {
         let file = try url(p.body.account, p.body.book_id)
-        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        if FileManager.default.fileExists(atPath: file.path) {
+            guard let stored = try load(p.body.account, p.body.book_id),
+                  stored.body.operation_id == p.body.operation_id else { throw TXSettlementAtomicError.locked }
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+    static func sameRequest(_ a: TXLedgerV33Proposal, _ b: TXLedgerV33Proposal) throws -> Bool {
+        var a = a, b = b
+        a.localDispatchState = nil; b.localDispatchState = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(a) == encoder.encode(b)
     }
 }
 

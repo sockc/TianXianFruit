@@ -129,8 +129,8 @@ struct PurchaseWorkspaceEditorView: View {
                 Text("采购人").font(.caption).foregroundColor(.secondary)
                 Picker("采购人", selection: $buyerSyncID) {
                     Text("请选择采购人").tag("")
-                    ForEach(model.snapshot.testPartners) { buyer in
-                        Text(buyer.name).tag(buyer.id)
+                    ForEach(model.localEntryPartners) { buyer in
+                        Text(buyer.name + (buyer.localID.isEmpty ? " · 待核对编号" : "")).tag(buyer.id)
                     }
                 }
                 .pickerStyle(MenuPickerStyle())
@@ -180,7 +180,7 @@ struct PurchaseWorkspaceEditorView: View {
             ForEach($lines) { $line in
                 PurchaseWorkspaceLineCard(
                     line: $line,
-                    fruits: model.snapshot.testFruits,
+                    fruits: model.localEntryFruits,
                     purchaseDate: BusinessDates.key(date),
                     canDelete: lines.count > 1,
                     onDelete: {
@@ -223,8 +223,7 @@ struct PurchaseWorkspaceEditorView: View {
                     Button("计划采购") { savePlan() }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
-                        .disabled(!canEdit || savingPlan || model.isBusy || model.isLedgerV33Busy || model.v33HasPending ||
-                            !model.cachedV33Allows("purchase_pending_v63"))
+                        .disabled(!canEdit || savingPlan)
                 }
                 Button(action: save) {
                 Label(model.selectedBook.map { book in
@@ -235,15 +234,15 @@ struct PurchaseWorkspaceEditorView: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canEdit || model.isBusy || savingPlan || model.isLedgerV33Busy || model.v33HasPending)
+            .disabled(!canEdit || savingPlan)
             }
-            if savingPlan { ProgressView("正在保存并核对采购计划").font(.caption) }
+            if savingPlan { ProgressView("正在验证身份并保存本机").font(.caption) }
             if allowPlanSave && !hasPlanSource && !model.cachedV33Allows("purchase_pending_v63") {
-                Text("计划采购尚未授权；不会把计划写成实际采购。").font(.caption2).foregroundColor(.secondary)
+                Text("计划可先保存本机；联网后仍需服务端授权，未同步计划不计入实际采购。").font(.caption2).foregroundColor(.secondary)
             }
             Text(model.selectedBook.map { book in
                     model.purchaseCommitCapabilities?.eligible(book: book) == true
-                        ? (onClose == nil || hasPlanSource ? "保存后确认同步。" : "完成采购后直接同步，失败保留本机记录。")
+                        ? "先保存本机，再后台同步；失败保留本机记录。"
                         : "未授权云端写入，本机录入不计入结算。"
                  } ?? "请先选择账本")
                 .font(.caption2).foregroundColor(.secondary)
@@ -272,14 +271,14 @@ struct PurchaseWorkspaceEditorView: View {
                 defaultsApplied = true
             if original == nil, initialImportSource == nil,
                lines.count == 1, lines[0].fruitSyncID.isEmpty,
-               model.snapshot.testFruits.filter({ $0.name == "总价" }).count == 1,
-               let placeholder = model.snapshot.testFruits.first(where: { $0.name == "总价" }) {
+               model.localEntryFruits.filter({ $0.name == "总价" }).count == 1,
+               let placeholder = model.localEntryFruits.first(where: { $0.name == "总价" }) {
                 lines[0].fruitSyncID = placeholder.id
                 lines[0].fruitName = placeholder.name
                 automaticLines = lines
             }
             if original == nil, buyerSyncID.isEmpty {
-                let buyers = model.snapshot.testPartners
+                let buyers = model.localEntryPartners
                 if let remembered = UserDefaults.standard.string(forKey: buyerPreferenceKey),
                    buyers.contains(where: { $0.id == remembered }) {
                     buyerSyncID = remembered
@@ -328,8 +327,7 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private func savePlan() {
-        guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit,
-              let cursor = initialCursor else { return }
+        guard !savingPlan, allowPlanSave, original == nil, !hasPlanSource, canEdit else { return }
         do {
             let buyer = buyerSyncID.isEmpty ? nil : try resolvedBuyer()
             let now = Date()
@@ -339,13 +337,13 @@ struct PurchaseWorkspaceEditorView: View {
             _ = try PurchaseDraftPolicy.total(draft.lines)
             savingPlan = true
             Task {
-                let result = await model.v63SavePurchasePlan(draft, expectedCursor: cursor)
-                savingPlan = false
-                guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
-                if result == "服务端提交成功，已同步核对全部变更记录" {
+                defer { savingPlan = false }
+                do {
+                    try await model.enqueueLocalPurchasePlan(draft)
+                    guard model.selectedBookID == bookID, model.account?.username.lowercased() == account.lowercased() else { return }
                     if let buyer { UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey) }
                     closeEditor()
-                } else { errorText = result }
+                } catch { errorText = error.localizedDescription }
             }
         } catch { errorText = error.localizedDescription }
     }
@@ -366,8 +364,8 @@ struct PurchaseWorkspaceEditorView: View {
                 createdAt: original?.createdAt ?? now,
                 updatedAt: now)
             try PurchaseWorkspaceDraftPolicy.validate(
-                proposed, buyers: model.snapshot.testPartners,
-                fruits: model.snapshot.testFruits)
+                proposed, buyers: model.localEntryPartners,
+                fruits: model.localEntryFruits)
             guard onSave(proposed) else {
                 throw PurchaseWorkspaceStoreError.invalid
             }
@@ -379,7 +377,7 @@ struct PurchaseWorkspaceEditorView: View {
     }
 
     private func resolvedBuyer() throws -> TestLookup {
-        guard let value = model.snapshot.testPartners.first(where: {
+        guard let value = model.localEntryPartners.first(where: {
             $0.id == buyerSyncID
         }) else { throw TestWriteError.missingData("采购人") }
         return value

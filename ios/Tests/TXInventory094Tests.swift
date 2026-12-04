@@ -2,6 +2,21 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXInventory094Tests: XCTestCase {
+    func testExplicitInventoryEnrollmentIsScopedAndDurable() throws {
+        let account = "inventory-test-" + UUID().uuidString
+        let book = UUID().uuidString
+        let day = "2026-11-25"
+        defer { try? TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: false) }
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: book).isEmpty)
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: true)
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: true)
+        XCTAssertEqual(try TXInventoryLocalSyncStore.dates(account: account, book: book), [day])
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: "other").isEmpty)
+        XCTAssertThrowsError(try TXInventoryLocalSyncStore.set(date: "bad", account: account, book: book, pending: true))
+        try TXInventoryLocalSyncStore.set(date: day, account: account, book: book, pending: false)
+        XCTAssertTrue(try TXInventoryLocalSyncStore.dates(account: account, book: book).isEmpty)
+    }
+
     private func e(_ table: String, _ id: String, _ p: [String: JSONValue]) -> SyncEvent {
         SyncEvent(tableName: table, syncId: id, rowVersion: 1, operation: "UPSERT", payload: p)
     }
@@ -70,11 +85,102 @@ final class TXInventory094Tests: XCTestCase {
         XCTAssertFalse(r.issues.isEmpty)
         XCTAssertFalse(r.rows.contains { $0.key.unit == "件" })
     }
+    func testLegacyInventoryMissingLossUsesAndroidMigrationDefault() throws {
+        var s = fixture()
+        let old = stock("old", "2026-11-20", "件", 4)
+        var payload = old.payload
+        payload.removeValue(forKey: "loss_quantity")
+        s.apply([.init(tableName: old.tableName, syncId: old.syncId, rowVersion: 2,
+                       operation: "UPSERT", payload: payload)])
+        let r = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(r.issues.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(r.rows.first { $0.key.unit == "件" }).opening, 4)
+        let historical = TXInventory094Policy.evaluate(s, date: "2026-11-20")
+        XCTAssertEqual(try XCTUnwrap(historical.rows.first).loss, 0)
+        XCTAssertNil(s.records["inventory_snapshot|old"]?.payload["loss_quantity"])
+    }
+
+    func testExplicitInvalidLossOrMissingRemainingStillQuarantined() {
+        for invalid: JSONValue in [.null, .number(-1), .string("bad"), .bool(false)] {
+            var s = fixture()
+            let row = stock("old", "2026-11-20", "件", 4)
+            var payload = row.payload
+            payload["loss_quantity"] = invalid
+            s.apply([.init(tableName: row.tableName, syncId: row.syncId, rowVersion: 2,
+                           operation: "UPSERT", payload: payload)])
+            let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+            XCTAssertTrue(report.quarantinedKeys.contains(.init(product: "grape", unit: "件")))
+            XCTAssertFalse(report.hasGlobalIssues)
+        }
+        var s = fixture()
+        let row = stock("old", "2026-11-20", "件", 4)
+        var payload = row.payload
+        payload.removeValue(forKey: "remaining_quantity")
+        s.apply([.init(tableName: row.tableName, syncId: row.syncId, rowVersion: 2,
+                       operation: "UPSERT", payload: payload)])
+        XCTAssertTrue(TXInventory094Policy.evaluate(s, date: "2026-11-25").quarantinedKeys.contains(.init(product: "grape", unit: "件")))
+    }
+
     func testDraftValidation() {
         XCTAssertTrue(TXInventory094DraftStore.valid("1.25"))
         XCTAssertTrue(TXInventory094DraftStore.valid("0"))
         for value in ["", "-1", "1.0001", "NaN", "1e2"] {
             XCTAssertFalse(TXInventory094DraftStore.valid(value))
         }
+    }
+    func testCollaborativeOrphanCannotBorrowUnrelatedNumericParent() throws {
+        var s = fixture()
+        s.apply([purchase("collab-item-missing", parent: 9, unit: "件", qty: 20, cost: 5, total: 100)])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertFalse(report.issues.isEmpty)
+        XCTAssertFalse(report.hasGlobalIssues)
+        XCTAssertTrue(report.quarantinedKeys.contains(.init(product: "grape", unit: "件")))
+        XCTAssertFalse(report.rows.contains { $0.key.unit == "件" })
+        XCTAssertTrue(report.rows.contains { $0.key.unit == "斤" })
+    }
+
+    func testCollaborativePairWithMissingNumericIDUsesExplicitParent() throws {
+        var s = fixture()
+        s.apply([e("purchase_order", "collab-order-plan", ["date": .string("2026-11-25")]),
+                 purchase("collab-item-plan", parent: 9, unit: "件", qty: 2, cost: 5, total: 10)])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(report.issues.isEmpty)
+        let row = try XCTUnwrap(report.rows.first { $0.key.unit == "件" })
+        XCTAssertEqual(row.purchased, 6)
+    }
+    func testKnownDuplicateOnlyQuarantinesAffectedUnit() throws {
+        var s = fixture()
+        s.apply([stock("duplicate", "2026-11-25", "件", 20)])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertFalse(report.hasGlobalIssues)
+        XCTAssertFalse(report.issues.isEmpty)
+        XCTAssertEqual(report.quarantinedKeys, [TXInventory094Policy.Key(product: "grape", unit: "件")])
+        let other = try XCTUnwrap(report.rows.first { $0.key.unit == "斤" })
+        let draft = TXInventory094Draft(key: other.key, basis: other.basis, remaining: "3", loss: "0")
+        let lines = try TXLedgerV33Policy.inventory(snapshot: s, date: "2026-11-25", stocks: [draft], prices: [])
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertEqual(lines.first?.unit, "斤")
+        let blocked = TXInventory094Draft(key: .init(product: "grape", unit: "件"), basis: "unknown", remaining: "0", loss: "0")
+        XCTAssertTrue(report.quarantines(blocked))
+        XCTAssertThrowsError(try TXLedgerV33Policy.inventory(snapshot: s, date: "2026-11-25", stocks: [blocked], prices: []))
+        let retail = TXInventory095PriceDraft(kind: .retail, product: "grape", unit: "斤", date: "2026-11-25", value: "8", basis: "absent")
+        XCTAssertTrue(report.quarantines(retail))
+    }
+
+    func testUnidentifiedPurchaseStillBlocksAllInventoryWrites() throws {
+        var s = fixture()
+        s.apply([e("purchase_item", "unknown-product", ["order_id": .number(999), "quantity": .number(2)])])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(report.hasGlobalIssues)
+        let row = try XCTUnwrap(report.rows.first)
+        let draft = TXInventory094Draft(key: row.key, basis: row.basis, remaining: "0", loss: "0")
+        XCTAssertThrowsError(try TXLedgerV33Policy.inventory(snapshot: s, date: "2026-11-25", stocks: [draft], prices: []))
+    }
+
+    func testCurrentOrderWithoutAnyChildrenStillBlocksAllInventoryWrites() {
+        var s = fixture()
+        s.apply([e("purchase_order", "missing-items", ["id": .number(99), "date": .string("2026-11-25")])])
+        let report = TXInventory094Policy.evaluate(s, date: "2026-11-25")
+        XCTAssertTrue(report.hasGlobalIssues)
     }
 }

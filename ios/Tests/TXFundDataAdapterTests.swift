@@ -38,6 +38,36 @@ final class TXFundDataAdapterTests: XCTestCase {
         XCTAssertEqual(r.rows.first(where: { $0.id == "a" })?.isCenter, true)
     }
 
+    func testLegacyMissingCenterMarkerMatchesExplicitZero() {
+        var s = source()
+        let before = TXFundDataAdapter.evaluate(s, until: "2026-11-25")
+        s.apply([SyncEvent(tableName: "profit_rule", syncId: "r2", rowVersion: 2, operation: "UPSERT",
+            payload: ["id": .number(2), "partner_id": .number(2), "percent": .number(50)])])
+        let after = TXFundDataAdapter.evaluate(s, until: "2026-11-25")
+        XCTAssertNil(after.blocker)
+        XCTAssertEqual(before.rows.map(\.balance), after.rows.map(\.balance))
+        XCTAssertEqual(before.rows.map(\.isCenter), after.rows.map(\.isCenter))
+        XCTAssertEqual(TXFundDataAdapter.settlementCenterMarker(nil), 0)
+        XCTAssertEqual(TXFundDataAdapter.settlementCenterMarker(.string("1")), 1)
+        for marker: JSONValue in [.null, .string(""), .number(2), .number(0.5)] {
+            XCTAssertNil(TXFundDataAdapter.settlementCenterMarker(marker))
+        }
+    }
+
+    func testMissingAllCenterMarkersUsesExistingRuleOrder() {
+        var s = source()
+        s.apply([
+            SyncEvent(tableName: "profit_rule", syncId: "r1", rowVersion: 2, operation: "UPSERT",
+                      payload: ["id": .number(1), "partner_id": .number(1), "percent": .number(50)]),
+            SyncEvent(tableName: "profit_rule", syncId: "r2", rowVersion: 2, operation: "UPSERT",
+                      payload: ["id": .number(2), "partner_id": .number(2), "percent": .number(50)])
+        ])
+        let result = TXFundDataAdapter.evaluate(s, until: "2026-11-25")
+        XCTAssertNil(result.blocker)
+        XCTAssertEqual(result.rows.first(where: { $0.isCenter })?.id, "a")
+        XCTAssertEqual(result.rows.first(where: { $0.id == "a" })?.balance, 70)
+    }
+
     func testPartialAndFullyRegisteredCutoff() {
         var s = source()
         s.apply([

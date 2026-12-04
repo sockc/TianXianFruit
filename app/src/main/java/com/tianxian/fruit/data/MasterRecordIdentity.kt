@@ -11,7 +11,11 @@ import java.math.BigDecimal
  */
 internal object MasterRecordIdentity {
     val tables = setOf("fruit", "store", "partner", "profit_rule")
-    const val MAX_EXACT_WIRE_ID: Long = (1L shl 53) - 1L
+    // Historical SQLite IDs are signed 64-bit integers. Keep the floating
+    // representation bound separate from the legal identity range.
+    const val MAX_EXACT_WIRE_ID: Long = Long.MAX_VALUE
+    private const val MAX_EXACT_DOUBLE_ID: Long = (1L shl 53) - 1L
+    private const val MAX_EXACT_FLOAT_ID: Long = (1L shl 24) - 1L
 
     // These numeric IDs participate in cross-table foreign keys. Do not
     // silently retain a local ID when a remote sync identity disagrees.
@@ -26,6 +30,10 @@ internal object MasterRecordIdentity {
     // Parse the wire value before ContentValues conversions can truncate it.
     fun exactWireId(raw: Any?): Long? {
         if (raw !is Number && raw !is String) return null
+        // A floating value outside its consecutive integer range cannot
+        // certify which original integer was transmitted. Never round it.
+        if (raw is Double && (!raw.isFinite() || raw <= 0 || raw > MAX_EXACT_DOUBLE_ID.toDouble() || raw % 1.0 != 0.0)) return null
+        if (raw is Float && (!raw.isFinite() || raw <= 0 || raw > MAX_EXACT_FLOAT_ID.toFloat() || raw % 1f != 0f)) return null
         val text = raw.toString()
         if (text.length > 32 || (raw is String && !text.matches(Regex("[0-9]+(?:\\.0+)?")))) return null
         val value = runCatching { BigDecimal(text).longValueExact() }.getOrNull()

@@ -136,7 +136,7 @@ struct TXPurchasePlanEditPanel: View {
         }
         .onChange(of:scope) { _ in selection = nil; message = "" }
         .sheet(item:$selection) { target in
-            TXPurchasePlanEditForm(target:target,snapshot:model.snapshot) { edited in
+            TXPurchasePlanEditForm(target:target,snapshot:model.snapshot, financeLinked: model.cachedPurchaseFinanceV64("purchase_plan_edit")) { edited in
                 selection = nil
                 guard active, edited.matches(model.snapshot) else { message = "云端记录已变化，请刷新后重新编辑"; return }
                 let original = scope
@@ -144,7 +144,7 @@ struct TXPurchasePlanEditPanel: View {
                 Task {
                     let result = await model.v51SubmitPlanEdit(edited,date:order.date,expectedScope:original)
                     working = false
-                    if original == scope { message = result; await verify() }
+                    if original == scope { message = result; if result != TXLedgerV33Proposal.localSavedMessage { await verify() } }
                 }
             }
         }
@@ -156,9 +156,10 @@ private struct TXPurchasePlanEditForm: View {
     @State private var target: TXPurchasePlanEditTarget
     @State private var confirm = false
     let snapshot: ReadOnlySnapshot
+    let financeLinked: Bool
     let onSave: (TXPurchasePlanEditTarget) -> Void
-    init(target: TXPurchasePlanEditTarget,snapshot: ReadOnlySnapshot,onSave: @escaping (TXPurchasePlanEditTarget) -> Void) {
-        _target = State(initialValue:target); self.snapshot = snapshot; self.onSave = onSave
+    init(target: TXPurchasePlanEditTarget,snapshot: ReadOnlySnapshot,financeLinked: Bool = false,onSave: @escaping (TXPurchasePlanEditTarget) -> Void) {
+        _target = State(initialValue:target); self.snapshot = snapshot; self.financeLinked = financeLinked; self.onSave = onSave
     }
     var body: some View {
         NavigationView {
@@ -182,12 +183,12 @@ private struct TXPurchasePlanEditForm: View {
                 }
                 TextField("备注",text:$target.remark)
                 Text("采购合计 " + (target.valid ? NSDecimalNumber(decimal:target.total).stringValue : "待核对")).bold()
-                Text("保留商品、单位、采购人、原计划状态及分配；存在下游库存、营业或结算关联时不可修改。").font(.caption)
+                Text(financeLinked ? "系统自动核验库存与账务；金额变化使当日未转账的旧分配和方案失效。原盘点、营业和真实转账不改动；已转账或后续财务关联仍限制修改。" : "保留商品、单位、采购人、原计划状态及分配；存在下游库存、营业或结算关联时不可修改。").font(.caption)
                 Button("保存修改") { confirm = true }.disabled(!target.valid)
             }
             .navigationTitle("计划采购历史修改")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }
-            .confirmationDialog("确认修改采购及协作实购金额？",isPresented:$confirm,titleVisibility:.visible) {
+            .confirmationDialog(financeLinked ? "确认更正采购？受影响的未转账方案需要重新结算。" : "确认修改采购及协作实购金额？",isPresented:$confirm,titleVisibility:.visible) {
                 Button("确认保存") { if target.valid { onSave(target) } }
                 Button("取消",role:.cancel) {}
             }

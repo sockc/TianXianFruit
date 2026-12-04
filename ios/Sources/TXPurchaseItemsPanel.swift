@@ -179,7 +179,7 @@ struct TXPurchaseItemsPanel: View {
                     selection = target; editing = true
                 }.buttonStyle(.borderedProminent).disabled(!active)
                 if preservingStock {
-                    Text("保存前校验本日及后续库存的可售数量，原剩余、损耗和手工价格不改。存在关联营业、财务或不明确历史时不能保存。")
+                    Text(model.cachedPurchaseFinanceV64("purchase_items_v62") ? "系统自动核验库存及未转账方案；保留原盘点、损耗和手工价格。已付款或后续财务关联继续保护。" : "保存前校验本日及后续库存的可售数量，原剩余、损耗和手工价格不改。存在关联营业、财务或不明确历史时不能保存。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
             }
@@ -196,7 +196,7 @@ struct TXPurchaseItemsPanel: View {
         .onChange(of:scope) { _ in editing = false; selection = nil; message = "" }
         .sheet(isPresented:$editing) {
             if let target = selection {
-                TXPurchaseItemsForm(target:target,snapshot:model.snapshot,preservingStock:preservingStock) { edited in
+                TXPurchaseItemsForm(target:target,snapshot:model.snapshot,preservingStock:preservingStock,financeLinked:model.cachedPurchaseFinanceV64("purchase_items_v62")) { edited in
                     editing = false; selection = nil
                     guard active, edited.matches(model.snapshot,date:order.date) else { message = "记录已变化，请重新核对"; return }
                     let original = scope, stockMode = preservingStock
@@ -204,7 +204,7 @@ struct TXPurchaseItemsPanel: View {
                     Task {
                         let result = await model.v52SubmitPurchaseItems(edited,date:order.date,expectedScope:original,preservingStock:stockMode)
                         working = false
-                        if original == scope { message = result; await verify() }
+                        if original == scope { message = result; if result != TXLedgerV33Proposal.localSavedMessage { await verify() } }
                     }
                 }
             }
@@ -219,9 +219,10 @@ private struct TXPurchaseItemsForm: View {
     @State private var confirm = false
     let snapshot: ReadOnlySnapshot
     let preservingStock: Bool
+    let financeLinked: Bool
     let onSave: (TXPurchaseItemsTarget) -> Void
-    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,preservingStock:Bool = false,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
-        _target = State(initialValue:target); self.snapshot = snapshot; self.preservingStock = preservingStock; self.onSave = onSave
+    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,preservingStock:Bool = false,financeLinked:Bool = false,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
+        _target = State(initialValue:target); self.snapshot = snapshot; self.preservingStock = preservingStock; self.financeLinked = financeLinked; self.onSave = onSave
     }
     private var fruits: [SyncEvent] {
         snapshot.records.values.filter { $0.tableName == "fruit" && TXFundDataAdapter.number($0.payload["enabled"]) == 1 }
@@ -276,7 +277,7 @@ private struct TXPurchaseItemsForm: View {
             }
             .navigationTitle("编辑采购商品")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }
-            .confirmationDialog("确认保存全部商品明细？",isPresented:$confirm,titleVisibility:.visible) {
+            .confirmationDialog(financeLinked ? "确认保存？金额变化会使当日未转账方案失效。" : "确认保存全部商品明细？",isPresented:$confirm,titleVisibility:.visible) {
                 Button("确认保存") { if target.valid { onSave(target) } }
                 Button("取消",role:.cancel) {}
             }

@@ -38,6 +38,16 @@ final class BusinessBillHistoryV4Tests: XCTestCase {
             enabled:enabled,atomic:true,idempotency:true,existing_sale_only:true,max_receipts:1000)
     }
 
+    func testV65ImportScopeRejectsOtherAccountBookRecordAndGeneration() {
+        let generation = UUID()
+        let source = TXHistoryBillViewScope(account:"seller",bookID:"book",recordID:"sale",generation:generation)
+        XCTAssertEqual(source, TXHistoryBillViewScope(account:"seller",bookID:"book",recordID:"sale",generation:generation))
+        XCTAssertNotEqual(source, TXHistoryBillViewScope(account:"other",bookID:"book",recordID:"sale",generation:generation))
+        XCTAssertNotEqual(source, TXHistoryBillViewScope(account:"seller",bookID:"other",recordID:"sale",generation:generation))
+        XCTAssertNotEqual(source, TXHistoryBillViewScope(account:"seller",bookID:"book",recordID:"other",generation:generation))
+        XCTAssertNotEqual(source, TXHistoryBillViewScope(account:"seller",bookID:"book",recordID:"sale",generation:UUID()))
+    }
+
     func testFormalCapabilityAndFrozenAdmissionScope() throws {
         let (formal,_,_) = try fixture(formal:true)
         let (test,_,_) = try fixture()

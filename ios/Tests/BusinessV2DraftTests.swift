@@ -6,6 +6,28 @@ final class BusinessV2DraftTests: XCTestCase {
     private let payer = "00000000-0000-0000-0000-000000000005"
     private let scope = TXBusinessV2EditorScope(account: "seller", book: "00000000-0000-0000-0000-000000000001",
         date: "2026-11-25", storeID: "00000000-0000-0000-0000-000000000003", storeName: "A")
+    func testDurableBusinessIntentIsScopedAndDoesNotReserveOnSave() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("business-intent-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("v2.sqlite")
+        let draft = TXBusinessV2LocalDraft()
+        let intent = TXBusinessV2QueuedIntent(scope: scope, draft: draft)
+        let store = try TXBusinessV2Outbox(url: path)
+        try store.enqueue(intent)
+        try store.enqueue(intent)
+        let reopened = try TXBusinessV2Outbox(url: path)
+        XCTAssertEqual(try reopened.queued(scope), intent)
+        XCTAssertNil(try reopened.load(scope))
+        XCTAssertTrue(try reopened.queued(account: "other", book: scope.book).isEmpty)
+        XCTAssertTrue(try reopened.queued(account: scope.account, book: "other").isEmpty)
+        var changed = draft
+        changed.expense = "1"
+        XCTAssertThrowsError(try reopened.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: changed)))
+        XCTAssertThrowsError(try reopened.removeQueued(intent, verified: true))
+        try reopened.removeQueued(intent, verified: false)
+        XCTAssertNil(try reopened.queued(scope))
+    }
+
     func testBlankAndZeroAreDifferent() throws {
         var input = TXBusinessV2CollectorInput()
         input.partner = partner

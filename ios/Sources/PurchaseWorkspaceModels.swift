@@ -162,6 +162,21 @@ struct PurchaseWorkspaceDraft: Codable, Equatable, Identifiable {
     var lines: [PurchaseDraftLine]
     let createdAt: Date
     var updatedAt: Date
+    // Nil in pre-upgrade drafts: only a new explicit save opts into upload.
+    var autoSyncRequested: Bool? = nil
+    // Separate plan creation intent. Never used by the order POST.
+    var localPlanOnly: Bool? = nil
+    var localPlanStarted: Bool? = nil
+    var localPlanConfirmed: Bool? = nil
+
+    /// A crash between persisted confirmation and removal of the shared
+    /// request lock must never block the next operation or create a new POST.
+    func confirmsPlanOperation(id: String, account: String, bookID: String, date: String) -> Bool {
+        localPlanOnly == true && localPlanStarted == true && localPlanConfirmed == true &&
+            autoSyncRequested == true && self.id.lowercased() == id.lowercased() &&
+            self.account.lowercased() == account.lowercased() &&
+            self.bookID == bookID && self.date == date
+    }
 
     var total: Decimal? { try? PurchaseDraftPolicy.total(lines) }
 }

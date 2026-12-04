@@ -140,7 +140,17 @@ struct TXSettlementCommitAttempt: Codable {
     var phase: Phase
     var receipt: TXSettlementCommitReceipt?
     var updatedAt: Date
+    // A new explicitly authenticated local save may be dispatched once.
+    // Old attempts have no marker and retain their original recovery policy.
+    var localDispatchState: String? = nil
+    var localDispatchValid: Bool {
+        guard let state = localDispatchState else { return true }
+        if state == "ready" { return phase == .unknown && receipt == nil }
+        if state == "sending" { return phase != .confirmed }
+        return false
+    }
     var label: String {
+        if localDispatchState == "ready" { return "已保存本机，待同步登记；尚未结清" }
         switch phase {
         case .unknown: return "已锁定原操作：结果未知，只能查询"
         case .accepted: return "服务器已登记，等待同步核对"
@@ -184,12 +194,22 @@ struct TXSettlementCommitStore {
             let saved = try JSONDecoder().decode(TXSettlementCommitAttempt.self,
                                                    from: Data(contentsOf: url))
             guard saved.proposal.account.lowercased() == account.lowercased() &&
-                  saved.proposal.bookID.lowercased() == book.lowercased()
+                  saved.proposal.bookID.lowercased() == book.lowercased() &&
+                  saved.localDispatchValid
             else { throw TXSettlementAtomicError.storage }
             return saved
         } catch { throw TXSettlementAtomicError.storage }
     }
+    func removeUnsent(_ proposal: TXSettlementLocalPreparation) throws {
+        guard let saved = try load(account: proposal.account, book: proposal.bookID),
+              saved.proposal == proposal, saved.localDispatchState == "ready",
+              saved.phase == .unknown, saved.receipt == nil else {
+            throw TXSettlementAtomicError.locked
+        }
+        try FileManager.default.removeItem(at: file(proposal.account, proposal.bookID))
+    }
     func save(_ attempt: TXSettlementCommitAttempt) throws {
+        guard attempt.localDispatchValid else { throw TXSettlementAtomicError.storage }
         do {
             try JSONEncoder().encode(attempt).write(
                 to: file(attempt.proposal.account, attempt.proposal.bookID),

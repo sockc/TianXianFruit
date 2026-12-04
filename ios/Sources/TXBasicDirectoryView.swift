@@ -104,7 +104,7 @@ struct TXBookDirectoryView: View {
                 Button("刷新当前账本及权限") {
                     Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() }
                 }.disabled(switchingBlocked)
-                Text("本页支持查看与切换已有账本，不创建、删除账本或修改成员权限。")
+                Text("本页支持查看与切换已有账本；获得服务器授权的所有者可进入成员管理。不创建或删除账本。")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
@@ -146,6 +146,15 @@ struct TXBasicDirectoryView: View {
     @State private var statusFilter = "全部"
     @State private var showCreateReason = false
     @State private var verifyingAccess = false
+    @State private var savingBasic = false
+    @State private var basicSaveError = ""
+    @State private var partnerSaveError = ""
+    @State private var masterCancelTarget: TXLedgerV33Proposal?
+    private var pendingMasters: [TXLedgerV33Proposal] {
+        model.pendingMasterDirectoryProposals.filter { p in
+            kind == .partner ? p.feature == "partner_create" : p.body.basic_edit?.table == kind.rawValue
+        }
+    }
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var editable: Bool {
         TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: authorizedScope,
@@ -173,17 +182,10 @@ struct TXBasicDirectoryView: View {
         if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; createScope = create ? original : "" }
     }
     private var canCreateMaster: Bool {
-        kind != .partner && model.cachedV33Allows("basic_create") &&
-        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: createScope,
-            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
-            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
-            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+        kind != .partner && !savingBasic && model.canQueueMasterCreation("basic_create")
     }
     private var canCreatePartner: Bool {
-        kind == .partner && model.cachedV33Allows("partner_create") && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: partnerCreateScope,
-            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
-            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
-            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+        kind == .partner && !savingBasic && model.canQueueMasterCreation("partner_create")
     }
     private var canDelete: Bool {
         (model.cachedV33Allows("basic_delete") || (kind != .partner && model.cachedV33Allows("basic_delete_unused_v62"))) &&
@@ -210,7 +212,7 @@ struct TXBasicDirectoryView: View {
 
     private func createRecord() {
         guard canCreateMaster || canCreatePartner else { showCreateReason = true; return }
-        if kind == .partner { partnerName = ""; addingPartner = true; return }
+        if kind == .partner { partnerName = ""; partnerSaveError = ""; addingPartner = true; return }
         let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(),
             rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
         selected = TXBasicEditorSelection(event: event, scope: scope)
@@ -224,7 +226,7 @@ struct TXBasicDirectoryView: View {
         if model.isUsingCachedAuthorization || model.errorMessage != nil { return "同步恢复后可重新核验编辑权限。" }
         if kind == .partner {
             if canCreatePartner { return "可新增合伙人；原姓名及历史利润规则保持不变。" }
-            return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。"
+            return editable ? "可申请修改姓名；保留原编号和历史归属，由服务器核对。" : "当前没有改名授权，或历史身份尚未满足保护条件。"
         }
         if canCreateMaster { return "可新增资料，编号由服务端分配；已有记录保持不变。" }
         if editable { return canDelete ? "支持修改现有资料；未引用资料可申请删除。" : "支持修改现有资料；有关联资料优先停用。" }
@@ -251,7 +253,7 @@ struct TXBasicDirectoryView: View {
             DisclosureGroup("权限与操作说明", isExpanded: $statusExpanded) {
                 Text(statusText).font(.caption).foregroundColor(.secondary)
                 if canDelete {
-                    Text("仅可申请删除未引用资料；有关联历史时优先停用。").font(.caption2).foregroundColor(.secondary)
+                    Text("仅可申请删除无历史引用的资料；服务器将核对原编号、历史记录及客户数据。有引用或无法核对时请停用。").font(.caption2).foregroundColor(.secondary)
                 }
             }.font(.caption)
             if kind != .partner {
@@ -261,6 +263,19 @@ struct TXBasicDirectoryView: View {
             } else {
                 NavigationLink(destination: TXProfitRuleDirectoryView()) {
                     Label("利润分配", systemImage: "chart.pie")
+                }
+            }
+            ForEach(pendingMasters, id: \.body.operation_id) { pending in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text((pending.body.basic_edit?.name ?? pending.body.partner_create?.name ?? "") +
+                         (pending.feature == "basic" ? " · 修改" : " · 新增")).font(.subheadline.bold())
+                    Text(pending.localDispatchState == "rejected" ? "同步未通过，原请求已保留" :
+                        "已保存本机，等待后台同步").font(.caption).foregroundColor(.orange)
+                    Text("新增资料可先用于本机采购和营业；服务器确认正式编号后才同步依赖业务，不提前计入云端账目。")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                if model.canCancelMasterCreation(pending) {
+                    Button("取消待同步资料", role: .destructive) { masterCancelTarget = pending }
                 }
             }
             if model.v33HasPending {
@@ -275,7 +290,8 @@ struct TXBasicDirectoryView: View {
     @ViewBuilder private func directoryRow(_ row: TXBasicDirectoryEntry) -> some View {
         if let event = model.snapshot.records[kind.rawValue + "|" + row.id] {
             TXBasicDirectoryRowView(kind: kind, entry: row, event: event,
-                editable: editable && event.rowVersion > 0 && row.name != "总价") {
+                editable: editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1)) {
                 selected = TXBasicEditorSelection(event: event, scope: scope)
             }
             .contextMenu {
@@ -284,7 +300,8 @@ struct TXBasicDirectoryView: View {
                         Label("停用退出", systemImage: "person.crop.circle.badge.minus")
                     }
                 }
-                if editable && event.rowVersion > 0 && row.name != "总价" {
+                if editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
                     Button { selected = TXBasicEditorSelection(event: event, scope: scope) } label: {
                         Label("修改", systemImage: "pencil")
                     }
@@ -305,7 +322,8 @@ struct TXBasicDirectoryView: View {
                         deleteSelection = TXBasicEditorSelection(event: event, scope: scope)
                     } label: { Label("删除", systemImage: "trash") }
                 }
-                if editable && event.rowVersion > 0 && row.name != "总价" {
+                if editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
                     Button {
                         selected = TXBasicEditorSelection(event: event, scope: scope)
                     } label: { Label("编辑", systemImage: "pencil") }.tint(TXTheme.primary)
@@ -327,12 +345,23 @@ struct TXBasicDirectoryView: View {
     }
 
     private func save(_ edit: TXBasicEdit, selection: TXBasicEditorSelection) {
-        selected = nil
+        guard !savingBasic, selection.scope == scope else { return }
+        savingBasic = true
+        basicSaveError = ""
         Task {
+            defer { savingBasic = false }
             let original = selection.scope
             let result = await model.v36SubmitBasic(edit, expectedScope: original)
             guard original == scope else { return }
             message = result
+            if result == TXLedgerV33Proposal.localSavedMessage || result == "服务端提交成功，已同步核对全部变更记录" {
+                selected = nil
+            } else {
+                // If the exact request has been persisted, do not leave an
+                // editable duplicate form open for an uncertain operation.
+                if !edit.isCreation && model.v33HasPending { selected = nil }
+                else { basicSaveError = result }
+            }
             await verifyAccess()
         }
     }
@@ -356,15 +385,22 @@ struct TXBasicDirectoryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .task(id: accessKey + "|" + String(model.permissionRevision)) { await verifyAccess() }
             .onChange(of: scope) { _ in
-                selected = nil; deleteSelection = nil; addingPartner = false; message = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
+                selected = nil; deleteSelection = nil; addingPartner = false; message = ""; basicSaveError = ""; partnerSaveError = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
                 statusFilter = "全部"; statusExpanded = false; showCreateReason = false; verifyingAccess = false
-                exitSource = nil
+                exitSource = nil; masterCancelTarget = nil
             }
             .alert("暂不能新增", isPresented: $showCreateReason) {
                 Button("知道了", role: .cancel) {}
             } message: {
                 Text(verifyingAccess ? "正在核验权限，请同步后重试。" :
                     (model.formalMasterCreationReason ?? statusText + " 新增还需服务端授权及相关安卓设备满足版本要求。"))
+            }
+            .alert("取消待同步资料？", isPresented: Binding(get: { masterCancelTarget != nil },
+                set: { if !$0 { masterCancelTarget = nil } }), presenting: masterCancelTarget) { item in
+                Button("确认取消", role: .destructive) { masterCancelTarget = nil; model.cancelMasterCreation(item) }
+                Button("返回", role: .cancel) { masterCancelTarget = nil }
+            } message: { _ in
+                Text("仅取消尚未提交或已明确拒绝的资料请求。已保存的依赖采购、营业仍保留，需重新核对资料，不会自动关联到其他编号。")
             }
             .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
                 set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in
@@ -377,18 +413,26 @@ struct TXBasicDirectoryView: View {
                 NavigationView {
                     Form {
                         TextField("合伙人姓名", text: $partnerName)
-                        Button("保存并同步") {
-                            guard canCreatePartner else { return }
+                        if !partnerSaveError.isEmpty { Text(partnerSaveError).font(.caption).foregroundColor(.orange) }
+                        Button("保存") {
+                            guard canCreatePartner, !savingBasic else { return }
                             let value = TXManagementPartnerCreate(sync_id: UUID().uuidString.lowercased(),
                                 name: partnerName.trimmingCharacters(in: .whitespacesAndNewlines))
                             guard value.valid else { return }
                             let original = scope
-                            addingPartner = false
+                            savingBasic = true
+                            partnerSaveError = ""
                             Task {
+                                defer { savingBasic = false }
                                 let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
-                                if original == scope { message = result; await verifyAccess() }
+                                guard original == scope else { return }
+                                message = result
+                                if result == TXLedgerV33Proposal.localSavedMessage ||
+                                    result == "服务端提交成功，已同步核对全部变更记录" { addingPartner = false }
+                                else { partnerSaveError = result }
+                                await verifyAccess()
                             }
-                        }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner)
+                        }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner || savingBasic)
                     }.navigationTitle("新增合伙人")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
                 }.navigationViewStyle(.stack)
@@ -397,7 +441,8 @@ struct TXBasicDirectoryView: View {
                 TXPartnerExitEditorV63(source: source).environmentObject(model)
             }
             .sheet(item: $selected) { item in
-                TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in save(edit, selection: item) }
+                TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62"),
+                    saving: savingBasic, saveError: basicSaveError) { edit in save(edit, selection: item) }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {

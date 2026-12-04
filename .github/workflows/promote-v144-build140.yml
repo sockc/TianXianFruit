@@ -1,0 +1,80 @@
+name: Publish verified V1.4.7.144 Build 140
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/promote-v144-build140.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: joint-release-v1.4.7.144
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify independently tested source and original artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ANDROID=a777049fe1c191bff0fab89891482816be8b1bf6
+          IOS=a45bb8744c84cb0e67c2e25e69510df2a02ab5a8
+          git merge-base --is-ancestor "$ANDROID" "$IOS"
+          git merge-base --is-ancestor "$IOS" "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          git diff --exit-code "$ANDROID" "$IOS" -- . ':!ios/**' ':!README.md' ':!RELEASE_NOTES.md'
+          git diff --exit-code "$IOS" "$GITHUB_SHA" -- . ':!.github/workflows/build-apk.yml' ':!.github/workflows/promote-v144-build140.yml' ':!README.md' ':!RELEASE_NOTES.md' ':!SERVER_UPGRADE_REQUIRED.txt'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47409804603" | jq -e --arg sha "$ANDROID" '.head_sha == $sha and .status == "completed" and .conclusion == "success" and .path == ".github/workflows/build-apk.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47427434463" | jq -e --arg sha "$IOS" '.head_sha == $sha and .status == "completed" and .conclusion == "success" and .path == ".github/workflows/build-trollstore-ipa.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47409804603/artifacts" | jq -e '.artifacts | any(.id == 15880264484 and .name == "TianXianFruit-v1.4.7.144" and .expired == false and .digest == "sha256:ed1847adc6d4aa1e6cf2941ae94b6a8d62c7af7073a588a7566a9c5d76707417")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47427434463/artifacts" | jq -e '.artifacts | any(.id == 15895845496 and .name == "TianXianFruit-iOS-v1.0.7-Build140-TrollStore" and .expired == false and .digest == "sha256:b970a9bf6dec46a9676e0f2916343eecb103e40ea51079c649d2f6ad5307c77f")'
+      - name: Download immutable original archives and verify SHA256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15880264484/zip" > android.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15895845496/zip" > ios.zip
+          printf '%s\n' 'ed1847adc6d4aa1e6cf2941ae94b6a8d62c7af7073a588a7566a9c5d76707417  android.zip' 'b970a9bf6dec46a9676e0f2916343eecb103e40ea51079c649d2f6ad5307c77f  ios.zip' | sha256sum --strict -c -
+          python3 - <<'PY'
+          import pathlib, zipfile, plistlib
+          for archive, filename in [
+              ('android.zip','TianXianFruit-v1.4.7.144.apk'),
+              ('ios.zip','TianXianFruit-iOS-v1.0.7-Build140-TrollStore.ipa')]:
+              with zipfile.ZipFile(archive) as z:
+                  assert z.namelist() == [filename], z.namelist()
+                  assert z.testzip() is None
+                  pathlib.Path('dist',filename).write_bytes(z.read(filename))
+          with zipfile.ZipFile('dist/TianXianFruit-iOS-v1.0.7-Build140-TrollStore.ipa') as z:
+              p = plistlib.loads(z.read('Payload/TianXianFruit.app/Info.plist'))
+              assert p['CFBundleIdentifier'] == 'com.tianxian.fruit.ios'
+              assert p['CFBundleShortVersionString'] == '1.0.7'
+              assert p['CFBundleVersion'] == '140'
+          PY
+          cd dist
+          sha256sum TianXianFruit-v1.4.7.144.apk TianXianFruit-iOS-v1.0.7-Build140-TrollStore.ipa > SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+      - name: Publish exact original APK and IPA without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=v1.4.7.144
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag already exists; refusing to overwrite"; exit 1
+          else
+            test "$?" -eq 2
+          fi
+          gh release create "$TAG" dist/TianXianFruit-v1.4.7.144.apk dist/TianXianFruit-iOS-v1.0.7-Build140-TrollStore.ipa dist/SHA256SUMS.txt --target "$GITHUB_SHA" --draft --title "天鲜账本 Android V1.4.7.144 / iOS V1.0.7 Build 140" --notes-file RELEASE_NOTES.md
+          gh release view "$TAG" --json assets | jq -e '.assets | length == 3 and all(.size > 0)'
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets,url

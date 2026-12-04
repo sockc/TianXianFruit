@@ -39,6 +39,35 @@ enum TXInventory094DraftStore {
     }
 }
 
+/// Only newly and explicitly saved stock/price edits may be resumed
+/// automatically. Old drafts are not silently enrolled on upgrade.
+enum TXInventoryLocalSyncStore {
+    private static func url(account: String, book: String) throws -> URL {
+        try TXInventory094DraftStore.url(scope: "inventory-auto-intents|" + account + "|" + book)
+    }
+
+    static func dates(account: String, book: String) throws -> [String] {
+        let file = try url(account: account, book: book)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        let dates = try JSONDecoder().decode([String].self, from: Data(contentsOf: file))
+        guard Set(dates).count == dates.count, dates.allSatisfy({
+            guard let date = BusinessDates.parse($0) else { return false }
+            return BusinessDates.key(date) == $0
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        return dates
+    }
+
+    static func set(date: String, account: String, book: String, pending: Bool) throws {
+        guard let parsed = BusinessDates.parse(date), BusinessDates.key(parsed) == date else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        var values = Set(try dates(account: account, book: book))
+        if pending { values.insert(date) } else { values.remove(date) }
+        try JSONEncoder().encode(values.sorted()).write(to: url(account: account, book: book),
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
 struct TXInventory094Page: View {
     @EnvironmentObject private var model: LedgerViewModel
     private var day: Date { model.workDate }
@@ -69,7 +98,7 @@ struct TXInventory094Page: View {
         scope + "|" + String(model.currentCursor) + "|" + String(model.lastSyncAt?.timeIntervalSince1970 ?? 0)
     }
     private var editable: Bool {
-        loadedScope == scope && loadedRevision == revision && storageOK && !model.isLedgerV33Busy && !model.v33HasPending && report?.issues.isEmpty == true &&
+        loadedScope == scope && loadedRevision == revision && storageOK && !model.isLedgerV33Busy && !model.v33HasPending && report?.hasGlobalIssues == false &&
         (TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
                                      offline: model.isUsingCachedAuthorization) ||
          (model.v34LocalCandidate && cloudInventoryAllowed && capabilityRevision == revision))
@@ -81,14 +110,21 @@ struct TXInventory094Page: View {
         if model.isUsingCachedAuthorization { return "离线缓存 · 暂停编辑" }
         if !storageOK { return "库存草稿不可用或尚未加载" }
         if report == nil || loadedRevision != revision { return "等待库存同步" }
-        if report?.issues.isEmpty == false { return "历史数据异常 · 暂停编辑" }
+        if report?.hasGlobalIssues == true { return "库存数据归属不明 · 暂停编辑" }
         if !model.v34LocalCandidate { return "当前账号无库存编辑权限" }
         if !editable {
             return capabilityRevision != revision ? "正在确认库存授权" : "服务端库存写入未授权"
         }
-        let count = drafts.count + prices.count
-        if count > 0 { return "\(count) 项待同步" }
+        let count = eligibleDraftCount
+        if count > 0 { return "\(count) 项可同步" }
+        if report?.issues.isEmpty == false { return "异常商品已隔离 · 正常商品可编辑" }
         return "已读取云端库存"
+    }
+
+    private var eligibleDraftCount: Int {
+        guard let report, !report.hasGlobalIssues, loadedRevision == revision else { return 0 }
+        return drafts.filter { !report.quarantines($0) }.count +
+            prices.filter { !report.quarantines($0) }.count
     }
 
     private func reload() {
@@ -101,44 +137,38 @@ struct TXInventory094Page: View {
             drafts = try TXInventory094DraftStore.load(scope: scope)
             prices = try TXInventory095PriceStore.load(scope: scope)
             loadedScope = scope; storageOK = true
-            freshAutosaveSession = drafts.isEmpty && prices.isEmpty
+            let alreadyQueued = try TXInventoryLocalSyncStore.dates(
+                account: model.account?.username ?? "", book: model.selectedBookID ?? "").contains(date)
+            freshAutosaveSession = (drafts.isEmpty && prices.isEmpty) || alreadyQueued
         } catch { self.error = "本地库存或价格草稿读取失败，已禁用编辑；原文件未覆盖" }
         loadedRevision = revision
         report = model.lastSyncAt == nil ? nil :
             TXInventory094Policy.evaluate(model.snapshot, date: date, prices: prices)
     }
 
-    /// Only fresh edits schedule auto-submit. Existing drafts restored from disk
-    /// are never silently uploaded. Delay is cancellable; the durable operation
-    /// itself is not attached to a view task, so navigation cannot cancel it.
+    /// Persist the opt-in before any delay, so leaving the page or closing
+    /// the app cannot silently discard the scheduled sync.
     private func queueAutosave() {
         autosaveDelay?.cancel()
-        guard autoEnabled, freshAutosaveSession, editable else { return }
-        let originalScope = scope, originalRevision = revision
-        let originalDate = date, cursor = model.currentCursor
+        guard autoEnabled, freshAutosaveSession, editable,
+              let account = model.account?.username, let book = model.selectedBookID else { return }
+        do {
+            try TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)
+            model.refreshLocalWriteStatus()
+        } catch {
+            self.error = "库存已保存本机，但自动同步队列保存失败，请手动同步"
+            return
+        }
         autosaveDelay = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 1_500_000_000) }
             catch { return }
-            guard !Task.isCancelled, TXLedgerV33AutosavePolicy.canSubmit(enabled: autoEnabled,
-                  fresh: freshAutosaveSession, originalScope: originalScope, currentScope: scope,
-                  originalRevision: originalRevision, currentRevision: revision,
-                  editable: editable, busy: model.isBusy || model.isLedgerV33Busy,
-                  pending: model.v33HasPending),
-                  !model.isLedgerV33Busy, !model.v33HasPending else { return }
-            // Do not cancel an already submitted operation when the view
-            // disappears or the cursor advances during readback.
-            Task { @MainActor in
-                let result = await model.v33SubmitInventory(date: originalDate, automatic: true,
-                    expectedScope: originalScope, expectedCursor: cursor)
-                guard scope == originalScope else { return }
-                reload()
-                autoMessage = result
-            }
+            guard !Task.isCancelled else { return }
+            model.requestLocalWriteSync()
         }
     }
 
     private func save(_ draft: TXInventory094Draft) {
-        guard editable, TXInventory094DraftStore.valid(draft.remaining),
+        guard editable, report?.quarantines(draft) == false, TXInventory094DraftStore.valid(draft.remaining),
               TXInventory094DraftStore.valid(draft.loss),
               report?.rows.contains(where: { $0.key == draft.key && $0.basis == draft.basis }) == true else { return }
         var next = drafts.filter { $0.key != draft.key }
@@ -155,7 +185,8 @@ struct TXInventory094Page: View {
         }
         var next = prices
         for value in values {
-            guard value.date == date, TXInventory095PriceDraft.valid(value.value),
+            guard report?.quarantines(value) == false,
+                  value.date == date, TXInventory095PriceDraft.valid(value.value),
                   let row = report?.rows.first(where: { $0.key.product == value.product &&
                       (value.kind == .retail || $0.key.unit == value.unit) }),
                   value.basis == (value.kind == .cost ? row.manualBasis : row.retailBasis)
@@ -222,10 +253,14 @@ struct TXInventory094Page: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
+                // Keep the date on its own full-width row on compact
+                // iPhones. The sync control no longer squeezes the date.
                 HStack(spacing: 6) {
-                    TXPageDateHeader(title: "库存", date: $model.workDate)
+                    Text("库存").font(.headline.bold())
+                    Spacer()
                     TXCoreSyncControl()
                 }
+                TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)
                 HStack(spacing: 8) {
                     Picker("商品筛选", selection: $stockFilter) {
                         ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
@@ -247,7 +282,12 @@ struct TXInventory094Page: View {
                     if editable && autoEnabled { Text("自动保存").foregroundColor(TXTheme.primary) }
                 }.font(.caption2).foregroundColor(.secondary)
                 if !error.isEmpty { Text(error).font(.caption).foregroundColor(.red) }
-                TXLedgerV33InventoryActions(date: date, count: drafts.count + prices.count, onReload: reload)
+                TXLedgerV33InventoryActions(date: date, count: eligibleDraftCount, onReload: reload)
+                if let report, !report.hasGlobalIssues,
+                   eligibleDraftCount < drafts.count + prices.count {
+                    Text("异常商品草稿原样保留，仅提交未受影响的记录。")
+                        .font(.caption2).foregroundColor(.orange)
+                }
                 if autoEnabled && !freshAutosaveSession && (!drafts.isEmpty || !prices.isEmpty) {
                     Text("有上次遗留草稿，请手动核对并同步")
                         .font(.caption2).foregroundColor(.secondary)
@@ -275,7 +315,9 @@ struct TXInventory094Page: View {
                             .font(.caption2).foregroundColor(.orange)
                     }
                     if !report.issues.isEmpty {
-                        DisclosureGroup("存在库存数据缺口，已暂停草稿编辑") {
+                        DisclosureGroup(report.hasGlobalIssues ?
+                            "存在归属不明的库存缺口，已暂停草稿编辑" :
+                            "已隔离 \(report.quarantinedKeys.count) 项异常商品，正常商品可盘点") {
                             ForEach(report.issues, id: \.self) { Text($0).font(.caption) }
                         }.foregroundColor(.orange).font(.caption.bold())
                     }
@@ -293,7 +335,9 @@ struct TXInventory094Page: View {
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     if rows.isEmpty {
-                        Text("当前筛选没有匹配库存，未保存不等于实际库存为零")
+                        Text(report.quarantinedKeys.isEmpty && !report.hasGlobalIssues
+                             ? "当前筛选没有匹配库存，未保存不等于实际库存为零"
+                             : "当前筛选无可核对库存；异常记录未计入，不能视为实际库存为零")
                             .font(.caption).foregroundColor(.secondary).padding(.vertical, 10)
                     }
                     if prices.contains(where: { value in
@@ -311,7 +355,13 @@ struct TXInventory094Page: View {
                             TXInventory094Card(row: row, draft: drafts.first { $0.key == row.key },
                                                 editable: editable, onSave: save,
                                                 onInvalid: { autosaveDelay?.cancel() },
-                                                onPrice: { priceEditor = row })
+                                                onPrice: {
+                                                    guard !report.quarantinedKeys.contains(where: { $0.product == row.key.product }) else {
+                                                        error = "该商品其他单位存在异常，暂不能修改价格"
+                                                        return
+                                                    }
+                                                    priceEditor = row
+                                                })
                                 .id(revision + "|" + row.key.product + "|" + row.key.unit)
                         }
                     }
@@ -337,7 +387,13 @@ struct TXInventory094Page: View {
             autosaveDelay?.cancel(); autoMessage = ""; autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
             stockFilter = "全部"; search = ""; showSearch = false; showInventorySummary = false
         }
-        .onDisappear { autosaveDelay?.cancel() }
+        .onChange(of: model.localInventorySyncRevision) { _ in
+            reload()
+        }
+        .onDisappear {
+            autosaveDelay?.cancel()
+            model.requestLocalWriteSync()
+        }
         .sheet(item: $priceEditor) { row in
             TXInventory095PriceEditor(row: row, date: date, revision: revision,
                 onSave: savePrice)

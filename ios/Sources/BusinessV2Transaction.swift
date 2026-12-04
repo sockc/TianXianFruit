@@ -183,6 +183,11 @@ enum TXBusinessV2Readback {
 
 /// One durable immutable reservation per account/book/date/store, never
 /// delete, overwrite or automatically retry. A crash after reserve is unknown.
+struct TXBusinessV2QueuedIntent: Codable, Equatable {
+    let scope: TXBusinessV2EditorScope
+    let draft: TXBusinessV2LocalDraft
+}
+
 final class TXBusinessV2Outbox {
     static func requireV1Free(book: CloudBook, account: String, date: String, storeID: String) throws {
         let scope = TXBusinessV2EditorScope(account: account, book: book.id, date: date, storeID: storeID, storeName: "")
@@ -202,7 +207,7 @@ final class TXBusinessV2Outbox {
             throw BusinessAtomicError.persistence
         }
         sqlite3_busy_timeout(db, 3000)
-        guard sqlite3_exec(db, "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS reserved(scope TEXT PRIMARY KEY, payload BLOB NOT NULL)", nil, nil, nil) == SQLITE_OK else {
+        guard sqlite3_exec(db, "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS reserved(scope TEXT PRIMARY KEY, payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS local_intent(scope TEXT PRIMARY KEY, account TEXT NOT NULL, book TEXT NOT NULL, payload BLOB NOT NULL)", nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(db); db = nil
             throw BusinessAtomicError.persistence
         }
@@ -231,6 +236,69 @@ final class TXBusinessV2Outbox {
         _ = try value.validated()
         return value
     }
+    // Explicit save intent, separate from the immutable request. Before a
+    // POST it may be validated against fresh sources. After reserve, only GET.
+    func queued(account: String, book: String) throws -> [TXBusinessV2QueuedIntent] {
+        let stmt = try statement("SELECT scope,payload FROM local_intent WHERE account=? AND book=? ORDER BY scope")
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        _ = account.lowercased().withCString { sqlite3_bind_text(stmt, 1, $0, -1, transient) }
+        _ = book.withCString { sqlite3_bind_text(stmt, 2, $0, -1, transient) }
+        var result: [TXBusinessV2QueuedIntent] = []
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            guard let key = sqlite3_column_text(stmt, 0), let ptr = sqlite3_column_blob(stmt, 1) else {
+                throw BusinessAtomicError.persistence
+            }
+            let data = Data(bytes: ptr, count: Int(sqlite3_column_bytes(stmt, 1)))
+            let value = try JSONDecoder().decode(TXBusinessV2QueuedIntent.self, from: data)
+            guard value.scope.id == String(cString: key), value.scope.account.lowercased() == account.lowercased(),
+                  value.scope.book == book, UUID(uuidString: value.draft.operationID) != nil else {
+                throw BusinessAtomicError.persistence
+            }
+            result.append(value)
+            status = sqlite3_step(stmt)
+        }
+        guard status == SQLITE_DONE else { throw BusinessAtomicError.persistence }
+        return result
+    }
+
+    func queued(_ scope: TXBusinessV2EditorScope) throws -> TXBusinessV2QueuedIntent? {
+        try queued(account: scope.account, book: scope.book).first { $0.scope.id == scope.id }
+    }
+
+    func enqueue(_ intent: TXBusinessV2QueuedIntent) throws {
+        let scope = intent.scope
+        guard try load(scope) == nil else { throw BusinessAtomicError.locked }
+        if let old = try queued(scope) {
+            guard old == intent else { throw BusinessAtomicError.locked }
+            return
+        }
+        let bytes = try JSONEncoder().encode(intent)
+        let stmt = try statement("INSERT INTO local_intent(scope,account,book,payload) VALUES(?,?,?,?)")
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        bind(scope, stmt)
+        _ = scope.account.lowercased().withCString { sqlite3_bind_text(stmt, 2, $0, -1, transient) }
+        _ = scope.book.withCString { sqlite3_bind_text(stmt, 3, $0, -1, transient) }
+        _ = bytes.withUnsafeBytes { sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32(bytes.count), transient) }
+        guard sqlite3_step(stmt) == SQLITE_DONE, try queued(scope) == intent else {
+            throw BusinessAtomicError.persistence
+        }
+    }
+
+    func removeQueued(_ intent: TXBusinessV2QueuedIntent, verified: Bool) throws {
+        guard try queued(intent.scope) == intent else { throw BusinessAtomicError.persistence }
+        let reserved = try load(intent.scope)
+        guard verified ? reserved != nil : reserved == nil else { throw BusinessAtomicError.locked }
+        let stmt = try statement("DELETE FROM local_intent WHERE scope=?")
+        defer { sqlite3_finalize(stmt) }
+        bind(intent.scope, stmt)
+        guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) == 1 else {
+            throw BusinessAtomicError.persistence
+        }
+    }
+
     func reserve(_ request: TXBusinessV2Immutable) throws {
         _ = try request.validated()
         let bytes = try JSONEncoder().encode(request)

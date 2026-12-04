@@ -28,6 +28,13 @@ struct TXBasicEdit: Codable, Equatable {
               let value = Double(text), value.isFinite else { return false }
         return abs(value) <= limit
     }
+    // The absence of a status change must remain nil. Otherwise ordinary
+    // location edits are incorrectly routed through the online lifecycle gate.
+    static func changedStoreStatus(original: Double?, enabled: Bool, allowed: Bool) -> Int? {
+        guard allowed, let original, original == 0 || original == 1 else { return nil }
+        let wanted = enabled ? 1 : 0
+        return original == Double(wanted) ? nil : wanted
+    }
     var isCreation: Bool { expected_row_version == 0 }
     var valid: Bool {
         guard expected_row_version >= 0, (!isCreation || UUID(uuidString: sync_id) != nil), !sync_id.isEmpty, !name.isEmpty, name.count <= 80,
@@ -82,6 +89,8 @@ struct TXBasicRecordEditor: View {
     let selection: TXBasicEditorSelection
     let onSave: (TXBasicEdit) -> Void
     let allowStoreStatus: Bool
+    let saving: Bool
+    let saveError: String
     private var canSetStoreStatus: Bool {
         let value = TXFundDataAdapter.number(selection.event.payload["enabled"])
         return allowStoreStatus && selection.event.tableName == "store" && selection.event.rowVersion > 0 && (value == 0 || value == 1)
@@ -97,8 +106,10 @@ struct TXBasicRecordEditor: View {
     @State private var confirm = false
     @State private var showCoordinates = false
 
-    init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false, onSave: @escaping (TXBasicEdit) -> Void) {
+    init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false,
+         saving: Bool = false, saveError: String = "", onSave: @escaping (TXBasicEdit) -> Void) {
         self.selection = selection; self.onSave = onSave; self.allowStoreStatus = allowStoreStatus
+        self.saving = saving; self.saveError = saveError
         let p = selection.event.payload
         _name = State(initialValue: p["name"]?.text ?? "")
         _unit = State(initialValue: p["default_unit"]?.text ?? "")
@@ -116,7 +127,9 @@ struct TXBasicRecordEditor: View {
         if p.table == "fruit" { p.default_unit = unit.trimmingCharacters(in: .whitespacesAndNewlines); p.enabled = enabled ? 1 : 0 }
         else if p.table == "store" {
             p.address = address; p.latitude = lat; p.longitude = lon; p.default_start_time = start; p.default_end_time = end
-            if canSetStoreStatus { p.enabled = enabled ? 1 : 0 }
+            p.enabled = TXBasicEdit.changedStoreStatus(
+                original: TXFundDataAdapter.number(selection.event.payload["enabled"]),
+                enabled: enabled, allowed: canSetStoreStatus)
         }
         return p
     }
@@ -162,22 +175,24 @@ struct TXBasicRecordEditor: View {
                             Text("经纬度必须同时填写或同时清空。").font(.caption2).foregroundColor(.secondary)
                         }
                     } else {
-                        Text("仅在服务端确认无历史业务关联时允许改名，不修改利润规则或历史资金记录。").font(.caption).foregroundColor(.secondary)
+                        Text("改名须经服务器核对身份及历史归属；符合条件时保留旧姓名关联及原编号，不修改历史资金记录。").font(.caption).foregroundColor(.secondary)
                     }
                 }
                 Section {
-                    Button("保存并同步") { confirm = true }.disabled(!proposal.valid)
+                    Button("保存") { confirm = true }.disabled(!proposal.valid || saving)
+                    if saving { ProgressView("正在保存") }
+                    if !saveError.isEmpty { Text(saveError).font(.caption).foregroundColor(.orange) }
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }
                 }
             }
             .navigationTitle((selection.event.rowVersion == 0 ? "新增" : "修改") +
                 (selection.event.tableName == "fruit" ? "商品" : selection.event.tableName == "store" ? "位置" : "合伙人"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) } }
             .confirmationDialog(selection.event.rowVersion == 0 ? "确认新增资料？" : "确认修改云端基础资料？", isPresented: $confirm, titleVisibility: .visible) {
-                Button("确认保存") { guard proposal.valid else { return }; onSave(proposal) }
+                Button("确认保存") { guard proposal.valid, !saving else { return }; onSave(proposal) }
                 Button("取消", role: .cancel) {}
             }
-        }.navigationViewStyle(.stack)
+        }.navigationViewStyle(.stack).interactiveDismissDisabled(saving)
     }
 }

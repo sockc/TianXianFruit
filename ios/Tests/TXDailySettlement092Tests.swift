@@ -43,6 +43,23 @@ final class TXDailySettlement092Tests: XCTestCase {
         XCTAssertEqual(t.to, "甲")
         XCTAssertEqual(t.amount, 70)
     }
+    func testMissingLegacyCenterFlagKeepsOriginalSettlementAmounts() {
+        var s = source()
+        let before = TXDailySettlement092Policy.evaluate(s, date: date)
+        s.apply([SyncEvent(tableName: "profit_rule", syncId: "r", rowVersion: 2, operation: "UPSERT",
+            payload: ["id": .number(1), "partner_id": .number(1), "percent": .number(100)])])
+        let after = TXDailySettlement092Policy.evaluate(s, date: date)
+        XCTAssertNil(after.blocker)
+        XCTAssertEqual(before.profit, after.profit)
+        XCTAssertEqual(before.rows.map(\.balance), after.rows.map(\.balance))
+        XCTAssertEqual(before.transfers.map(\.amount), after.transfers.map(\.amount))
+        XCTAssertEqual(before.transfers.map(\.from), after.transfers.map(\.from))
+        XCTAssertEqual(before.transfers.map(\.to), after.transfers.map(\.to))
+        s.apply([SyncEvent(tableName: "profit_rule", syncId: "r", rowVersion: 3, operation: "UPSERT",
+            payload: ["id": .number(1), "partner_id": .number(1), "percent": .number(100), "is_settlement_center": .null])])
+        XCTAssertNotNil(TXDailySettlement092Policy.evaluate(s, date: date).blocker)
+    }
+
     func testHistoricalNameOnlyChangesDisplayNotAmounts() {
         var s = source()
         let before = TXDailySettlement092Policy.evaluate(s, date: date)

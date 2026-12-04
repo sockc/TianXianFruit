@@ -41,6 +41,19 @@ enum TXInventory094Policy {
     struct Report {
         let rows: [Row]
         let issues: [String]
+        /// Unknown product/unit scope still blocks every mutation. Known
+        /// unsafe keys are excluded from projections, never filled with zero.
+        let hasGlobalIssues: Bool
+        let quarantinedKeys: Set<Key>
+        func quarantines(_ draft: TXInventory094Draft) -> Bool {
+            quarantinedKeys.contains(draft.key)
+        }
+        func quarantines(_ draft: TXInventory095PriceDraft) -> Bool {
+            if draft.kind == .retail {
+                return quarantinedKeys.contains { $0.product == draft.product }
+            }
+            return quarantinedKeys.contains(Key(product: draft.product, unit: draft.unit))
+        }
     }
     private struct Stock {
         let name: String
@@ -64,11 +77,21 @@ enum TXInventory094Policy {
         return amount
     }
 
+    /// Android's historical SQLite migration adds loss_quantity DEFAULT 0.
+    /// Only an absent legacy field receives that default, not JSON null,
+    /// negative values or any malformed explicit number.
+    static func legacyLoss(_ payload: [String: JSONValue]) -> Double? {
+        guard let value = payload["loss_quantity"] else { return 0 }
+        return quantity(value)
+    }
+
     static func evaluate(_ snapshot: ReadOnlySnapshot, date: String,
                          prices: [TXInventory095PriceDraft] = []) -> Report {
         let events = Array(snapshot.records.values)
         let fruits = events.filter { $0.tableName == "fruit" }
         var issues = Set<String>()
+        var hasGlobalIssues = false
+        var quarantinedKeys = Set<Key>()
         func key(_ p: [String: JSONValue]) -> Key? {
             guard let id = AndroidNumericIdentity.exact(p["fruit_id"]),
                   let unit = p["unit"]?.text, !unit.trimmingCharacters(in: .whitespaces).isEmpty
@@ -79,6 +102,16 @@ enum TXInventory094Policy {
                   !name.isEmpty else { return nil }
             return Key(product: product.syncId, unit: unit)
         }
+        func issue(_ message: String, at k: Key? = nil) {
+            if let k {
+                quarantinedKeys.insert(k)
+                let name = fruits.first { $0.syncId == k.product }?.payload["name"]?.text ?? "商品"
+                issues.insert(message + " · " + name + "（" + k.unit + "）")
+            } else {
+                hasGlobalIssues = true
+                issues.insert(message)
+            }
+        }
         let orders = events.filter { $0.tableName == "purchase_order" }
         let items = events.filter { $0.tableName == "purchase_item" }
         var purchases: [Key: [Purchase]] = [:]
@@ -87,24 +120,20 @@ enum TXInventory094Policy {
             let p = item.payload
             let name = p["fruit_name"]?.text ?? ""
             let parents: [SyncEvent]
-            if item.syncId.hasPrefix("collab-item-") {
-                let expected = "collab-order-" + String(item.syncId.dropFirst("collab-item-".count))
-                let linked = orders.filter { $0.syncId == expected }
-                if linked.isEmpty {
-                    parents = orders.filter { AndroidNumericIdentity.same($0.payload["id"], p["order_id"]) }
-                } else { parents = linked }
+            if let expected = TXPurchaseParentIdentity.collaborationParent(item) {
+                parents = orders.filter { $0.syncId == expected }
             } else {
                 parents = orders.filter { AndroidNumericIdentity.same($0.payload["id"], p["order_id"]) }
             }
             guard parents.count == 1, let parent = parents.first,
                   let day = parent.payload["date"]?.text, BusinessDates.parse(day) != nil else {
-                issues.insert("存在无法唯一关联采购订单的商品明细"); continue
+                issue("存在无法唯一关联采购订单的商品明细", at: key(p)); continue
             }
             if day > date { continue }
             seenOrderChildren.insert(parent.syncId)
             if name.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" { continue }
             guard let k = key(p), !name.isEmpty, let qty = quantity(p["quantity"]) else {
-                issues.insert("采购商品身份、单位或数量缺失：" + day); continue
+                issue("采购商品身份、单位或数量缺失：" + day, at: key(p)); continue
             }
             let direct = quantity(p["unit_price"])
             let total = quantity(p["total_cost"])
@@ -118,7 +147,7 @@ enum TXInventory094Policy {
         }
         for order in orders where order.payload["date"]?.text == date &&
             !seenOrderChildren.contains(order.syncId) {
-            issues.insert("当天有采购单尚未同步商品明细")
+            issue("当天有采购单尚未同步商品明细")
         }
 
         var current: [Key: [Stock]] = [:]
@@ -126,14 +155,19 @@ enum TXInventory094Policy {
         for e in events where e.tableName == "inventory_snapshot" {
             let p = e.payload
             guard let day = p["date"]?.text, BusinessDates.parse(day) != nil else {
-                issues.insert("库存快照缺少日期"); continue
+                issue("库存快照缺少日期", at: key(p)); continue
             }
             if day > date { continue }
             let name = p["fruit_name"]?.text ?? ""
             if name.trimmingCharacters(in: .whitespacesAndNewlines) == "总价" { continue }
-            guard let k = key(p), !name.isEmpty, let qty = quantity(p["remaining_quantity"]),
-                  let loss = quantity(p["loss_quantity"]) else {
-                issues.insert("库存身份或数量不完整：" + day); continue
+            guard let k = key(p), !name.isEmpty else {
+                issue("库存商品身份、名称或单位不完整：" + day, at: key(p)); continue
+            }
+            guard let qty = quantity(p["remaining_quantity"]) else {
+                issue("库存剩余数量缺失或无效：" + day, at: k); continue
+            }
+            guard let loss = legacyLoss(p) else {
+                issue("库存损耗数量无效：" + day, at: k); continue
             }
             let value = Stock(name: name, date: day, quantity: qty, loss: loss, event: e)
             if day == date { current[k, default: []].append(value) }
@@ -144,13 +178,14 @@ enum TXInventory094Policy {
         let allKeys = Set(purchases.keys).union(current.keys).union(prior.keys)
         var rows: [Row] = []
         for k in allKeys {
+            if quarantinedKeys.contains(k) { continue }
             let today = (purchases[k] ?? []).filter { $0.date == date }
             let historical = prior[k] ?? []
             let last = historical.map(\.date).max()
             let latest = historical.filter { $0.date == last }
             let saved = current[k] ?? []
             guard latest.count <= 1, saved.count <= 1 else {
-                issues.insert("同商品同单位库存快照重复，未合并：" + k.unit); continue
+                issue("同商品同单位库存快照重复，未合并", at: k); continue
             }
             let opening = latest.first?.quantity ?? 0
             let purchased = today.reduce(0) { $0 + $1.quantity }
@@ -219,7 +254,7 @@ enum TXInventory094Policy {
                         openingCost = TXFundAccumulator.roundMoney(opening * basis)
                     }
                 } else {
-                    issues.insert("历史库存成本结转存在重复快照：" + name)
+                    issue("历史库存成本结转存在重复快照", at: k)
                 }
             }
             let todayCost = aggregate(today, on: date)
@@ -258,12 +293,14 @@ enum TXInventory094Policy {
                 manualCost: manualValue, manualBasis: manualBasis, retailBasis: retailBasis,
                 usesLocalCost: costDraft != nil, usesLocalRetail: retailDraft != nil))
         }
+        rows.removeAll { quarantinedKeys.contains($0.key) }
         rows.sort {
             if ($0.purchased > 0.000001) != ($1.purchased > 0.000001) { return $0.purchased > 0.000001 }
             if $0.name != $1.name { return $0.name < $1.name }
             if $0.key.unit != $1.key.unit { return $0.key.unit < $1.key.unit }
             return $0.key.product < $1.key.product
         }
-        return Report(rows: rows, issues: issues.sorted())
+        return Report(rows: rows, issues: issues.sorted(),
+                      hasGlobalIssues: hasGlobalIssues, quarantinedKeys: quarantinedKeys)
     }
 }

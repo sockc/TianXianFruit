@@ -49,9 +49,11 @@ final class PurchaseWorkspaceModel: ObservableObject {
         do {
             try store.assertEditable(
                 id: item.id, account: account, bookID: bookID)
-            try store.save(item, account: account, bookID: bookID)
+            var queued = item
+            queued.autoSyncRequested = true
+            try store.save(queued, account: account, bookID: bookID)
             reload(account: account, bookID: bookID)
-            message = "已保存在本机采购录入，不影响云端采购额或结算"
+            message = "已保存本机，等待后台同步"
             return true
         } catch {
             message = error.localizedDescription
@@ -157,7 +159,7 @@ struct PurchaseWorkspaceView: View {
         return money(dailyOrders.reduce(0) { $0 + $1.totalCost })
     }
     private var localDrafts: [PurchaseWorkspaceDraft] {
-        workspace.drafts.filter { $0.date == day }
+        workspace.drafts.filter { $0.date == day && $0.localPlanOnly != true }
     }
     private var visibleDrafts: [PurchaseWorkspaceDraft] {
         localDrafts.filter { draft in
@@ -196,7 +198,7 @@ struct PurchaseWorkspaceView: View {
                 if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
                 metrics
                 if submittingID != nil {
-                    Label("正在保存采购并核对云端记录…", systemImage: "arrow.triangle.2.circlepath")
+                    Label("正在核对原采购操作…", systemImage: "arrow.triangle.2.circlepath")
                         .font(.caption).foregroundColor(TXTheme.primary)
                 }
                 if inlineEntry {
@@ -215,6 +217,7 @@ struct PurchaseWorkspaceView: View {
                     if !visibleDrafts.isEmpty || (canEdit && !canCommitCloud) {
                         localDraftSection
                     }
+                    localPlanSection
                     if !planning.pending.isEmpty { pendingSection }
                     if !planning.completed.isEmpty {
                     DisclosureGroup(isExpanded: $showPlanDetails) {
@@ -248,16 +251,15 @@ struct PurchaseWorkspaceView: View {
         .txCoreKeyboardDismiss()
         .navigationBarBackButtonHidden(inlineEntry)
         .sheet(item: $request, onDismiss: {
-            // Offer the cloud confirmation only AFTER the editor has closed.
-            // Cancel means saved locally only; no HTTP write occurs.
+            // Explicit save already persisted the upload intent. Closing the
+            // editor does not wait for the cloud transaction.
             if let id = savedPurchaseToConfirmID,
                let draft = workspace.drafts.first(where: { $0.id == id }),
                canCommitCloud {
                 date = BusinessDates.parse(draft.date) ?? date
-                pendingCommitID = id
-                showConfirm = true
             }
             savedPurchaseToConfirmID = nil
+            model.requestLocalWriteSync()
         }) { edit in
             if let bookID = model.selectedBookID,
                let account = model.account?.username {
@@ -274,14 +276,7 @@ struct PurchaseWorkspaceView: View {
                         }
                         let persisted = workspace.save(
                             item, account: account, bookID: bookID)
-                        if persisted && canCommitCloud,
-                           let caps = model.purchaseCommitCapabilities,
-                           caps.atomic && caps.idempotency &&
-                           (!item.lines.contains(where: {
-                               $0.sourcePlanItemSyncID != nil
-                           }) || caps.supportsCompletePlan) {
-                            savedPurchaseToConfirmID = item.id
-                        }
+                        if persisted { savedPurchaseToConfirmID = item.id }
                         return persisted
                     }
                     .environmentObject(model)
@@ -327,6 +322,7 @@ struct PurchaseWorkspaceView: View {
         .onAppear {
             reload()
         }
+        .onChange(of: model.localWriteSyncRevision) { _ in reload() }
         .onChange(of: model.selectedBookID) { _ in
             initialImportSource = nil
             inlineEntry = false
@@ -374,15 +370,9 @@ struct PurchaseWorkspaceView: View {
         let savedID = savedPurchaseToConfirmID
         savedPurchaseToConfirmID = nil
         if let id = savedID,
-           let draft = workspace.drafts.first(where: { $0.id == id }),
-           canCommitCloud {
+           let draft = workspace.drafts.first(where: { $0.id == id }) {
             date = BusinessDates.parse(draft.date) ?? date
-            if draft.lines.contains(where: { $0.sourcePlanItemSyncID != nil }) {
-                pendingCommitID = id
-                showConfirm = true
-            } else {
-                Task { await submitPurchase(draft) }
-            }
+            model.requestLocalWriteSync()
         }
     }
 
@@ -399,12 +389,7 @@ struct PurchaseWorkspaceView: View {
                     }
                     let persisted = workspace.save(item, account: account, bookID: bookID)
                     if persisted { date = BusinessDates.parse(item.date) ?? date }
-                    if persisted && canCommitCloud,
-                       let caps = model.purchaseCommitCapabilities,
-                       caps.atomic && caps.idempotency &&
-                       (!item.lines.contains(where: { $0.sourcePlanItemSyncID != nil }) || caps.supportsCompletePlan) {
-                        savedPurchaseToConfirmID = item.id
-                    }
+                    if persisted { savedPurchaseToConfirmID = item.id }
                     return persisted
                 }
                 .environmentObject(model)
@@ -417,7 +402,32 @@ struct PurchaseWorkspaceView: View {
         TXCoreOperatingHeader(title: "采购", date: $model.workDate, allowFuture: true)
     }
 
+    private var localPlanDrafts: [PurchaseWorkspaceDraft] {
+        workspace.drafts.filter { $0.date == day && $0.localPlanOnly == true && $0.localPlanConfirmed != true }
+    }
+
+    @ViewBuilder private var localPlanSection: some View {
+        if !localPlanDrafts.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("本机待同步采购计划").font(.subheadline.bold())
+                ForEach(localPlanDrafts) { draft in
+                    HStack {
+                        Text(draft.buyerName.isEmpty ? "未分配采购人" : draft.buyerName)
+                        Text("\(draft.lines.count) 种 · " + (draft.total.map { PurchaseDraftPolicy.display($0) } ?? "待核对"))
+                        Spacer()
+                        Text(draft.localPlanStarted == true ? "待核对" : "待同步")
+                            .foregroundColor(.orange)
+                    }.font(.caption)
+                    Text(draft.lines.map(\.fruitName).joined(separator: "、")).font(.caption2)
+                }
+                Button("重试同步") { model.requestLocalWriteSync() }
+                    .font(.caption).disabled(model.localWriteSyncBusy)
+            }.padding(7).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
     private var metrics: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
             Text("计划金额：" + money(planning.plannedAmount))
                 .foregroundColor(.secondary)
@@ -427,6 +437,17 @@ struct PurchaseWorkspaceView: View {
         }
         .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
         .accessibilityElement(children: .contain)
+        let unsent = localDrafts.filter { $0.autoSyncRequested == true && workspace.attempt(for: $0) == nil }
+        if !unsent.isEmpty {
+            Text("本机新增采购（待同步）：" + PurchaseDraftPolicy.display(unsent.compactMap(\.total).reduce(Decimal(0), +)))
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        let plans = localPlanDrafts.filter { $0.localPlanStarted != true }
+        if !plans.isEmpty {
+            Text("本机新增计划（待同步）：" + PurchaseDraftPolicy.display(plans.compactMap(\.total).reduce(Decimal(0), +)))
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        }
     }
 
     private var purchaseActions: some View {
@@ -582,7 +603,7 @@ struct PurchaseWorkspaceView: View {
                         .font(.caption).foregroundColor(.secondary)
                     Spacer()
                     Button("同步") {
-                        Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() }
+                        Task { await model.refresh(); await model.refreshAllTestWriteCapabilities(); model.requestLocalWriteSync() }
                     }
                     .font(.caption)
                 }
@@ -823,86 +844,17 @@ struct PurchaseWorkspaceView: View {
     /// All cloud writes are explicit, preflight-checked and preceded by a
     /// durable reservation. Never retry a timed-out request automatically.
     private func submitPurchase(_ draft: PurchaseWorkspaceDraft) async {
-        guard submittingID == nil,
-              workspace.attempt(for: draft) == nil,
-              let account = model.account,
-              let book = model.selectedBook,
-              account.username.lowercased() == draft.account.lowercased(),
-              book.id == draft.bookID,
-              canCommitCloud, !model.isBusy else { return }
-        submittingID = draft.id
-        defer { submittingID = nil }
-        do {
-            let oldSyncTime = model.lastSyncAt
-            await model.refresh(forceFull: true)
-            guard model.errorMessage == nil,
-                  let newSyncTime = model.lastSyncAt,
-                  oldSyncTime == nil || newSyncTime > oldSyncTime!,
-                  model.selectedBookID == book.id,
-                  model.account?.username == account.username,
-                  !model.isUsingCachedAuthorization else {
-                throw PurchaseAtomicError.scopeChanged
-            }
-            let events = Array(model.snapshot.records.values)
-            let review = PurchaseCloudReconcilePolicy.inspect(
-                draft, events: events)
-            // Multiple valid orders by one buyer are normal. When completing
-            // DISTINCT pending plan sources, an unrelated existing order must
-            // not block their atomic CAS completion. The server still prevents
-            // same-amount duplicates and all actual plan version conflicts.
-            let anotherOrderIsUnrelated =
-                review.status == .potentialDuplicate &&
-                PurchasePlanCompletionPolicy.pendingSources(
-                    draft, events: events)
-            guard review.status == .absentFromLatestCloud ||
-                  anotherOrderIsUnrelated else {
-                workspace.message = review.message
-                return
-            }
-            // Never reserve an immutable outbox using stale capability or
-            // a capability from a previous selected book.
-            await model.refreshPurchaseCommitCapabilities()
-            guard let caps = model.purchaseCommitCapabilities,
-                  model.selectedBookID == book.id,
-                  model.account?.username == account.username,
-                  !model.isUsingCachedAuthorization,
-                  caps.eligible(book: book) else {
-                throw PurchaseAtomicError.unsupported
-            }
-            let proposal = try PurchaseCommitPlanningPolicy.prepare(
-                draft, account: account, book: book, records: events,
-                capabilities: caps)
-            guard caps.allows(book: book, proposal: proposal) else {
-                throw PurchaseAtomicError.unsupported
-            }
-            let pending = try workspace.reserve(
-                proposal, account: account.username, bookID: book.id)
-            guard pending.phase == .prepared else {
-                throw PurchaseAtomicError.blockedByAttempt
-            }
-            do {
-                let receipt = try await model.commitPurchase(proposal)
-                try workspace.transition(pending, to: .accepted,
-                    receipt: receipt, account: account.username, bookID: book.id)
-                await verifyCommitted(proposal, receipt: receipt,
-                                      account: account.username, bookID: book.id)
-            } catch {
-                // If a write was attempted and the response is uncertain, do
-                // not retry POST, do not change operation id, do not unlock.
-                if let existing = workspace.attempt(for: draft),
-                   existing.phase == .prepared {
-                    try? workspace.transition(existing, to: .unknown,
-                        account: account.username, bookID: book.id)
-                }
-                throw error
-            }
-        } catch {
-            workspace.message = error.localizedDescription
+        guard let account = model.account?.username, let book = model.selectedBookID,
+              draft.account.lowercased() == account.lowercased(), draft.bookID == book,
+              workspace.attempt(for: draft) == nil, canEdit else { return }
+        // Existing manually requested drafts enter the same durable queue.
+        if workspace.save(draft, account: account, bookID: book) {
+            model.requestLocalWriteSync()
         }
     }
 
     private func recoverPurchase(_ attempt: PurchaseCommitAttempt) async {
-        guard submittingID == nil,
+        guard submittingID == nil, !model.localWriteSyncBusy,
               model.account?.username.lowercased() == attempt.account.lowercased(),
               model.selectedBookID == attempt.bookID else { return }
         submittingID = attempt.id

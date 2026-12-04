@@ -494,7 +494,7 @@ struct TXSettlementTestWorkbenchView: View {
                     TXSettlementPreparationPolicy.persistedCents(chosen.recordedSettled) ?? 0)
             }
         }
-        .task { if candidate { await model.refreshSettlementCapabilities() } }
+        .task { if candidate && model.settlementCommitCapabilities == nil { await model.refreshSettlementCapabilities() } }
         .onChange(of: model.selectedBookID) { _ in
             transferID = ""; amount = ""; clearPreview()
             restoreOperation()
@@ -503,6 +503,7 @@ struct TXSettlementTestWorkbenchView: View {
             transferID = ""; amount = ""; clearPreview()
             restoreOperation()
         }
+        .onChange(of: model.localWriteSyncRevision) { _ in restoreOperation() }
         .onChange(of: model.currentCursor) { _ in
             clearPreview()
             restoreOperation()

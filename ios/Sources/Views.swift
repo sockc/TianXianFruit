@@ -6,7 +6,13 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.account == nil {
+            if model.account == nil && model.startupLoading {
+                VStack(spacing: 12) {
+                    Text("天鲜账本").font(.title2.bold())
+                    ProgressView()
+                    Text("正在恢复账本").font(.caption).foregroundColor(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.account == nil {
                 LoginView()
             } else {
                 DashboardView()
@@ -72,6 +78,7 @@ private struct DashboardView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var selectedTab: TXMainTab = .home
     @State private var keyboardVisible = false
+    @State private var cancelHistoryConfirm = false
 
     var body: some View {
         NavigationView {
@@ -88,6 +95,27 @@ private struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !keyboardVisible {
+                    if model.localPendingCount > 0 || model.localWriteSyncIssue != nil {
+                        HStack(spacing: 6) {
+                            if let issue = model.localWriteSyncIssue {
+                                Label(issue, systemImage: "exclamationmark.icloud")
+                                    .font(.caption2).foregroundColor(.orange).lineLimit(2)
+                            } else {
+                                Label("本机已保存 · \(model.localPendingCount) 项待同步",
+                                      systemImage: "icloud.and.arrow.up")
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if model.localWriteSyncIssue != nil {
+                                Button("重试") { model.requestLocalWriteSync() }
+                                    .font(.caption.bold()).disabled(model.localWriteSyncBusy)
+                            }
+                            if model.canCancelLocalHistory {
+                                Button("取消修改") { cancelHistoryConfirm = true }
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
+                        }.padding(.horizontal, 9).padding(.vertical, 5)
+                    }
                     TXMainNavigationBar(selected: $selectedTab)
                         .disabled(model.inlineLedgerEditing)
                 }
@@ -96,11 +124,21 @@ private struct DashboardView: View {
             // a second iOS navigation bar / white safe-area region above it.
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationBarHidden(true)
+            .alert("取消本机待同步历史修改？", isPresented: $cancelHistoryConfirm) {
+                Button("取消修改", role: .destructive) { model.cancelLocalHistory() }
+                Button("保留", role: .cancel) {}
+            } message: { Text("仅删除尚未发送或已被服务器明确拒绝的本机修改，不删除云端原记录。") }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardVisible = true
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardVisible = false
+            }
+            .onChange(of: model.isBusy) { busy in
+                if !busy { model.requestLocalWriteSync() }
+            }
+            .onChange(of: model.isCustomerBusy) { busy in
+                if !busy { model.requestLocalWriteSync() }
             }
             .onChange(of: selectedTab) { tab in
                 if tab != .purchase && tab != .more {
@@ -499,7 +537,9 @@ private struct BusinessPage: View {
     @State private var existingRecordID: String?
     @State private var existingDeleteMode = false
     @State private var preferredFormalMode: TXFormalBusinessWorkspaceMode?
-    private var v2Ready: Bool { model.businessV2PresentationAllowed }
+    @State private var checkingBusinessEntry = false
+    @State private var businessEntryMessage = ""
+    private var v2Ready: Bool { model.businessV2LocalEntryAllowed }
 
     private var selectedKey: String { BusinessDates.key(selectedDate) }
     private var startingKey: String {
@@ -563,7 +603,7 @@ private struct BusinessPage: View {
     // record, but only if the cloud location has an unambiguous identity.
     private var filteredStoreID: String? {
         guard !position.isEmpty else { return nil }
-        let found = model.snapshot.testStores.filter { $0.name == position }
+        let found = model.localEntryStores.filter { $0.name == position }
         return found.count == 1 ? found[0].id : nil
     }
 
@@ -576,7 +616,7 @@ private struct BusinessPage: View {
     // Existing positions stay read-only; a day with other unrecorded positions
     // must still be able to accept new business through the original paths.
     private var allKnownStoresRecorded: Bool {
-        let stores = model.snapshot.testStores
+        let stores = model.localEntryStores
         let day = selectedKey
         let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
         return !stores.isEmpty && stores.allSatisfy { recorded.contains($0.name) }
@@ -595,6 +635,41 @@ private struct BusinessPage: View {
         entryBookID = bookID
         model.inlineBusinessEditing = true
         showLocalEntry = true
+    }
+
+    private func openNewBusinessEditor() async {
+        guard canEnterBusiness, !model.inlineLedgerEditing, !checkingBusinessEntry else { return }
+        let originalBook = model.selectedBookID, originalAccount = model.account?.username
+        let originalDate = selectedKey, originalPosition = position
+        checkingBusinessEntry = true
+        businessEntryMessage = ""
+        defer { checkingBusinessEntry = false }
+        do {
+            let allowed = try await model.refreshBusinessV2ForEntry()
+            guard originalBook == model.selectedBookID, originalAccount == model.account?.username,
+                  originalDate == selectedKey, originalPosition == position,
+                  !model.inlineLedgerEditing else { return }
+            if allowed {
+                let available = Set(v2NewStores)
+                let stores = model.localEntryStores.filter { available.contains($0.id) }
+                if stores.count == 1, let store = stores.first {
+                    openV2(storeID: store.id, name: store.name)
+                } else if stores.isEmpty {
+                    businessEntryMessage = "没有可新增的位置，请检查当天记录或恢复原草稿。"
+                } else {
+                    businessEntryMessage = "凌晨收款已启用，请选择营业位置。"
+                }
+            } else {
+                businessEntryMessage = "当前账号未获凌晨收款授权；仅可录入普通营业。"
+                // The legacy V1 editor must never be handed an unconfirmed location.
+                let confirmedStoreID = filteredStoreID.flatMap { id in
+                    model.snapshot.testStores.contains(where: { $0.id == id }) ? id : nil
+                }
+                openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : confirmedStoreID)
+            }
+        } catch {
+            businessEntryMessage = "无法确认凌晨收款权限，请同步后重试。"
+        }
     }
 
     private func closeBusinessEditor(_ day: Date) {
@@ -665,7 +740,7 @@ private struct BusinessPage: View {
     private var v2LocalStores: [String] {
         guard let account = model.account?.username, let book = model.selectedBookID,
               let outbox = try? TXBusinessV2Outbox() else { return [] }
-        return model.snapshot.allTestStores.compactMap { store in
+        return model.localBusinessRecoveryStores(date: selectedKey).compactMap { store in
             let scope = TXBusinessV2EditorScope(account: account, book: book, date: selectedKey, storeID: store.id, storeName: store.name)
             do {
                 if try outbox.load(scope) != nil { return store.id }
@@ -680,14 +755,14 @@ private struct BusinessPage: View {
         let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
         let drafts = Set(localDrafts.map(\.storeID))
         let filter = filteredStoreID
-        return model.snapshot.testStores.filter { store in
+        return model.localEntryStores.filter { store in
             (filter == nil || filter == store.id) &&
             !recorded.contains(store.name) && !drafts.contains(store.id) && !local.contains(store.id)
         }.map(\.id)
     }
     private var v2EntryMenu: some View {
         let available = Set(v2NewStores)
-        let stores = model.snapshot.testStores.filter { available.contains($0.id) }
+        let stores = model.localEntryStores.filter { available.contains($0.id) }
         return Group {
             if stores.count == 1, let store = stores.first {
                 Button {
@@ -726,9 +801,9 @@ private struct BusinessPage: View {
         }
     }
 
-    private var businessPositionBar: some View {
+    @ViewBuilder private var businessPositionBar: some View {
         Group {
-            if model.snapshot.testStores.isEmpty {
+            if model.localEntryStores.isEmpty {
                 Text("没有启用的营业位置").font(.caption).foregroundColor(.secondary)
             } else if allKnownStoresRecorded {
                 Label("当天已全部录入", systemImage: "checkmark.circle.fill")
@@ -737,17 +812,20 @@ private struct BusinessPage: View {
                 if !v2NewStores.isEmpty { v2EntryMenu }
             } else {
                 Button {
-                    openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)
+                    Task { await openNewBusinessEditor() }
                 } label: {
-                    Label("新增营业记录", systemImage: "plus")
+                    Label(checkingBusinessEntry ? "正在确认营业权限" : "新增营业记录", systemImage: "plus")
                         .font(.subheadline.bold())
                         .frame(maxWidth: .infinity, minHeight: 42)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canEnterBusiness)
+                .disabled(!canEnterBusiness || checkingBusinessEntry)
             }
         }
         .frame(maxWidth: .infinity)
+        if !businessEntryMessage.isEmpty {
+            Text(businessEntryMessage).font(.caption2).foregroundColor(.secondary)
+        }
     }
 
     @ViewBuilder private var businessRecoverySection: some View {
@@ -756,7 +834,7 @@ private struct BusinessPage: View {
             DisclosureGroup(isExpanded: $showBusinessRecovery) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("仅用于继续未完成录入或核对保存结果；已保留的原操作不会自动删除。").font(.caption2).foregroundColor(.secondary)
-                    ForEach(model.snapshot.allTestStores.filter { recoverable.contains($0.id) }) { store in
+                    ForEach(model.localBusinessRecoveryStores(date: selectedKey).filter { recoverable.contains($0.id) }) { store in
                         Button { openV2(storeID: store.id, name: store.name) } label: {
                             HStack { Text(store.name); Spacer(); Text("继续／核对"); Image(systemName: "chevron.right") }
                         }.font(.caption)
@@ -876,11 +954,41 @@ private struct BusinessPage: View {
                     in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private var queuedBusinessRows: [TXBusinessV2QueuedIntent] {
+        guard let account = model.account?.username, let book = model.selectedBookID,
+              let outbox = try? TXBusinessV2Outbox(),
+              let intents = try? outbox.queued(account: account, book: book) else { return [] }
+        return intents.filter { intent in
+            intent.scope.date == selectedKey &&
+            (position.isEmpty || intent.scope.storeName == position)
+        }
+    }
+
     @ViewBuilder private var businessRecordList: some View {
         let days = grouped
         Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
-        if days.isEmpty {
-            Text("此日期暂无已同步营业记录").font(.caption).foregroundColor(.secondary)
+        let queued = queuedBusinessRows
+        ForEach(queued, id: \.scope.id) { intent in
+            Button {
+                openV2(storeID: intent.scope.storeID, name: intent.scope.storeName)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(intent.scope.storeName).font(.subheadline.bold())
+                        Text(intent.scope.date).font(.caption2)
+                        if let preview = TXBusinessV2DraftPolicy.preview(intent.draft, date: intent.scope.date,
+                            events: Array(model.customerSnapshot.events.values)) {
+                            Text("本机预估营业额 " + preview.revenue).font(.caption2)
+                        }
+                    }
+                    Spacer()
+                    Text("本机已保存 · 待同步").font(.caption2).foregroundColor(.orange)
+                    Image(systemName: "chevron.right").font(.caption2)
+                }.padding(7)
+            }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
+        }
+        if days.isEmpty && queued.isEmpty {
+            Text("此日期暂无营业记录").font(.caption).foregroundColor(.secondary)
         }
         ForEach(Array(days.prefix(visibleDays)), id: \.date) { day in
             LazyVStack(alignment: .leading, spacing: 6) {

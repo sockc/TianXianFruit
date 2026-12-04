@@ -224,7 +224,7 @@ assert "purchase_workspace_draft" not in regular
 assert (root.parent / "Tests" / "PurchaseWorkspaceTests.swift").exists()
 reconcile = swift["PurchaseCloudReconcile.swift"]
 last_price = swift["PurchaseLastPricePolicy.swift"]
-assert "PurchaseCloudReconcilePolicy.inspect" in workspace
+assert "PurchaseCloudReconcilePolicy.inspect" in swift["LedgerViewModel.swift"]
 assert "model.refresh(forceFull: true)" in workspace
 assert "model.isUsingCachedAuthorization" in workspace
 assert "PurchaseLastPricePolicy.latest" in editor
@@ -279,8 +279,8 @@ assert "PurchaseCommitCapabilities" in regular
 assert "api.purchaseCapabilities" in vm
 assert "capabilities.allows(book: book, proposal: proposal)" in vm
 assert "api.purchaseCommit(" in vm
-assert "model.commitPurchase(proposal)" in main_ui
-assert "workspace.reserve(" in main_ui
+assert "receipt = try await commitPurchase(proposal)" in swift["LedgerViewModel.swift"]
+assert "try store.reserve(proposal, account: user.username, bookID: book.id)" in swift["LedgerViewModel.swift"]
 assert "workspace.transition(" in main_ui
 assert "model.findPurchaseCommit(" in main_ui
 assert "PurchaseAtomicReadbackPolicy.confirmed" in main_ui
@@ -386,7 +386,7 @@ atomic_settlement = swift["SettlementAtomicClient.swift"]
 atomic_submit = swift["SettlementAtomicSubmitView.swift"]
 assert "operationLookup" in atomic_settlement
 assert "scope == \"iOS_TEST_\"" in atomic_settlement
-assert "TXSettlementCommitReadback.assessment" in atomic_submit
+assert "TXSettlementCommitReadback.assessment" in atomic_submit and "syncLocalSettlement" in swift["LedgerViewModel.swift"]
 assert "try store.save(locked)" in atomic_submit
 assert "findSettlementOperation" in swift["LedgerViewModel.swift"]
 assert "refreshSettlementCapabilities" in swift["LedgerViewModel.swift"]
@@ -458,7 +458,7 @@ assert 'case .settlement: SettlementTableView()' in main
 assert "saveThenSync()" in swift["BusinessLocalEntryView.swift"]
 assert "cloudWriteAvailable" in swift["BusinessLocalEntryView.swift"]
 assert "BusinessFormalSubmit.send(model, draft: draft)" in swift["BusinessLocalEntryView.swift"]
-assert "workspace.reserve(" in swift["PurchaseWorkspaceView.swift"]
+assert "try store.reserve(proposal, account: user.username, bookID: book.id)" in swift["LedgerViewModel.swift"]
 assert "showPlanDetails" in swift["PurchaseWorkspaceView.swift"]
 assert 'Label("新增采购"' in swift["PurchaseWorkspaceView.swift"]
 assert 'private var range = "单日"' in swift["SettlementTableView.swift"]
@@ -494,9 +494,9 @@ print("V0.8.2 PASS: formal business/purchase capability scopes; new settlement s
 
 # V0.8.3: server authorization cannot be bypassed by formal purchase builder.
 assert 'capabilities?.eligible(book: book) == true' in swift["PurchaseCommitPlanningPolicy.swift"]
-assert 'capabilities: caps' in swift["PurchaseWorkspaceView.swift"]
-assert 'caps.allows(book: book, proposal: proposal)' in swift["PurchaseWorkspaceView.swift"]
-assert 'oldSyncTime == nil || newSyncTime > oldSyncTime!' in swift["PurchaseWorkspaceView.swift"]
+assert 'capabilities: caps' in swift["LedgerViewModel.swift"]
+assert 'caps.allows(book: book, proposal: proposal)' in swift["LedgerViewModel.swift"]
+assert 'before == nil || after > before!' in swift["LedgerViewModel.swift"]
 assert 'model.businessCloudBookAllowed else { return }' in swift["BusinessLocalEntryView.swift"]
 assert 'missingCloudFields' in swift["BusinessDraftWorkflowPolicy.swift"]
 assert 'showDiscardConfirmation' in swift["PurchaseWorkspaceEditorView.swift"]
@@ -604,7 +604,8 @@ print("V1.0.0 RC2 PASS: scoped read-only directory and existing book selection")
 assert 'basic/commit' in swift['CloudAPI.swift']
 assert 'v36SubmitBasic' in swift['LedgerViewModel.swift']
 assert 'edit.expected_row_version' in swift['TXLedgerV33.swift']
-assert 'kind != .partner && model.cachedV33Allows("basic_create")' in swift['TXBasicDirectoryView.swift']
+assert 'kind != .partner && !savingBasic && model.canQueueMasterCreation("basic_create")' in swift['TXBasicDirectoryView.swift']
+assert 'cachedV33Allows(feature)' in swift['LedgerViewModel.swift'].split('func canQueueMasterCreation(')[1].split('private func enqueueMasterCreation(')[0]
 assert '"/api/v1/sync/push"' not in swift['TXBasicRecordEditor.swift']
 assert (root.parent / 'Tests' / 'TXBasicEditTests.swift').exists()
 print("V1.0.0 RC3 PASS: existing master-data editing only")
@@ -637,7 +638,10 @@ assert '@Published var workDate = Date()' in swift["LedgerViewModel.swift"]
 assert 'TXWorkDayPolicy.swipeDays' in swift["AndroidStyleShell.swift"]
 assert 'TXCoreOperatingHeader(title: "营业", date: $model.workDate' in swift["Views.swift"]
 assert 'TXCoreOperatingHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
-assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
+assert 'TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)' in swift["TXInventory094Page.swift"]
+assert 'Text("库存").font(.headline.bold())' in swift["TXInventory094Page.swift"]
+assert 'static func legacyLoss(' in swift["TXInventory094Policy.swift"]
+assert 'TXFundDataAdapter.settlementCenterMarker' in swift["TXProfitRuleDirectoryView.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
 assert tuple(map(int, marketing_versions[0].split("."))) >= (1, 0, 1)
 print("V1.0.1 UI parity shared operating date guard PASS")
@@ -650,7 +654,8 @@ assert "showDiscardConfirmation" in swift["PurchaseWorkspaceEditorView.swift"]
 assert "private var quantityRow: some View" in swift["TXInventory094Page.swift"]
 print("V1.0.1 inline purchase and inventory type-check split guard PASS")
 
-assert "openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)" in swift["Views.swift"]
+assert "openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : confirmedStoreID)" in swift["Views.swift"]
+assert "model.snapshot.testStores.contains(where: { $0.id == id }) ? id : nil" in swift["Views.swift"]
 assert "onClose: closeBusinessEditor" in swift["Views.swift"]
 assert ".sheet(isPresented: $showLocalEntry)" not in swift["Views.swift"]
 assert "expectedBookID == bookID" in swift["BusinessLocalEntryView.swift"]
@@ -834,7 +839,7 @@ assert 'sizeCategory.isAccessibilityCategory' in purchase_editor_ui
 assert 'unitPriceForExactLineTotal' in purchase_editor_ui
 assert 'initialSource: importSource' in purchase_editor_ui
 assert 'PurchaseImportPolicy.append' in purchase_editor_ui
-assert 'workspace.reserve(' in purchase_ui and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
+assert 'try store.reserve(proposal, account: user.username, bookID: book.id)' in swift['LedgerViewModel.swift'] and 'PurchaseAtomicReadbackPolicy.confirmed' in purchase_ui
 print("Build 84 compact purchase presentation and preserved purchase safety paths PASS")
 
 # Build 85: business presentation only; no new write endpoints or rules.
@@ -880,7 +885,8 @@ assert "businessHistoryRow(row)" in swift["Views.swift"]
 print("Build 87 core UI layout, keyboard fallback and explicit empty-value presentation PASS")
 
 # Build 88: defaults and first-source binding do not bypass existing conflicts.
-assert "TXBusinessEntryDefaults.hours" in v2editor
+assert "model.localEntryStoreHours(scope.storeID)" in v2editor
+assert "TXBusinessEntryDefaults.hours" in swift["LedgerViewModel.swift"]
 assert "boundPreviousRevision == nil, boundFollowingRevision == nil" in v2editor
 assert "TXBusinessV2InputConflict.staleMorning" in v2editor
 assert "TXBusinessV2InputConflict.existingNatural" in v2editor
@@ -1094,7 +1100,7 @@ assert 'recordEligibility[key]' in vm117
 assert 'api.v33Capabilities' not in vm117.split('func cachedV33Allows(_ feature:')[1].split('func v60UnifiedEligibility')[0]
 assert 'api.v33Capabilities' in vm117.split('private func v33Run(')[1]
 assert 'await checkV2()' not in swift["Views.swift"]
-assert 'businessV2PresentationAllowed' in swift["Views.swift"]
+assert 'businessV2LocalEntryAllowed' in swift["Views.swift"]
 assert 'Task { await model.refreshPurchaseCommitCapabilities() }' not in swift["PurchaseWorkspaceView.swift"]
 assert '.task { await refreshSources() }' not in v2editor
 assert '#if DEBUG\nstruct TXTestWorkbenchView' in swift["AndroidStyleShell.swift"]
@@ -1157,7 +1163,7 @@ assert 'formal_basic_delete_unused_v62 == true' in swift['TXLedgerV33.swift']
 assert 'delete?.table != "partner"' in vm117
 assert 'cap.allows("store_status_v62", book: selectedBook)' in vm117
 assert 'storeStatusReadbackOnly' in vm117
-assert 'model.snapshot.allTestStores.filter { recoverable.contains($0.id) }' in swift['Views.swift']
+assert 'model.localBusinessRecoveryStores(date: selectedKey).filter { recoverable.contains($0.id) }' in swift['Views.swift']
 for path in ('business/linked-delete-preview-formal-v62', 'business/linked-reentry-candidates-formal-v62', 'business/linked-delete-formal-v62', 'business/linked-reentry-formal-v62', 'purchase/items-formal-v62', 'purchase/history-test', 'purchase/plan-edit-preview-test', 'purchase/plan-delete-preview-test', 'purchase/plan-edit-test', 'purchase/plan-delete-test'):
     assert 'path == "/api/v1/ledger-v33/' + path + '"' in regular, path
 print("Build 125 master lifecycle and exact transport whitelist PASS")
@@ -1194,7 +1200,7 @@ assert 'UserDefaults.standard.set(buyer.id, forKey: buyerPreferenceKey)' in purc
 assert 'account.lowercased() + "|" + bookID.lowercased()' in purchase_editor_ui
 assert 'Task { await submitPurchase(draft) }' in purchase127
 assert 'workspace.save(item, account: account, bookID: bookID)' in purchase127
-assert 'try workspace.reserve(' in purchase127
+assert 'try store.reserve(proposal, account: user.username, bookID: book.id)' in swift["LedgerViewModel.swift"]
 assert 'func nextField()' in swift["FastEntryFields.swift"]
 assert 'if permitted { onClose(); return }' in v2editor
 assert '.task(id: previewKey)' in settlement86
@@ -1220,7 +1226,7 @@ assert "model.v42SubmitManagement(rules: values" in rule130
 inventory130 = swift["TXInventory094Page.swift"]
 assert "showInventorySummary" in inventory130 and "stockFilter" in inventory130
 assert "queueAutosave()" in inventory130 and "TXInventory094DraftStore.save(next, scope: scope)" in inventory130
-assert "originalRevision: originalRevision, currentRevision: revision" in inventory130
+assert "TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)" in inventory130
 print("Build 130 compact master and inventory UI, guarded inline ratios PASS")
 
 # Build 131: analytics use only observed transactions and saved accounting records.
@@ -1344,7 +1350,7 @@ print("Build 133 direct history editing and confirmed, scoped deletion PASS")
 # must still conflict with a newer cloud revision. Reserved requests are immutable.
 assert 'guard boundFollowingRevision == following else { return false }' in v2editor
 assert 'next.collectors[index].bindCurrentSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
-assert 'reserved == nil, billPlan == nil, billReserved == nil, !working' in v2editor
+assert 'reserved == nil, queuedIntent == nil, billPlan == nil, billReserved == nil, !working' in v2editor
 assert 'try outbox.reserve(immutable)' in swift["LedgerViewModel.swift"]
 assert 'guard input.matchesSources(previous: pair.0.revision, following: pair.1.revision)' in v2editor
 print("Build 133 automatic overnight source binding, preserved replacement conflict and request lock PASS")
@@ -1369,8 +1375,18 @@ assert 'TXHistoryTouchSurface: UIViewRepresentable' in recent
 assert 'recognizer.delaysTouchesBegan = false' in recent
 assert 'recognizer.cancelsTouchesInView = false' in recent
 assert 'let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)' in recent
-assert 'index.parents[parentID]' in swift["CloudPurchaseDetail.swift"]
-assert 'index.children[parentID]' in swift["CloudPurchaseDetail.swift"]
+# V64: exact Android numeric identity is still required for ordinary rows.
+# Collaborative children have a deterministic, non-numeric parent identity.
+history64 = swift["CloudPurchaseDetail.swift"]
+assert 'AndroidNumericIdentity.exact(source.payload["id"])' in history64
+assert 'parentID.flatMap { index.parents[$0] }' in history64
+assert 'parents.count == 1 && parents[0].syncId == order.id' in history64
+assert 'numericUnique ? (parentID.flatMap { index.children[$0] } ?? []) : []' in history64
+assert 'TXPurchaseParentIdentity.collaborationParent(event)' in history64
+assert 'index.explicitChildren[order.id]' in history64
+assert 'TXPurchaseParentIdentity.collaborationParent(item)' in swift["TXInventory094Policy.swift"]
+assert 'guard !report.hasGlobalIssues' in swift["TXLedgerV33.swift"]
+assert 'guard !report.quarantines(draft)' in swift["TXLedgerV33.swift"]
 assert 'LazyVStack' in recent
 assert 'proxy.scrollTo(target, anchor: .top)' in swift["Views.swift"]
 assert 'case .home: HomePage(selectedTab: $selectedTab)' in dashboard_ui
@@ -1409,3 +1425,94 @@ assert 'model.chooseWeatherLocation(store.id)' in swift["WeatherAlertsView.swift
 assert '日级预报 · 非营业时段逐小时天气' in swift["WeatherAlertsView.swift"]
 assert (root.parent / "Tests" / "TXHomePresentationTests.swift").exists()
 print("Build 133 Android-style home, scoped settings and read-only metrics PASS")
+
+# Build 134: opt-in finance correction uses separate paths and immutable receipts.
+finance134 = swift["TXPurchaseFinanceV64.swift"]
+assert 'purchase_finance_v64_features?.contains(feature) == true' in swift["TXLedgerV33.swift"]
+assert 'purchase_finance_v64 == true' in swift["TXLedgerV33.swift"]
+assert 'proof.receiptMatches(self.changes, invalidate: invalidate)' in swift["TXLedgerV33.swift"]
+assert 'proof.readback(snapshot, invalidate: invalidate)' in swift["TXLedgerV33.swift"]
+assert 'selectedEndpoint = base + "-finance-v64"' in regular
+assert 'endpoint + "-finance-preview-v64"' in regular
+assert 'result.finance_proof.matches(snapshot, date: date)' in swift["LedgerViewModel.swift"]
+assert 'cap.allowsPurchaseFinanceV64(p.feature, book: selectedBook)' in swift["LedgerViewModel.swift"]
+assert 'if receipt == nil && (queryOnly || storedPlan != nil || p.body.finance_proof != nil' in swift["LedgerViewModel.swift"]
+assert 'v.row_version + 1' in finance134 and 'operation == "DELETE"' in finance134
+assert 'Set(live.map(\\.logicalKey))' in finance134
+assert (root.parent / "Tests" / "TXPurchaseFinanceV64Tests.swift").exists()
+print("Build 134 explicit V64 finance proof, exact readback and GET-only recovery PASS")
+
+# Local-first purchase intent: old unqueued drafts cannot upload automatically.
+assert "var autoSyncRequested: Bool? = nil" in swift["PurchaseWorkspaceModels.swift"]
+assert "queued.autoSyncRequested = true" in purchase127
+assert "$0.autoSyncRequested == true" in swift["LedgerViewModel.swift"]
+assert "findPurchaseCommit(existing.proposal)" in swift["LedgerViewModel.swift"]
+
+assert "CREATE TABLE IF NOT EXISTS local_intent" in swift["BusinessV2Transaction.swift"]
+assert "try outbox.enqueue(TXBusinessV2QueuedIntent" in swift["LedgerViewModel.swift"]
+assert "try await recoverBusinessV2(original)" in swift["LedgerViewModel.swift"]
+assert "saveLocalAndClose()" in v2editor
+
+assert "sessionVerificationPending = true" in swift["LedgerViewModel.swift"]
+assert "restorePreferredBook(for: profile.account)" in swift["LedgerViewModel.swift"]
+assert "if sessionVerificationPending" in swift["LedgerViewModel.swift"]
+assert "localWriteWorkerID" in swift["LedgerViewModel.swift"]
+
+# Build 137: scoped worker actor and local plan creation protection.
+assert "@MainActor func sameScope()" in swift["LedgerViewModel.swift"]
+assert "queued.localPlanOnly = true" in swift["LedgerViewModel.swift"]
+assert "guard draft.localPlanOnly != true" in swift["LedgerViewModel.swift"]
+assert "intent.localPlanStarted = true" in swift["LedgerViewModel.swift"]
+assert "intent.localPlanConfirmed = true" in swift["LedgerViewModel.swift"]
+assert "queryOnly || storedPlan != nil || p.body.finance_proof != nil" in swift["LedgerViewModel.swift"]
+
+assert "queryOnly: true" in swift["LedgerViewModel.swift"]
+assert "localPendingCount" in swift["Views.swift"]
+assert "if count == 0 && !localWriteSyncBusy" in swift["LedgerViewModel.swift"]
+
+# Build 137: exact authenticated history intent, no financial-proof deferral.
+assert "var localDispatchState: String? = nil" in swift["TXLedgerV33.swift"]
+assert "body.finance_proof == nil" in swift["TXLedgerV33.swift"]
+assert "queued.localDispatchState = \"ready\"" in swift["LedgerViewModel.swift"]
+assert "sending.localDispatchState = \"sending\"" in swift["LedgerViewModel.swift"]
+assert "try TXLedgerV33Store.sameRequest(stored, p)" in swift["LedgerViewModel.swift"]
+assert "dispatchLocalHistory: true" in swift["LedgerViewModel.swift"]
+
+assert 'localDispatchState: "ready"' in swift["SettlementAtomicSubmitView.swift"]
+assert 'attempt.localDispatchState = "sending"' in swift["LedgerViewModel.swift"]
+assert "try await findSettlementOperation(p)" in swift["LedgerViewModel.swift"]
+assert "TXSettlementCommitReadback.original(p, in: snapshot)" in swift["LedgerViewModel.swift"]
+
+# Build 137 restart: only a matching confirmed CREATE can clear its residual lock.
+assert "confirmsPlanOperation(id: pending.body.operation_id" in swift["LedgerViewModel.swift"]
+assert "localPlanConfirmed == true" in swift["PurchaseWorkspaceModels.swift"]
+
+# V65 RC6A: local lookups are separate from authoritative cloud rows.
+local65 = swift["LedgerViewModel.swift"]
+proposal65 = swift["TXLedgerV33.swift"]
+assert 'snapshot.versions[table + "|" + identity] == nil' in proposal65
+assert 'return TestLookup(id: identity, name: name, localID: "")' in proposal65
+assert 'model.localEntryFruits' in swift["PurchaseWorkspaceEditorView.swift"]
+assert 'model.localEntryPartners' in swift["BusinessV2DraftEditor.swift"]
+assert 'model.localEntryStores' in swift["Views.swift"]
+assert 'if history.localMasterEligible, sameScope(),' in local65
+assert 'try TXLedgerV33Store.load(user.username, book.id) != nil { break }' in local65
+assert 'let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)' in local65
+print("V65 RC6A draft-only UUID projection and dependency barrier PASS")
+
+# RC6B: only never-sent creation intents may bind a fresh cursor.
+queue65 = swift["TXLedgerV33.swift"]
+vm65 = swift["LedgerViewModel.swift"]
+assert 'enum TXMasterCreationQueue' in queue65
+assert 'rows.removeFirst()' in queue65 and 'index == 0, sameCreation(rows[index], active)' in queue65
+promote65 = vm65.split('private func promoteMasterCreation(')[1].split('private func syncLocalHistory(')[0]
+assert promote65.index('try TXLedgerV33Store.save(active)') < promote65.index('try TXMasterCreationQueue.acknowledgePromotion(active)')
+assert 'operationID: intent.body.operation_id' in promote65
+assert 'try TXMasterCreationQueue.acknowledgePromotion(proposal)' in vm65
+print("V65 RC6B durable FIFO promotion and original operation lock PASS")
+
+# Build 140: a confirmation-only grant never exposes a full rule editor.
+assert 'formal_rule_center_confirm_v68: Bool?' in swift["TXLedgerV33.swift"]
+assert 'model.v33Capability("rule_set_full")' in swift["TXProfitRuleDirectoryView.swift"]
+assert 'TXProfitRuleReadout.confirmationRows(snapshot) == ruleSet' in swift["LedgerViewModel.swift"]
+print("Build 140 exact fallback-center confirmation UI guard PASS")

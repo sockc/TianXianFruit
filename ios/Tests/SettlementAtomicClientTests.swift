@@ -35,6 +35,26 @@ final class SettlementAtomicClientTests: XCTestCase {
             operationID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
     }
 
+    func testLocalDispatchCancellationOnlyBeforeFirstSend() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try TXSettlementCommitStore(directory: dir)
+        let p = try prep()
+        var attempt = TXSettlementCommitAttempt(proposal: p, phase: .unknown,
+            receipt: nil, updatedAt: Date(), localDispatchState: "ready")
+        try store.save(attempt)
+        XCTAssertEqual(try store.load(account: p.account, book: p.bookID)?.localDispatchState, "ready")
+        try store.removeUnsent(p)
+        XCTAssertNil(try store.load(account: p.account, book: p.bookID))
+        try store.save(attempt)
+        attempt.localDispatchState = "sending"
+        try store.save(attempt)
+        XCTAssertThrowsError(try store.removeUnsent(p))
+        XCTAssertFalse(TXSettlementSubmissionPolicy.canBegin(p, prior: try store.load(account: p.account, book: p.bookID)))
+        attempt.localDispatchState = "invalid"
+        XCTAssertThrowsError(try store.save(attempt))
+    }
+
     func testServerCapabilitiesStrictlyRequireAtomicIdempotentOperationLookup() throws {
         let json = """
         {"version":1,"enabled":true,"atomic":true,"idempotency":true,

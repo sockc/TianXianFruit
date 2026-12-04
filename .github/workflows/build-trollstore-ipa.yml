@@ -3,6 +3,13 @@ name: Build TrollStore IPA (no Apple certificate)
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/ios-build134-purchase-finance-v64
+      - 'dev/**'
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-trollstore-ipa.yml'
 
 permissions:
   contents: read
@@ -13,7 +20,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Use the alternative Intel-hosted macOS 15 pool for IPA packaging.
+    # The device binary is still cross-compiled for arm64 and verified below.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,6 +31,14 @@ jobs:
         run: python3 ios/scripts/release_metadata.py >> "$GITHUB_OUTPUT"
       - name: Verify isolated write endpoints and no generic business push
         run: python3 ios/scripts/check_readonly.py
+      - name: Select Xcode 16.4 and report build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          uname -m
+          xcrun simctl list devices available
       - name: Install iOS build utilities
         run: brew install xcodegen ldid
       - name: Generate AppIcon PNG resources

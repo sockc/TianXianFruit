@@ -56,6 +56,38 @@ enum PurchaseCloudReconcilePolicy {
             .map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Explicitly creating a new order is not reconciliation of an old draft.
+    /// Allow a different amount for the same verified buyer and date; retain
+    /// the same-total server guard and fail closed on ambiguous identities.
+    static func allowsAdditionalOrder(_ draft: PurchaseWorkspaceDraft,
+                                      events: [SyncEvent]) -> Bool {
+        guard inspect(draft, events: events).status == .potentialDuplicate,
+              let total = draft.total,
+              let totalCents = cents(NSDecimalNumber(decimal: total).doubleValue)
+        else { return false }
+        let buyers = events.filter {
+            $0.tableName == "partner" && !$0.isDeletion && $0.syncId == draft.buyerSyncID
+        }
+        guard buyers.count == 1, let buyer = buyers.first,
+              let buyerID = numericID(buyer.payload["id"]),
+              AndroidNumericIdentity.unique(buyer, in: events)
+        else { return false }
+        let orders = events.filter {
+            $0.tableName == "purchase_order" && !$0.isDeletion &&
+            $0.payload["date"]?.text == draft.date &&
+            (numericID($0.payload["buyer_id"]) == buyerID ||
+             $0.payload["buyer_name"]?.text == draft.buyerName)
+        }
+        return !orders.isEmpty && orders.allSatisfy { order in
+            guard numericID(order.payload["buyer_id"]) == buyerID,
+                  AndroidNumericIdentity.unique(order, in: events),
+                  order.syncId.lowercased() != ("ios-order-" + draft.id).lowercased(),
+                  let amount = cents(order.payload["total_cost"]?.decimal),
+                  amount != totalCents else { return false }
+            return true
+        }
+    }
+
     /// Compare only against one complete, freshly fetched account-scoped
     /// ledger. Caller is responsible for fresh /sync/pull confirmation.
     static func inspect(

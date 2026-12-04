@@ -72,7 +72,7 @@ struct TXPurchasePlanDeletePanel: View {
             Button("确认删除", role: .destructive) { submit() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("整单及明细将删除，恢复 " + String(target?.versions.filter { $0.table_name == "purchase_plan_item" }.count ?? 0) + " 项待采购；其他计划保留。不修改库存快照或结算记录。")
+            Text("整单及明细将删除，恢复 " + String(target?.versions.filter { $0.table_name == "purchase_plan_item" }.count ?? 0) + " 项待采购；其他计划及实际盘点保留。" + (model.cachedPurchaseFinanceV64("purchase_plan_delete") ? " 受影响的未转账分配和日结方案将失效；真实转账不改动。" : " 不修改结算记录。"))
         }
     }
 }

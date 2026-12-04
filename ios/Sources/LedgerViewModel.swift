@@ -53,6 +53,14 @@ final class LedgerViewModel: ObservableObject {
     private var cache: LocalLedgerCache?
     private var accessToken: String?
     private var restoring = false
+    @Published private(set) var sessionVerificationPending = false
+    @Published private(set) var startupLoading = false
+    @Published private(set) var localWriteSyncBusy = false
+    @Published private(set) var localWriteSyncIssue: String?
+    @Published private(set) var localWriteSyncRevision = 0
+    @Published private(set) var localInventorySyncRevision = 0
+    @Published private(set) var localPendingCount = 0
+    private var localWriteWorkerID: UUID?
     // Memory-only presentation permissions; live write checks remain mandatory.
     @Published private(set) var permissionRevision = 0
     @Published private(set) var businessV2Permission: TXBusinessV2Capabilities?
@@ -73,10 +81,35 @@ final class LedgerViewModel: ObservableObject {
         recordEligibility.removeAll()
         permissionRevision += 1
     }
+    // The local editor may accept input before live authorization is ready.
+    // The queue still requires live capability before any cloud write.
+    var businessV2LocalEntryAllowed: Bool {
+        guard let book = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: book, account: account) else { return false }
+        return businessV2Permission?.allows(book: book) ?? true
+    }
+
     var businessV2PresentationAllowed: Bool {
         guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization else { return false }
         return businessV2Permission?.allows(book: book) == true
     }
+    /// Refresh only on the explicit new-entry action if presentation cached
+    /// V2 authorization is missing. Never route a network failure to V1.
+    func refreshBusinessV2ForEntry() async throws -> Bool {
+        guard let token = accessToken, let book = selectedBook,
+              let username = account?.username, !isUsingCachedAuthorization else {
+            throw BusinessAtomicError.scope
+        }
+        let epoch = permissionEpoch
+        let caps = try await api.businessV2Capabilities(token: token, bookID: book.id)
+        guard permissionEpoch == epoch, accessToken == token, selectedBookID == book.id,
+              account?.username == username, !isUsingCachedAuthorization else {
+            throw BusinessAtomicError.scope
+        }
+        businessV2Permission = caps
+        permissionRevision += 1
+        return caps.allows(book: book)
+    }
+
     var billV3PresentationAllowed: Bool {
         guard let book = selectedBook, account != nil, accessToken != nil, !isUsingCachedAuthorization,
               book.name.hasPrefix("iOS_TEST_") else { return false }
@@ -93,6 +126,20 @@ final class LedgerViewModel: ObservableObject {
         catch {
             cacheAvailable = false
             errorMessage = error.localizedDescription
+        }
+        // Previously verified identity is available before the first render.
+        // It is not a grant to perform a cloud write.
+        if let token = SecureStore.read("access-token"), !token.isEmpty {
+            accessToken = token
+            sessionVerificationPending = true
+            if let profile = cachedProfile() {
+                account = profile.account
+                books = profile.books.filter(\.isAvailable)
+                isUsingCachedAuthorization = true
+                restorePreferredBook(for: profile.account)
+            } else {
+                startupLoading = true
+            }
         }
     }
 
@@ -196,6 +243,7 @@ final class LedgerViewModel: ObservableObject {
         await refreshSettlementCapabilities()
         guard sameScope() else { return }
         permissionRevision += 1
+        requestLocalWriteSync()
     }
 
     private func businessV2Scope(_ scope: TXBusinessV2EditorScope, token: String) -> Bool {
@@ -210,14 +258,14 @@ final class LedgerViewModel: ObservableObject {
         return caps.allows(book: book)
     }
 
-    private func freshBusinessV2(_ scope: TXBusinessV2EditorScope, token: String) async throws {
+    private func freshBusinessV2(_ scope: TXBusinessV2EditorScope, token: String, forceFull: Bool = true) async throws {
         guard businessV2Scope(scope, token: token), !isBusy, !isCustomerBusy else { throw BusinessAtomicError.scope }
         let before = lastSyncAt
         let customerBefore = customerSyncedAt
-        await refresh(forceFull: true)
+        await refresh(forceFull: forceFull)
         guard businessV2Scope(scope, token: token), errorMessage == nil, let last = lastSyncAt,
               before == nil || last > before! else { throw BusinessAtomicError.cloudConflict }
-        await refreshCustomer(forceFull: true)
+        await refreshCustomer(forceFull: forceFull)
         guard businessV2Scope(scope, token: token), customerError == nil, customerAPIAvailable,
               customerOvernightCovered, let latest = customerSyncedAt,
               customerBefore == nil || latest > customerBefore! else { throw BusinessAtomicError.cloudConflict }
@@ -285,7 +333,14 @@ final class LedgerViewModel: ObservableObject {
         try await verifyHistoryBillV4(immutable,receipt:receipt,token:token)
     }
     private func verifyHistoryBillV4(_ immutable:TXHistoryBillV4Prepared,receipt:TXHistoryBillV4Receipt,token:String) async throws {
-        try await freshBusinessV2(immutable.scope,token:token)
+        // Keep both-stream verification exact. Prefer incremental pulls; only
+        // fetch complete streams if the original receipt is not yet verified.
+        try await freshBusinessV2(immutable.scope,token:token,forceFull:false)
+        guard historyBillV4Scope(immutable,token:token) else { throw BusinessAtomicError.scope }
+        if !receipt.verified(immutable,records:Array(snapshot.records.values),events:Array(customerSnapshot.events.values),
+                ledgerCursor:currentCursor,customerCursor:customerCursor) {
+            try await freshBusinessV2(immutable.scope,token:token,forceFull:true)
+        }
         guard historyBillV4Scope(immutable,token:token),
               receipt.verified(immutable,records:Array(snapshot.records.values),events:Array(customerSnapshot.events.values),
                 ledgerCursor:currentCursor,customerCursor:customerCursor) else { throw BusinessAtomicError.readback }
@@ -399,7 +454,12 @@ final class LedgerViewModel: ObservableObject {
 
     private func verifyBusinessV2(_ immutable: TXBusinessV2Immutable, receipt: TXBusinessV2Receipt,
                                   token: String) async throws {
-        try await freshBusinessV2(immutable.scope, token: token)
+        try await freshBusinessV2(immutable.scope, token: token, forceFull: false)
+        if !TXBusinessV2Readback.verified(immutable, receipt: receipt,
+            records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values),
+            ledgerCursor: currentCursor) {
+            try await freshBusinessV2(immutable.scope, token: token)
+        }
         guard TXBusinessV2Readback.verified(immutable, receipt: receipt,
             records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values),
             ledgerCursor: currentCursor) else { throw BusinessAtomicError.readback }
@@ -655,6 +715,7 @@ final class LedgerViewModel: ObservableObject {
     private func activateBook(_ bookID: String) {
         guard books.contains(where: { $0.id == bookID && $0.isAvailable }), let account else { return }
         TXLastBookPreference.save(bookID, account: account.username)
+        localWriteSyncIssue = nil
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         selectedBookID = bookID
@@ -693,33 +754,53 @@ final class LedgerViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+        refreshLocalWriteStatus()
     }
 
     func restoreSession() async {
-        guard !restoring, account == nil,
-              let token = SecureStore.read("access-token") else { return }
+        guard !restoring, sessionVerificationPending, let token = accessToken,
+              SecureStore.read("access-token") == token else { return }
         restoring = true
-        isBusy = true
-        defer { restoring = false; isBusy = false }
-
+        defer {
+            restoring = false; startupLoading = false
+            requestLocalWriteSync()
+        }
         do {
             let verifiedAccount = try await api.account(token: token)
             let cloudBooks = try await api.books(token: token)
-            let verified = VerifiedProfile(account: verifiedAccount, books: cloudBooks)
-            // Credential is already stored; profile update failure must not
-            // result in an incorrectly authorized cross-user cached view.
-            try saveProfile(verified)
-            accessToken = token
+            guard accessToken == token, sessionVerificationPending else { return }
+            if let current = account, current.username != verifiedAccount.username {
+                reset()
+                SecureStore.erase("access-token")
+                SecureStore.erase("verified-profile")
+                errorMessage = "登录身份已变化，请重新登录"
+                return
+            }
+            try saveProfile(VerifiedProfile(account: verifiedAccount, books: cloudBooks))
             account = verifiedAccount
             books = cloudBooks
             isUsingCachedAuthorization = false
-            restorePreferredBook(for: verifiedAccount)
-            Task {
-                await self.refresh()
-                await self.refreshCustomer()
-                await self.refreshAllTestWriteCapabilities()
+            sessionVerificationPending = false
+            startupLoading = false
+            errorMessage = nil
+            if let selected = selectedBookID,
+               cloudBooks.contains(where: { $0.id == selected && $0.isAvailable }) {
+                TXLastBookPreference.save(selected, account: verifiedAccount.username)
+            } else {
+                snapshot = ReadOnlySnapshot()
+                currentCursor = 0; lastSyncAt = nil
+                customerSnapshot = CustomerReadSnapshot()
+                customerCursor = 0; customerSyncedAt = nil
+                customerAPIAvailable = false; customerOvernightCovered = false
+                selectedBookID = nil
+                clearSessionPermissions()
+                restorePreferredBook(for: verifiedAccount)
             }
+            await refresh()
+            await refreshCustomer()
+            await refreshAllTestWriteCapabilities()
         } catch let error as CloudAPIError where error.status == 401 || error.status == 403 {
+            guard accessToken == token, sessionVerificationPending else { return }
             if let cached = cachedProfile() {
                 try? cache?.erase(account: cached.account.username)
             }
@@ -728,24 +809,528 @@ final class LedgerViewModel: ObservableObject {
             reset()
             errorMessage = error.localizedDescription
         } catch {
-            // Network errors keep the last *previously verified* account and
-            // book list accessible offline, but never grant new permissions.
-            guard let profile = cachedProfile() else {
-                reset()
+            guard accessToken == token, sessionVerificationPending else { return }
+            if account == nil {
                 errorMessage = "云端核验失败：\(error.localizedDescription)"
-                return
+            } else {
+                isUsingCachedAuthorization = true
+                errorMessage = "离线，显示上次授权的本机账本；联网后自动核验"
             }
-            accessToken = token
-            account = profile.account
-            books = profile.books.filter(\.isAvailable)
-            isUsingCachedAuthorization = true
-            restorePreferredBook(for: profile.account)
-            errorMessage = "无法连接服务器，显示上次授权的离线缓存：\(error.localizedDescription)"
         }
     }
 
+    func refreshSessionIfNeeded() async {
+        if sessionVerificationPending { await restoreSession() }
+        // A failed startup capability fetch must not strand pending plans
+        // or inventory until the user manually enters a page.
+        refreshLocalWriteStatus()
+        if localPendingCount > 0, !sessionVerificationPending, !isUsingCachedAuthorization,
+           !localWriteSyncBusy, !isBusy, !isCustomerBusy, ledgerPermission == nil {
+            await refreshAllTestWriteCapabilities()
+        }
+        requestLocalWriteSync()
+    }
+
+    /// The worker belongs to the account-scoped model, not to a page.
+    /// Only explicitly saved new drafts are eligible; older drafts do not
+    /// become new orders on upgrade. All writes use the existing atomic API.
+    func refreshLocalWriteStatus() {
+        guard let user = account, let book = selectedBookID else {
+            localPendingCount = 0
+            return
+        }
+        do {
+            let store = try PurchaseWorkspaceStore()
+            let drafts = try store.load(account: user.username, bookID: book)
+            // Confirmed is persisted only after exact server receipt/readback.
+            // If termination interrupted the subsequent unlink, remove ONLY
+            // that matching, already-confirmed CREATE request; no cloud write.
+            if !localWriteSyncBusy, !isLedgerV33Busy,
+               let pending = try TXLedgerV33Store.load(user.username, book),
+               pending.feature == "purchase_pending_v63", pending.localDispatchState == nil,
+               pending.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true,
+               drafts.contains(where: {
+                   $0.confirmsPlanOperation(id: pending.body.operation_id, account: user.username,
+                       bookID: book, date: pending.body.date)
+               }) {
+                try TXLedgerV33Store.clear(pending)
+            }
+            var count = 0
+            for draft in drafts where draft.autoSyncRequested == true && draft.localPlanConfirmed != true {
+                if try store.attempt(id: draft.id, account: user.username, bookID: book)?.phase != .confirmed { count += 1 }
+            }
+            count += try TXBusinessV2Outbox().queued(account: user.username, book: book).count
+            count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
+            let activeHistory = try TXLedgerV33Store.load(user.username, book)
+            if activeHistory?.localDispatchState != nil { count += 1 }
+            count += try TXMasterCreationQueue.load(user.username, book).filter {
+                $0.body.operation_id != activeHistory?.body.operation_id
+            }.count
+            if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book),
+               transfer.localDispatchState != nil, transfer.phase != .confirmed { count += 1 }
+            localPendingCount = count
+            if count == 0 && !localWriteSyncBusy { localWriteSyncIssue = nil }
+        } catch {
+            localWriteSyncIssue = "本机待同步队列读取失败，保留原记录：" + error.localizedDescription
+        }
+    }
+
+    func requestLocalWriteSync() {
+        refreshLocalWriteStatus()
+        guard localPendingCount > 0, localWriteWorkerID == nil, !restoring, !sessionVerificationPending,
+              !isUsingCachedAuthorization, !isBusy, !isCustomerBusy,
+              !isPurchaseCommitBusy, !isBusinessCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
+              let user = account, let book = selectedBook, let token = accessToken,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: user) else { return }
+        let worker = UUID()
+        localWriteWorkerID = worker
+        localWriteSyncBusy = true
+        Task { @MainActor in
+            @MainActor func sameScope() -> Bool {
+                self.localWriteWorkerID == worker && self.accessToken == token &&
+                self.account?.username == user.username && self.selectedBookID == book.id &&
+                !self.isUsingCachedAuthorization
+            }
+            defer {
+                if self.localWriteWorkerID == worker {
+                    self.localWriteWorkerID = nil
+                    self.localWriteSyncBusy = false
+                    self.refreshLocalWriteStatus()
+                    self.localWriteSyncRevision += 1
+                }
+            }
+            do {
+                let store = try PurchaseWorkspaceStore()
+                let businessOutbox = try TXBusinessV2Outbox()
+                var visited = Set<String>()
+                var visitedBusiness = Set<String>()
+                var visitedInventory = Set<String>()
+                var visitedHistory = Set<String>()
+                var visitedSettlement = Set<String>()
+                while sameScope() {
+                    if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book.id),
+                       transfer.localDispatchState != nil, transfer.phase != .confirmed,
+                       !visitedSettlement.contains(transfer.proposal.id) {
+                        visitedSettlement.insert(transfer.proposal.id)
+                        do {
+                            try await self.syncLocalSettlement(transfer, token: token)
+                        } catch {
+                            if sameScope() { self.localWriteSyncIssue = "结算 " + transfer.proposal.date + "：原登记请求已保留，" + error.localizedDescription }
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        continue
+                    }
+                    if let history = try TXLedgerV33Store.load(user.username, book.id),
+                       history.localDispatchState != nil,
+                       !visitedHistory.contains(history.body.operation_id) {
+                        visitedHistory.insert(history.body.operation_id)
+                        do {
+                            try await self.syncLocalHistory(history)
+                        } catch {
+                            if sameScope() {
+                                self.localWriteSyncIssue = (history.localMasterEligible ? "基础资料" : "历史记录 " + history.body.date) +
+                                    "：已保存本机，" + error.localizedDescription
+                            }
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        // Do not prepare dependent business while a master
+                        // request has an unresolved outcome. Keep all drafts.
+                        if history.localMasterEligible, sameScope(),
+                           try TXLedgerV33Store.load(user.username, book.id) != nil { break }
+                        continue
+                    }
+                    // Promote one never-sent creation at a time. The existing
+                    // transaction lock owns the exact request after promotion.
+                    if let next = try TXMasterCreationQueue.load(user.username, book.id).first {
+                        guard try TXLedgerV33Store.load(user.username, book.id) == nil else { break }
+                        do { try await self.promoteMasterCreation(next, token: token) }
+                        catch {
+                            if sameScope() { self.localWriteSyncIssue = "基础资料：已保存本机，" + error.localizedDescription }
+                            break
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        continue
+                    }
+                    let candidates = try store.load(account: user.username, bookID: book.id)
+                    guard let draft = candidates.first(where: {
+                        $0.autoSyncRequested == true && $0.localPlanConfirmed != true && !visited.contains($0.id)
+                    }) else {
+                        guard let intent = try businessOutbox.queued(account: user.username, book: book.id)
+                            .first(where: { !visitedBusiness.contains($0.scope.id) }) else {
+                            guard let date = try TXInventoryLocalSyncStore.dates(account: user.username, book: book.id)
+                                .first(where: { !visitedInventory.contains($0) }) else { break }
+                            visitedInventory.insert(date)
+                            do {
+                                try await self.syncLocalInventory(date: date, account: user, book: book, token: token)
+                            } catch {
+                                if sameScope() { self.localWriteSyncIssue = "库存 " + date + "：已保存本机，" + error.localizedDescription }
+                            }
+                            if sameScope() { self.localInventorySyncRevision += 1 }
+                            continue
+                        }
+                        visitedBusiness.insert(intent.scope.id)
+                        do {
+                            try await self.syncQueuedBusiness(intent, outbox: businessOutbox, token: token)
+                        } catch {
+                            if sameScope() { self.localWriteSyncIssue = "营业 " + intent.scope.date + " " + intent.scope.storeName + "：已保存本机，" + error.localizedDescription }
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
+                        continue
+                    }
+                    visited.insert(draft.id)
+                    if try store.attempt(id: draft.id, account: user.username, bookID: book.id)?.phase == .confirmed { continue }
+                    do {
+                        if draft.localPlanOnly == true {
+                            try await self.syncLocalPlan(draft, store: store, account: user, book: book, token: token)
+                        } else {
+                            try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token)
+                        }
+                    } catch {
+                        if sameScope() { self.localWriteSyncIssue = "采购 " + draft.date + " " + draft.buyerName + "：已保存本机，" + error.localizedDescription }
+                    }
+                    if sameScope() { self.localWriteSyncRevision += 1 }
+                }
+            } catch {
+                if sameScope() { self.localWriteSyncIssue = error.localizedDescription }
+            }
+        }
+    }
+
+    /// Durable local save independent of any network request. Initial
+    /// source revisions are bound only if absent; stale edits remain conflicts.
+    func enqueueLocalBusiness(_ draft: TXBusinessV2LocalDraft, scope: TXBusinessV2EditorScope) throws {
+        guard scope.permits(account, selectedBook),
+              BusinessCollectorDraftPolicy.validClock(draft.start),
+              BusinessCollectorDraftPolicy.validClock(draft.end), draft.start != draft.end,
+              (1...12).contains(draft.collectors.count),
+              Set(draft.collectors.map(\.partner)).count == draft.collectors.count,
+              draft.collectors.allSatisfy({ line in
+                  !line.partner.isEmpty && localEntryPartners.contains(where: { $0.id == line.partner })
+              }) else { throw BusinessAtomicError.invalidDraft }
+        guard localEntryStores.contains(where: { $0.id == scope.storeID && $0.name == scope.storeName }) else {
+            throw BusinessAtomicError.invalidDraft
+        }
+        let expense = try BusinessCollectorDraftPolicy.cents(draft.expense, label: "日常开销")
+        guard (expense == 0 && draft.payer.isEmpty) || localEntryPartners.contains(where: { $0.id == draft.payer }) else {
+            throw BusinessAtomicError.invalidDraft
+        }
+        _ = try BusinessCollectorDraftPolicy.cents(draft.opening, label: "开摊库存")
+        _ = try BusinessCollectorDraftPolicy.cents(draft.closing, label: "收摊库存")
+        for line in draft.collectors {
+            for channel in line.channels {
+                _ = try BusinessCollectorDraftPolicy.cents(channel.natural, label: "收款")
+                if line.replaceFollowing && !channel.morning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    _ = try BusinessCollectorDraftPolicy.cents(channel.morning, label: "凌晨收款")
+                }
+            }
+        }
+        try TXBillPlanStore.requireNoPlan(scope)
+        guard try TXBillV3Outbox().load(scope) == nil,
+              !(try BusinessLocalDraftStore.loadChecked(account: scope.account, bookID: scope.book))
+                .contains(where: { $0.date == scope.date && $0.storeID == scope.storeID }) else {
+            throw BusinessAtomicError.locked
+        }
+        let outbox = try TXBusinessV2Outbox()
+        guard try outbox.load(scope) == nil, try outbox.queued(scope) == nil else { throw BusinessAtomicError.locked }
+        try TXBusinessV2DraftStore.save(draft, scope: scope)
+        try outbox.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: draft))
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+    }
+
+    func cancelQueuedBusiness(_ intent: TXBusinessV2QueuedIntent) throws {
+        guard !localWriteSyncBusy, intent.scope.permits(account, selectedBook) else { throw BusinessAtomicError.locked }
+        try TXBusinessV2Outbox().removeQueued(intent, verified: false)
+        localWriteSyncRevision += 1
+    }
+
+    private func syncQueuedBusiness(_ intent: TXBusinessV2QueuedIntent, outbox: TXBusinessV2Outbox,
+                                    token: String) async throws {
+        let scope = intent.scope
+        guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
+        if let original = try outbox.load(scope) {
+            // Crash/timeout after reservation: only GET, never a new POST.
+            try await recoverBusinessV2(original)
+        } else {
+            try await freshBusinessV2(scope, token: token)
+            guard let user = account, let book = selectedBook,
+                  businessV2Scope(scope, token: token), try outbox.queued(scope) == intent else {
+                throw BusinessAtomicError.scope
+            }
+            var draft = intent.draft
+            // Only authoritative master rows can enter a prepared request.
+            guard snapshot.testStores.contains(where: { $0.id == scope.storeID && $0.name == scope.storeName }),
+                  draft.collectors.allSatisfy({ line in snapshot.testPartners.contains(where: { $0.id == line.partner }) }),
+                  draft.payer.isEmpty || snapshot.testPartners.contains(where: { $0.id == draft.payer }) else {
+                throw CloudAPIError(status: 409, message: "依赖的位置或合伙人尚未同步，或已变更；本机营业保留")
+            }
+            let sources = Array(customerSnapshot.events.values)
+            for index in draft.collectors.indices {
+                let pair = try TXBusinessV2DraftPolicy.sources(sources, date: scope.date, partner: draft.collectors[index].partner)
+                _ = draft.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+            }
+            let prepared = try TXBusinessV2DraftPolicy.prepare(draft, scope: scope, account: user, book: book,
+                records: Array(snapshot.records.values), events: sources)
+            let request = TXBusinessV2Immutable(scope: scope, prepared: prepared)
+            try await submitBusinessV2(request, draft: draft)
+        }
+        guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
+        try outbox.removeQueued(intent, verified: true)
+    }
+
+    /// Only the original confirmed-by-user single-transfer registration is
+    /// dispatched once. Unknown results use GET; no auto-generated transfer.
+    func cancelUnsentSettlement(_ proposal: TXSettlementLocalPreparation) {
+        guard !localWriteSyncBusy, !isSettlementCommitBusy,
+              account?.username.lowercased() == proposal.account.lowercased(),
+              selectedBookID?.lowercased() == proposal.bookID.lowercased() else { return }
+        do {
+            try TXSettlementCommitStore().removeUnsent(proposal)
+            localWriteSyncIssue = nil
+            localWriteSyncRevision += 1
+            refreshLocalWriteStatus()
+        } catch { localWriteSyncIssue = error.localizedDescription }
+    }
+
+    private func syncLocalSettlement(_ original: TXSettlementCommitAttempt, token: String) async throws {
+        let p = original.proposal
+        @MainActor func scoped() -> Bool {
+            accessToken == token && account?.username.lowercased() == p.account.lowercased() &&
+                selectedBookID?.lowercased() == p.bookID.lowercased() && v34LocalCandidate
+        }
+        guard scoped(), original.localDispatchState != nil, original.localDispatchValid else {
+            throw TXSettlementAtomicError.scope
+        }
+        let store = try TXSettlementCommitStore()
+        var attempt = original
+        let receipt: TXSettlementCommitReceipt
+        if attempt.localDispatchState == "ready" {
+            let before = lastSyncAt
+            await refresh()
+            guard scoped(), errorMessage == nil, let after = lastSyncAt, before == nil || after > before!,
+                  !v33HasPending, TXSettlementCommitReadback.original(p, in: snapshot),
+                  let saved = try store.load(account: p.account, book: p.bookID),
+                  saved.localDispatchState == "ready", saved.proposal == p else {
+                throw TXSettlementAtomicError.stale
+            }
+            attempt.localDispatchState = "sending"
+            attempt.updatedAt = Date()
+            try store.save(attempt)
+            receipt = try await commitSettlement(p)
+        } else if let saved = attempt.receipt {
+            receipt = saved
+        } else {
+            guard let found = try await findSettlementOperation(p) else {
+                throw TXSettlementAtomicError.unknown
+            }
+            receipt = found
+        }
+        guard scoped(), receipt.matches(p) else { throw TXSettlementAtomicError.invalidReceipt }
+        attempt.phase = .accepted
+        attempt.receipt = receipt
+        attempt.updatedAt = Date()
+        try store.save(attempt)
+        await refresh()
+        guard scoped() else { throw TXSettlementAtomicError.scope }
+        if errorMessage == nil, TXSettlementCommitReadback.assessment(p, receipt: receipt, snap: snapshot, cursor: currentCursor) == .waitingForSync {
+            await refresh(forceFull: true)
+        }
+        guard scoped() else { throw TXSettlementAtomicError.scope }
+        let assessment = TXSettlementCommitReadback.assessment(p, receipt: receipt, snap: snapshot, cursor: currentCursor)
+        guard assessment == .verified else { throw CloudAPIError(status: 0, message: assessment.explanation) }
+        attempt.phase = .confirmed
+        attempt.localDispatchState = nil
+        attempt.updatedAt = Date()
+        try store.save(attempt)
+    }
+
+    private func syncLocalInventory(date: String, account user: Account, book: CloudBook, token: String) async throws {
+        guard accessToken == token, account?.username == user.username, selectedBookID == book.id,
+              cachedV33Allows("inventory_auto") else { throw TXSettlementAtomicError.unavailable }
+        let scope = [user.username, book.id, date].joined(separator: "|")
+        let result: String
+        if let pending = try TXLedgerV33Store.load(user.username, book.id) {
+            guard pending.feature == "inventory", pending.scope == scope else { throw TXSettlementAtomicError.locked }
+            // The automatic worker only queries the original operation.
+            result = try await v33Run(pending, recovering: true, automatic: true, queryOnly: true)
+        } else {
+            let stocks = try TXInventory094DraftStore.load(scope: scope)
+            let prices = try TXInventory095PriceStore.load(scope: scope)
+            if stocks.isEmpty && prices.isEmpty {
+                try TXInventoryLocalSyncStore.set(date: date, account: user.username, book: book.id, pending: false)
+                return
+            }
+            let before = lastSyncAt
+            await refresh()
+            guard accessToken == token, account?.username == user.username, selectedBookID == book.id,
+                  errorMessage == nil, let after = lastSyncAt, before == nil || after > before!
+            else { throw TXSettlementAtomicError.stale }
+            result = await v33SubmitInventory(date: date, automatic: true, expectedScope: scope, expectedCursor: currentCursor)
+        }
+        guard result == "服务端提交成功，已同步核对全部变更记录" else {
+            throw CloudAPIError(status: 0, message: result)
+        }
+        guard accessToken == token, account?.username == user.username, selectedBookID == book.id else {
+            throw TXSettlementAtomicError.scope
+        }
+        if try TXInventory094DraftStore.load(scope: scope).isEmpty,
+           try TXInventory095PriceStore.load(scope: scope).isEmpty {
+            try TXInventoryLocalSyncStore.set(date: date, account: user.username, book: book.id, pending: false)
+        } else {
+            throw CloudAPIError(status: 409, message: "部分库存草稿仍待核对，未覆盖异常商品")
+        }
+    }
+
+    /// Local plan creation is a separate intent, never a purchase order.
+    /// Keep the original device-owner authentication at the explicit save tap.
+    func enqueueLocalPurchasePlan(_ draft: PurchaseWorkspaceDraft) async throws {
+        guard let user = account, let book = selectedBook,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: user),
+              user.username.lowercased() == draft.account.lowercased(), book.id == draft.bookID,
+              UUID(uuidString: draft.id) != nil, BusinessDates.parse(draft.date) != nil,
+              (1...30).contains(draft.lines.count),
+              draft.lines.allSatisfy({ line in line.sourcePlanItemSyncID == nil &&
+                  localEntryFruits.contains(where: { fruit in fruit.id == line.fruitSyncID }) }) else {
+            throw TXSettlementAtomicError.scope
+        }
+        // Validate names as well as identities before recording the intention.
+        for line in draft.lines {
+            guard localEntryFruits.contains(where: { $0.id == line.fruitSyncID && $0.name == line.fruitName }) else {
+                throw TXSettlementAtomicError.stale
+            }
+        }
+        guard draft.buyerSyncID.isEmpty || localEntryPartners.contains(where: {
+            $0.id == draft.buyerSyncID && $0.name == draft.buyerName
+        }) else { throw TXSettlementAtomicError.stale }
+        _ = try PurchaseDraftPolicy.total(draft.lines)
+        if !book.name.hasPrefix("iOS_TEST_") {
+            try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后保存采购计划")
+        }
+        guard account?.username == user.username, selectedBookID == book.id,
+              PurchaseWorkspaceDraftPolicy.authorized(book: book, account: account) else {
+            throw TXSettlementAtomicError.scope
+        }
+        let store = try PurchaseWorkspaceStore()
+        guard try store.load(account: user.username, bookID: book.id).allSatisfy({ $0.id != draft.id }) else {
+            throw TXSettlementAtomicError.locked
+        }
+        var queued = draft
+        queued.localPlanOnly = true
+        queued.autoSyncRequested = true
+        try store.save(queued, account: user.username, bookID: book.id)
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+    }
+
+    private func syncLocalPlan(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
+                               account user: Account, book: CloudBook, token: String) async throws {
+        guard draft.localPlanOnly == true, draft.localPlanConfirmed != true,
+              account?.username == user.username, selectedBookID == book.id, accessToken == token else {
+            throw TXSettlementAtomicError.scope
+        }
+        if let pending = try TXLedgerV33Store.load(user.username, book.id) {
+            guard pending.feature == "purchase_pending_v63",
+                  pending.body.operation_id.lowercased() == draft.id.lowercased(),
+                  pending.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true else {
+                throw TXSettlementAtomicError.locked
+            }
+            let result = try await v33Run(pending, recovering: true)
+            guard result == "服务端提交成功，已同步核对全部变更记录" else {
+                throw CloudAPIError(status: 0, message: result)
+            }
+            return
+        }
+        // A reserved intent without its exact request cannot be rebuilt.
+        guard draft.localPlanStarted != true else { throw TXSettlementAtomicError.locked }
+        let before = lastSyncAt
+        await refresh()
+        guard account?.username == user.username, selectedBookID == book.id, accessToken == token,
+              errorMessage == nil, let after = lastSyncAt, before == nil || after > before!,
+              try store.load(account: user.username, bookID: book.id).first(where: { $0.id == draft.id }) == draft
+        else { throw TXSettlementAtomicError.stale }
+        let result = await v63SavePurchasePlan(draft, expectedCursor: currentCursor, queuedLocalPlan: true)
+        guard result == "服务端提交成功，已同步核对全部变更记录" else {
+            throw CloudAPIError(status: 0, message: result)
+        }
+    }
+
+    private func syncLocalPurchase(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
+                                   account user: Account, book: CloudBook, token: String) async throws {
+        @MainActor func requireScope() throws {
+            guard accessToken == token, account?.username == user.username,
+                  selectedBookID == book.id, !isUsingCachedAuthorization else { throw PurchaseAtomicError.scopeChanged }
+        }
+        try requireScope()
+        guard draft.localPlanOnly != true else { throw PurchaseAtomicError.staleDraft }
+        let existing = try store.attempt(id: draft.id, account: user.username, bookID: book.id)
+        var attempt: PurchaseCommitAttempt
+        let receipt: PurchaseCommitReceipt
+        if let existing {
+            if existing.phase == .confirmed { return }
+            attempt = existing
+            // Unknown outcome: only GET the original operation. No new POST.
+            if let saved = existing.receipt { receipt = saved }
+            else {
+                guard let found = try await findPurchaseCommit(existing.proposal) else {
+                    throw CloudAPIError(status: 0, message: "原采购提交结果尚未确认，请核对原操作")
+                }
+                receipt = found
+            }
+        } else {
+            let before = lastSyncAt
+            await refresh(forceFull: true)
+            try requireScope()
+            guard errorMessage == nil, let after = lastSyncAt, before == nil || after > before! else { throw PurchaseAtomicError.scopeChanged }
+            guard snapshot.testPartners.contains(where: { $0.id == draft.buyerSyncID && $0.name == draft.buyerName }),
+                  draft.lines.allSatisfy({ line in snapshot.testFruits.contains(where: {
+                      $0.id == line.fruitSyncID && $0.name == line.fruitName
+                  }) }) else {
+                throw CloudAPIError(status: 409, message: "依赖的商品或采购人尚未同步，或已变更；本机采购保留")
+            }
+            let events = Array(snapshot.records.values)
+            let review = PurchaseCloudReconcilePolicy.inspect(draft, events: events)
+            let additional = review.status == .potentialDuplicate &&
+                PurchasePlanCompletionPolicy.pendingSources(draft, events: events)
+            guard review.status == .absentFromLatestCloud || additional ||
+                  PurchaseCloudReconcilePolicy.allowsAdditionalOrder(draft, events: events) else {
+                throw CloudAPIError(status: 409, message: review.message)
+            }
+            await refreshPurchaseCommitCapabilities()
+            try requireScope()
+            guard let caps = purchaseCommitCapabilities, caps.eligible(book: book),
+                  try store.load(account: user.username, bookID: book.id).first(where: { $0.id == draft.id }) == draft,
+                  try store.attempt(id: draft.id, account: user.username, bookID: book.id) == nil else { throw PurchaseAtomicError.staleDraft }
+            let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)
+            guard caps.allows(book: book, proposal: proposal) else { throw PurchaseAtomicError.unsupported }
+            attempt = try store.reserve(proposal, account: user.username, bookID: book.id)
+            guard attempt.phase == .prepared else { throw PurchaseAtomicError.blockedByAttempt }
+            do { receipt = try await commitPurchase(proposal) }
+            catch {
+                attempt.phase = .unknown; attempt.updatedAt = Date()
+                try? store.updateAttempt(attempt, account: user.username, bookID: book.id)
+                throw error
+            }
+        }
+        attempt.phase = .accepted; attempt.receipt = receipt; attempt.updatedAt = Date()
+        try store.updateAttempt(attempt, account: user.username, bookID: book.id)
+        try requireScope()
+        await refresh()
+        try requireScope()
+        if errorMessage == nil, !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+            records: Array(snapshot.records.values)) {
+            await refresh(forceFull: true)
+            try requireScope()
+        }
+        guard errorMessage == nil, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+            records: Array(snapshot.records.values)) else {
+            throw CloudAPIError(status: 0, message: "原采购回执已保存，云端明细等待核对")
+        }
+        attempt.phase = .confirmed; attempt.updatedAt = Date()
+        try store.updateAttempt(attempt, account: user.username, bookID: book.id)
+    }
+
     func signIn(username: String, password: String) async {
-        guard !isBusy else { return }
+        guard !isBusy, !restoring else { return }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -772,7 +1357,7 @@ final class LedgerViewModel: ObservableObject {
 
     func selectBook(_ bookID: String) {
         guard !inlineLedgerEditing else { return }
-        guard !isBusy, !isCustomerBusy, books.contains(where: { $0.id == bookID && $0.isAvailable }), selectedBookID != bookID else { return }
+        guard !localWriteSyncBusy, !isBusy, !isCustomerBusy, books.contains(where: { $0.id == bookID && $0.isAvailable }), selectedBookID != bookID else { return }
         errorMessage = nil
         activateBook(bookID)
         // If an earlier refresh is in progress the user may press refresh
@@ -785,6 +1370,10 @@ final class LedgerViewModel: ObservableObject {
     }
 
     func refresh(forceFull: Bool = false) async {
+        if sessionVerificationPending {
+            await restoreSession()
+            return
+        }
         guard !isBusy, let token = accessToken,
               let book = selectedBookID, let username = account?.username else { return }
         isBusy = true
@@ -856,6 +1445,12 @@ final class LedgerViewModel: ObservableObject {
     }
 
     private func reset() {
+        sessionVerificationPending = false
+        startupLoading = false
+        localWriteWorkerID = nil
+        localWriteSyncBusy = false
+        localWriteSyncIssue = nil
+        localPendingCount = 0
         clearSessionPermissions()
         purchaseCommitError = nil
         inlinePurchaseEditing = false
@@ -893,7 +1488,7 @@ final class LedgerViewModel: ObservableObject {
     /// Independent customer cursor and database transaction. A 404 or
     /// missing feature never pretends that the source is synchronized.
     func refreshCustomer(forceFull: Bool = false) async {
-        guard !isCustomerBusy, let token = accessToken,
+        guard !sessionVerificationPending, !isCustomerBusy, let token = accessToken,
               let book = selectedBookID, let username = account?.username else { return }
         isCustomerBusy = true
         customerError = nil
@@ -962,8 +1557,10 @@ extension LedgerViewModel {
     private var v33Authorized: Bool { v34LocalCandidate }
     var v33HasPending: Bool {
         guard let name = account?.username, let book = selectedBookID else { return false }
-        do { return try TXLedgerV33Store.load(name, book) != nil }
-        catch { return true }
+        do {
+            if try TXLedgerV33Store.load(name, book) != nil { return true }
+            return try !TXMasterCreationQueue.load(name, book).isEmpty
+        } catch { return true }
     }
     func cachedV33Allows(_ feature: String) -> Bool {
         guard v33Authorized, accessToken != nil, selectedBookID != nil,
@@ -971,11 +1568,83 @@ extension LedgerViewModel {
         return cap.allows(feature, book: selectedBook)
     }
     func v33Capability(_ feature: String) async -> Bool { cachedV33Allows(feature) }
+    func cachedPurchaseFinanceV64(_ feature: String) -> Bool {
+        guard cachedV33Allows(feature), let cap = ledgerPermission else { return false }
+        return cap.allowsPurchaseFinanceV64(feature, book: selectedBook)
+    }
+
+    private func checkedPurchaseFinancePreviewV64(date: String, orderID: String,
+        feature: String, expectedScope: String) async throws -> TXPurchaseFinanceV64Preview {
+        guard cachedPurchaseFinanceV64(feature), !isUsingCachedAuthorization,
+              !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
+              lastSyncAt != nil, let token = accessToken, let book = selectedBookID,
+              expectedScope == (account?.username ?? "") + "|" + book,
+              let original = snapshot.records["purchase_order|" + orderID],
+              original.payload["date"]?.text == date else { throw TXSettlementAtomicError.scope }
+        let cursor = currentCursor
+        let result = try await api.purchaseFinancePreviewV64(token: token, bookID: book,
+            date: date, orderID: orderID, feature: feature)
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              cachedPurchaseFinanceV64(feature), !isUsingCachedAuthorization, errorMessage == nil,
+              !isBusy, !isLedgerV33Busy, !v33HasPending, !Task.isCancelled,
+              cursor == currentCursor, snapshot.records["purchase_order|" + orderID]?.rowVersion == original.rowVersion,
+              result.finance_proof.matches(snapshot, date: date) else { throw TXSettlementAtomicError.stale }
+        return result
+    }
+
+    private func purchaseProposalV64(_ body: TXLedgerV33Body, feature: String,
+                                    expectedScope: String) async throws -> TXLedgerV33Proposal {
+        let legacy = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+        guard cachedPurchaseFinanceV64(feature) else { return legacy }
+        guard try TXInventory094DraftStore.load(scope: expectedScope).isEmpty,
+              try TXInventory095PriceStore.load(scope: expectedScope).isEmpty else {
+            throw TXSettlementAtomicError.locked
+        }
+        let orderID = body.purchase_plan_edit?.order_sync_id ?? body.purchase_plan_delete?.order_sync_id ??
+            body.purchase_history?.order_sync_id ?? body.purchase_items?.order_sync_id
+        guard let orderID, let order = snapshot.records["purchase_order|" + orderID],
+              let original = TXFundDataAdapter.number(order.payload["total_cost"]),
+              let oldTotal = TXPurchaseHistoryLine.decimal(String(original), places: 2)
+        else { throw TXSettlementAtomicError.stale }
+        var invalidates = false
+        if let edit = body.purchase_plan_edit {
+            invalidates = edit.total != oldTotal
+        } else if body.purchase_plan_delete != nil {
+            invalidates = true
+        } else if let history = body.purchase_history {
+            guard let buyer = snapshot.records["partner|" + history.buyer_sync_id],
+                  let buyerID = AndroidNumericIdentity.exact(buyer.payload["id"]),
+                  let oldBuyer = AndroidNumericIdentity.exact(order.payload["buyer_id"]) else { throw TXSettlementAtomicError.stale }
+            invalidates = history.action == "delete" || history.total != oldTotal || buyerID != oldBuyer
+        } else if let items = body.purchase_items {
+            invalidates = items.total != oldTotal
+        } else { throw TXSettlementAtomicError.scope }
+        let preview = try await checkedPurchaseFinancePreviewV64(date: body.date, orderID: orderID,
+            feature: feature, expectedScope: expectedScope)
+        guard body.expected_cursor == currentCursor else { throw TXSettlementAtomicError.stale }
+        if let edit = body.purchase_plan_edit {
+            guard let source = preview.purchase_plan_edit, source.versions == edit.versions,
+                  edit.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+        }
+        if let target = body.purchase_plan_delete {
+            guard preview.purchase_plan_delete == target, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
+        }
+        if let items = body.purchase_items {
+            guard items.matches(snapshot, date: body.date) else { throw TXSettlementAtomicError.stale }
+        }
+        var next = body
+        next.finance_proof = preview.finance_proof
+        let proposal = TXLedgerV33Proposal(feature: feature, body: next, stockDrafts: [], priceDrafts: [],
+            financeInvalidates: invalidates)
+        guard proposal.matchesFeature else { throw TXSettlementAtomicError.scope }
+        return proposal
+    }
     var formalMasterCreationReason: String? {
         v33Authorized ? ledgerPermission?.formal_master_creation_reason_v63 : nil
     }
 
-    func v63SavePurchasePlan(_ draft: PurchaseWorkspaceDraft, expectedCursor: Int64) async -> String {
+    func v63SavePurchasePlan(_ draft: PurchaseWorkspaceDraft, expectedCursor: Int64,
+                             queuedLocalPlan: Bool = false) async -> String {
         do {
             guard cachedV33Allows("purchase_pending_v63"), currentCursor == expectedCursor,
                   !isBusy, !isLedgerV33Busy, !v33HasPending, errorMessage == nil,
@@ -986,7 +1655,8 @@ extension LedgerViewModel {
             let buyer = snapshot.records["partner|" + draft.buyerSyncID]
             guard existing.count <= 1, draft.buyerSyncID.isEmpty ||
                   buyer?.payload["name"]?.text == draft.buyerName else { throw TXSettlementAtomicError.stale }
-            var body = try v33Body(date: draft.date, lines: nil, allocations: nil)
+            var body = try v33Body(date: draft.date, lines: nil, allocations: nil,
+                operationID: queuedLocalPlan ? draft.id.lowercased() : nil)
             body.plan_sync_id = existing.first?.syncId
             body.plan_version = existing.first?.rowVersion ?? 0
             body.pending_lines = try draft.lines.map { line in
@@ -998,7 +1668,8 @@ extension LedgerViewModel {
                     unit: line.unit, unit_weight_jin: NSDecimalNumber(decimal: try PurchaseDraftPolicy.unitWeight(line.unitWeightJin)).stringValue,
                     estimated_amount: PurchaseDraftPolicy.display(try PurchaseDraftPolicy.subtotal(line)), remark: draft.remark)
             }
-            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []),
+                recovering: false, queuedLocalPlan: queuedLocalPlan ? draft : nil)
         } catch { return error.localizedDescription }
     }
     func v63EditPendingPlan(_ source: TXPendingPlanEditSourceV63, line: TXPendingPlanLineV63) async -> String {
@@ -1014,7 +1685,7 @@ extension LedgerViewModel {
             body.plan_sync_id = source.planID
             body.plan_version = source.planVersion
             body.pending_lines = [line]
-            return try await v33Run(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "purchase_pending_v63", body: body, stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
     /// nil means no verified eligibility. Never assume writable after a failed V60 preflight.
@@ -1046,12 +1717,12 @@ extension LedgerViewModel {
     }
 
     private func v33Body(date: String, lines: [TXLedgerV33Line]?,
-                         allocations: [TXLedgerV33Allocation]?) throws -> TXLedgerV33Body {
+                         allocations: [TXLedgerV33Allocation]?, operationID: String? = nil) throws -> TXLedgerV33Body {
         guard v33Authorized, lastSyncAt != nil, let name = account?.username,
               let book = selectedBookID, UUID(uuidString: book) != nil,
               BusinessDates.parse(date) != nil else { throw TXSettlementAtomicError.scope }
         return TXLedgerV33Body(protocol_version: 1, book_id: book, account: name,
-            operation_id: UUID().uuidString.lowercased(), device_id: try CloudAPI.scopedDeviceID(name),
+            operation_id: operationID ?? UUID().uuidString.lowercased(), device_id: try CloudAPI.scopedDeviceID(name),
             date: date, expected_cursor: currentCursor, lines: lines, allocations: allocations)
     }
     func v33SubmitInventory(date: String, automatic: Bool = false, expectedScope: String? = nil, expectedCursor: Int64? = nil) async -> String {
@@ -1060,8 +1731,15 @@ extension LedgerViewModel {
             let scope = [name, book, date].joined(separator: "|")
             guard !automatic || (expectedScope == scope && expectedCursor == currentCursor)
             else { throw TXSettlementAtomicError.stale }
-            let stocks = try TXInventory094DraftStore.load(scope: scope)
-            let prices = try TXInventory095PriceStore.load(scope: scope)
+            let allStocks = try TXInventory094DraftStore.load(scope: scope)
+            let allPrices = try TXInventory095PriceStore.load(scope: scope)
+            let report = TXInventory094Policy.evaluate(snapshot, date: date)
+            guard !report.hasGlobalIssues else { throw TXSettlementAtomicError.stale }
+            // Only exclude explicitly quarantined keys. Stale drafts on otherwise
+            // valid keys still fail normal revision validation. Receipt cleanup
+            // removes only the exact submitted drafts, not the quarantined ones.
+            let stocks = allStocks.filter { !report.quarantines($0) }
+            let prices = allPrices.filter { !report.quarantines($0) }
             let lines = try TXLedgerV33Policy.inventory(snapshot: snapshot, date: date, stocks: stocks, prices: prices)
             let p = TXLedgerV33Proposal(feature: "inventory",
                 body: try v33Body(date: date, lines: lines, allocations: nil),
@@ -1069,6 +1747,38 @@ extension LedgerViewModel {
             return try await v33Run(p, recovering: false, automatic: automatic)
         } catch { return error.localizedDescription }
     }
+    private func memberManagementScope(_ expected: String, token: String, book: String) -> Bool {
+        expected == (account?.username ?? "") + "|" + (selectedBookID ?? "") &&
+        account?.systemRole == "USER" && selectedBookID == book &&
+        selectedBook?.role == "OWNER" && !isUsingCachedAuthorization && accessToken == token
+    }
+
+    func canManageBookMembersV65(expectedScope: String) async -> Bool {
+        guard let token = accessToken, let book = selectedBookID,
+              memberManagementScope(expectedScope, token: token, book: book),
+              let capability = try? await api.memberManagementCapability(token: token, bookID: book),
+              memberManagementScope(expectedScope, token: token, book: book) else { return false }
+        return capability.allows(book)
+    }
+
+    func manageBookMemberV65(_ change: TXMemberManagementChange, expectedScope: String) async throws {
+        guard let token = accessToken, let book = selectedBookID, change.valid,
+              memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let cap = try await api.memberManagementCapability(token: token, bookID: book)
+        guard cap.allows(book), memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let before = try await api.bookMembers(token: token, bookID: book)
+        guard change.matchesBefore(before), memberManagementScope(expectedScope, token: token, book: book) else {
+            throw TXSettlementAtomicError.stale
+        }
+        // No automatic retry: a lost response may already have changed permissions.
+        try await api.manageBookMember(token: token, bookID: book, change: change)
+        guard memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let after = try await api.bookMembers(token: token, bookID: book)
+        guard change.matchesAfter(after), memberManagementScope(expectedScope, token: token, book: book) else {
+            throw TXSettlementAtomicError.stale
+        }
+    }
+
     func readBookMembers(expectedScope: String) async throws -> [TXBookMember] {
         guard !isUsingCachedAuthorization, let token = accessToken,
               let name = account?.username, let book = selectedBookID,
@@ -1081,6 +1791,9 @@ extension LedgerViewModel {
 
     func v36SubmitBasic(_ edit: TXBasicEdit, expectedScope: String) async -> String {
         do {
+            if edit.isCreation {
+                return try await enqueueMasterCreation(edit: edit, partner: nil, expectedScope: expectedScope)
+            }
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
                   edit.valid, errorMessage == nil, !isUsingCachedAuthorization, !isBusy,
                   !isLedgerV33Busy, !v33HasPending else { throw TXSettlementAtomicError.stale }
@@ -1095,7 +1808,7 @@ extension LedgerViewModel {
             }
             var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
             body.basic_edit = edit
-            return try await v33Run(.init(feature: edit.table == "partner" ? "basic_partner" : (edit.isCreation ? "basic_create" : "basic"), body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: feature, body: body, stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
     func v42SubmitManagement(delete: TXManagementDelete? = nil, rules: [TXManagementRule]? = nil,
@@ -1144,6 +1857,9 @@ extension LedgerViewModel {
     func v42SubmitLifecycle(partner: TXManagementPartnerCreate? = nil, ruleSet: [TXManagementRuleChange]? = nil,
                             expectedScope: String) async -> String {
         do {
+            if let partner, ruleSet == nil {
+                return try await enqueueMasterCreation(edit: nil, partner: partner, expectedScope: expectedScope)
+            }
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
                   cachedV33Allows(partner != nil ? "partner_create" : "rule_set"),
                   selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
@@ -1154,6 +1870,12 @@ extension LedgerViewModel {
                 body.partner_create = partner
             }
             if let ruleSet {
+                // A confirmation-only grant must never admit an edited group.
+                if !cachedV33Allows("rule_set_full") {
+                    guard cachedV33Allows("rule_center_confirm_v68"),
+                          TXProfitRuleReadout.confirmationRows(snapshot) == ruleSet
+                    else { throw TXSettlementAtomicError.scope }
+                }
                 let existing = Set(snapshot.records.values.filter { $0.tableName == "profit_rule" }.map(\.syncId))
                 guard TXManagementRuleChange.valid(ruleSet),
                       Set(ruleSet.filter { $0.expected_row_version > 0 }.map(\.id)) == existing,
@@ -1164,8 +1886,8 @@ extension LedgerViewModel {
                       }) else { throw TXSettlementAtomicError.stale }
                 body.rule_set = ruleSet
             }
-            return try await v33Run(.init(feature: partner == nil ? "rule_set" : "partner_create",
-                body: body, stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: partner == nil ? "rule_set" : "partner_create",
+                body: body, stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1182,8 +1904,8 @@ extension LedgerViewModel {
                   else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_history = target
-            return try await v33Run(.init(feature: "purchase_history", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_history", expectedScope: expectedScope)
+            return try await saveHistoryOrSubmit(proposal)
         } catch { return error.localizedDescription }
     }
 
@@ -1219,8 +1941,8 @@ extension LedgerViewModel {
             else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_linked_edit_v61 = target
-            return try await v33Run(.init(feature: "business_linked_edit_v61", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_linked_edit_v61", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1235,8 +1957,8 @@ extension LedgerViewModel {
             else { throw TXSettlementAtomicError.scope }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_unified_v59 = target
-            return try await v33Run(.init(feature: "business_unified_v59", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_unified_v59", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1251,8 +1973,8 @@ extension LedgerViewModel {
             else { throw TXSettlementAtomicError.scope }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_details_v58 = target
-            return try await v33Run(.init(feature: "business_details_v58", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_details_v58", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1267,8 +1989,8 @@ extension LedgerViewModel {
             else { throw TXSettlementAtomicError.scope }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_counts_v57 = target
-            return try await v33Run(.init(feature: "business_counts_v57", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_counts_v57", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1283,8 +2005,8 @@ extension LedgerViewModel {
                 else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_history = target
-            return try await v33Run(.init(feature: "business_history", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_history", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -1329,7 +2051,15 @@ extension LedgerViewModel {
               await v33Capability("purchase_plan_delete"),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
-        let target = try await api.v47PurchasePlanDeletePreview(token: token, bookID: book, date: date, orderID: orderID)
+        let target: TXPurchasePlanDeleteTarget
+        if cachedPurchaseFinanceV64("purchase_plan_delete") {
+            let preview = try await checkedPurchaseFinancePreviewV64(date: date, orderID: orderID,
+                feature: "purchase_plan_delete", expectedScope: expectedScope)
+            guard let value = preview.purchase_plan_delete else { throw TXSettlementAtomicError.invalidReceipt }
+            target = value
+        } else {
+            target = try await api.v47PurchasePlanDeletePreview(token: token, bookID: book, date: date, orderID: orderID)
+        }
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               target.order_sync_id == orderID, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
@@ -1343,8 +2073,8 @@ extension LedgerViewModel {
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_delete = target
-            return try await v33Run(.init(feature: "purchase_plan_delete", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_plan_delete", expectedScope: expectedScope)
+            return try await saveHistoryOrSubmit(proposal)
         } catch { return error.localizedDescription }
     }
 
@@ -1436,7 +2166,15 @@ extension LedgerViewModel {
               await v33Capability("purchase_plan_edit"),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
-        let target = try await api.v51PlanEditPreview(token: token, bookID: book, date: date, orderID: orderID)
+        let target: TXPurchasePlanEditTarget
+        if cachedPurchaseFinanceV64("purchase_plan_edit") {
+            let preview = try await checkedPurchaseFinancePreviewV64(date: date, orderID: orderID,
+                feature: "purchase_plan_edit", expectedScope: expectedScope)
+            guard let value = preview.purchase_plan_edit else { throw TXSettlementAtomicError.invalidReceipt }
+            target = value
+        } else {
+            target = try await api.v51PlanEditPreview(token: token, bookID: book, date: date, orderID: orderID)
+        }
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               target.order_sync_id == orderID, target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
@@ -1450,8 +2188,8 @@ extension LedgerViewModel {
                   target.matches(snapshot) else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.purchase_plan_edit = target
-            return try await v33Run(.init(feature: "purchase_plan_edit", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: "purchase_plan_edit", expectedScope: expectedScope)
+            return try await saveHistoryOrSubmit(proposal)
         } catch { return error.localizedDescription }
     }
 
@@ -1471,8 +2209,8 @@ extension LedgerViewModel {
                     return "请先保存或核对本机库存、成本和零售价草稿，再修改采购历史"
                 }
             }
-            return try await v33Run(.init(feature: feature, body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            let proposal = try await purchaseProposalV64(body, feature: feature, expectedScope: expectedScope)
+            return try await saveHistoryOrSubmit(proposal)
         } catch { return error.localizedDescription }
     }
 
@@ -1523,14 +2261,269 @@ extension LedgerViewModel {
             return try await v33Run(p, recovering: false)
         } catch { return error.localizedDescription }
     }
+    /// Authenticate at the explicit Save action, not in the background.
+    /// Keep the exact cursor and row versions; never rebase a history edit.
+    private func enqueueLocalHistory(_ proposal: TXLedgerV33Proposal) async throws -> String {
+        guard proposal.localHistoryEligible, proposal.matchesFeature,
+              proposal.localDispatchState == nil,
+              let name = account?.username, let book = selectedBook, let token = accessToken,
+              proposal.body.account == name, proposal.body.book_id == book.id,
+              v33Authorized, !isBusy, !isLedgerV33Busy, !isSettlementCommitBusy,
+              !v33HasPending, currentCursor == proposal.body.expected_cursor else {
+            throw TXSettlementAtomicError.stale
+        }
+        let transfer = try TXSettlementCommitStore().load(account: name, book: book.id)
+        guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
+        if !book.name.hasPrefix("iOS_TEST_") {
+            try await TXFormalLedgerAccess.confirmFinance(reason: proposal.localMasterEligible ? "验证身份后保存基础资料" : "验证身份后保存历史记录修改")
+        }
+        guard accessToken == token, account?.username == name, selectedBookID == book.id,
+              v33Authorized, !isBusy, !isLedgerV33Busy, !isSettlementCommitBusy,
+              !v33HasPending, currentCursor == proposal.body.expected_cursor else {
+            throw TXSettlementAtomicError.stale
+        }
+        // A linked manual edit is authenticated locally, but both ledger and
+        // customer revisions must still be the ones used in its exact preview.
+        if let target = proposal.body.business_linked_edit_v61 {
+            guard cachedV33Allows("business_linked_edit_v61"), customerError == nil,
+                  customerOvernightCovered, customerAPIAvailable, !isCustomerBusy,
+                  target.source.matches(ledger: snapshot, customer: customerSnapshot,
+                    cursor: customerCursor, date: proposal.body.date) else { throw TXSettlementAtomicError.stale }
+        }
+        let latestTransfer = try TXSettlementCommitStore().load(account: name, book: book.id)
+        guard latestTransfer == nil || latestTransfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
+        var queued = proposal
+        queued.localDispatchState = "ready"
+        try TXLedgerV33Store.save(queued)
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+        return TXLedgerV33Proposal.localSavedMessage
+    }
+
+    private func saveHistoryOrSubmit(_ proposal: TXLedgerV33Proposal) async throws -> String {
+        if proposal.localHistoryEligible { return try await enqueueLocalHistory(proposal) }
+        // Finance-proof and other protected operations keep the old path.
+        return try await v33Run(proposal, recovering: false)
+    }
+
+    // Admission to the local queue is not admission to the server. Retain
+    // device-owner confirmation, and require the live capability at dispatch.
+    func canQueueMasterCreation(_ feature: String) -> Bool {
+        guard ["basic_create", "partner_create"].contains(feature), cachedV33Allows(feature),
+              !isUsingCachedAuthorization, let name = account?.username, let book = selectedBookID,
+              lastSyncAt != nil, !isSettlementCommitBusy else { return false }
+        do {
+            let transfer = try TXSettlementCommitStore().load(account: name, book: book)
+            guard transfer == nil || transfer?.phase == .confirmed else { return false }
+            if let active = try TXLedgerV33Store.load(name, book) {
+                guard active.localMasterEligible, active.localDispatchState != nil else { return false }
+            }
+            return try TXMasterCreationQueue.load(name, book).count < 200
+        } catch { return false }
+    }
+
+    private func enqueueMasterCreation(edit: TXBasicEdit?, partner: TXManagementPartnerCreate?,
+                                       expectedScope: String) async throws -> String {
+        let feature = partner == nil ? "basic_create" : "partner_create"
+        guard (edit != nil) != (partner != nil), let name = account?.username,
+              let book = selectedBook, let token = accessToken,
+              expectedScope == name + "|" + book.id, canQueueMasterCreation(feature),
+              edit.map({ $0.valid && $0.isCreation }) ?? true,
+              partner?.valid ?? true else { throw TXSettlementAtomicError.scope }
+        var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
+        body.basic_edit = edit; body.partner_create = partner
+        var intent = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+        intent.localDispatchState = "ready"
+        guard let key = TXMasterCreationQueue.key(intent) else { throw TXSettlementAtomicError.scope }
+        if !book.name.hasPrefix("iOS_TEST_") {
+            try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后保存基础资料")
+        }
+        guard accessToken == token, account?.username == name, selectedBookID == book.id,
+              canQueueMasterCreation(feature), snapshot.versions[key] == nil else { throw TXSettlementAtomicError.stale }
+        if let active = try TXLedgerV33Store.load(name, book.id) {
+            guard active.body.basic_edit?.sync_id != edit?.sync_id || edit == nil,
+                  active.body.partner_create?.sync_id != partner?.sync_id || partner == nil else {
+                throw TXSettlementAtomicError.locked
+            }
+        }
+        try TXMasterCreationQueue.append(intent)
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+        return TXLedgerV33Proposal.localSavedMessage
+    }
+
+    private func promoteMasterCreation(_ intent: TXLedgerV33Proposal, token: String) async throws {
+        let name = intent.body.account, book = intent.body.book_id
+        guard let key = TXMasterCreationQueue.key(intent), accessToken == token,
+              account?.username == name, selectedBookID == book,
+              !isUsingCachedAuthorization, try TXLedgerV33Store.load(name, book) == nil else {
+            throw TXSettlementAtomicError.scope
+        }
+        let before = lastSyncAt
+        await refresh()
+        guard accessToken == token, account?.username == name, selectedBookID == book,
+              !isUsingCachedAuthorization, errorMessage == nil, let after = lastSyncAt,
+              before == nil || after > before!, snapshot.versions[key] == nil,
+              try TXLedgerV33Store.load(name, book) == nil,
+              let head = try TXMasterCreationQueue.load(name, book).first,
+              TXMasterCreationQueue.sameCreation(head, intent) else { throw TXSettlementAtomicError.stale }
+        let transfer = try TXSettlementCommitStore().load(account: name, book: book)
+        guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
+        // Bind the fresh cursor only once, for a never-sent creation intent.
+        var body = try v33Body(date: intent.body.date, lines: nil, allocations: nil,
+                              operationID: intent.body.operation_id)
+        body.basic_edit = intent.body.basic_edit; body.partner_create = intent.body.partner_create
+        var active = TXLedgerV33Proposal(feature: intent.feature, body: body, stockDrafts: [], priceDrafts: [])
+        active.localDispatchState = "ready"
+        guard TXMasterCreationQueue.sameCreation(intent, active) else { throw TXSettlementAtomicError.storage }
+        try TXLedgerV33Store.save(active)
+        try TXMasterCreationQueue.acknowledgePromotion(active)
+    }
+
+    private func syncLocalHistory(_ proposal: TXLedgerV33Proposal) async throws {
+        try TXMasterCreationQueue.acknowledgePromotion(proposal)
+        let result: String
+        switch proposal.localDispatchState {
+        case "ready":
+            result = try await v33Run(proposal, recovering: false, dispatchLocalHistory: true)
+        case "sending":
+            result = try await v33Run(proposal, recovering: true, queryOnly: true)
+        case "rejected":
+            throw CloudAPIError(status: 409, message: "服务器已拒绝原修改，请核对后取消待同步修改")
+        default: throw TXSettlementAtomicError.scope
+        }
+        guard result == "服务端提交成功，已同步核对全部变更记录" else {
+            throw CloudAPIError(status: 0, message: result)
+        }
+    }
+
+    // Pending directory values are presentation-only, never inserted into the
+    // authoritative ledger snapshot or used as unallocated Android numeric IDs.
+    var pendingMasterDirectoryProposals: [TXLedgerV33Proposal] {
+        guard let name = account?.username, let book = selectedBookID else { return [] }
+        do {
+            let waiting = try TXMasterCreationQueue.load(name, book)
+            guard let active = try TXLedgerV33Store.load(name, book),
+                  active.localDispatchState != nil, active.localMasterEligible else { return waiting }
+            return [active] + waiting.filter { $0.body.operation_id != active.body.operation_id }
+        } catch { return [] }
+    }
+    var pendingMasterDirectoryProposal: TXLedgerV33Proposal? { pendingMasterDirectoryProposals.first }
+
+    func canCancelMasterCreation(_ p: TXLedgerV33Proposal) -> Bool {
+        guard !localWriteSyncBusy, !isLedgerV33Busy, let name = account?.username, let book = selectedBookID,
+              p.body.account == name, p.body.book_id == book else { return false }
+        do {
+            if let active = try TXLedgerV33Store.load(name, book), active.body.operation_id == p.body.operation_id {
+                return canCancelLocalHistory
+            }
+            return try TXMasterCreationQueue.load(name, book).contains {
+                TXMasterCreationQueue.sameCreation($0, p)
+            }
+        } catch { return false }
+    }
+
+    func cancelMasterCreation(_ p: TXLedgerV33Proposal) {
+        guard canCancelMasterCreation(p) else { return }
+        do {
+            if let active = try TXLedgerV33Store.load(p.body.account, p.body.book_id),
+               active.body.operation_id == p.body.operation_id {
+                cancelLocalHistory()
+                return
+            }
+            try TXMasterCreationQueue.cancelWaiting(p)
+            localWriteSyncRevision += 1
+            refreshLocalWriteStatus()
+            requestLocalWriteSync()
+        } catch { localWriteSyncIssue = error.localizedDescription }
+    }
+
+    // These lookups are used only by local entry forms, not finance/report
+    // adapters or cloud request builders. A confirmed row takes precedence.
+    private func localEntryLookups(_ table: String, confirmed: [TestLookup]) -> [TestLookup] {
+        guard let user = account?.username, let book = selectedBookID,
+              let selected = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: selected, account: account) else { return confirmed }
+        var result = confirmed
+        for proposal in pendingMasterDirectoryProposals {
+            if let pending = proposal.pendingCreationLookup(table: table, snapshot: snapshot, account: user, book: book),
+               !result.contains(where: { $0.id == pending.id }) { result.append(pending) }
+        }
+        return result.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+    }
+    var localEntryFruits: [TestLookup] { localEntryLookups("fruit", confirmed: snapshot.testFruits) }
+    var localEntryPartners: [TestLookup] { localEntryLookups("partner", confirmed: snapshot.testPartners) }
+    var localEntryStores: [TestLookup] { localEntryLookups("store", confirmed: snapshot.testStores) }
+
+    // Keep saved business drafts reachable even if the pending store creation
+    // is rejected or the user cancels it. This list never enables new entry.
+    func localBusinessRecoveryStores(date: String) -> [TestLookup] {
+        var values = localEntryLookups("store", confirmed: snapshot.allTestStores)
+        guard let user = account?.username, let book = selectedBookID,
+              let queued = try? TXBusinessV2Outbox().queued(account: user, book: book) else { return values }
+        for item in queued where item.scope.date == date {
+            if !values.contains(where: { $0.id == item.scope.storeID }) {
+                values.append(.init(id: item.scope.storeID, name: item.scope.storeName, localID: ""))
+            }
+        }
+        return values
+    }
+
+    func localEntryStoreHours(_ id: String) -> (start: String, end: String) {
+        if let account = account?.username, let book = selectedBookID,
+           let proposal = pendingMasterDirectoryProposals.first(where: {
+               $0.pendingCreationLookup(table: "store", snapshot: snapshot, account: account, book: book)?.id == id
+           }),
+           let edit = proposal.body.basic_edit, let start = edit.default_start_time, let end = edit.default_end_time {
+            return (start, end)
+        }
+        return TXBusinessEntryDefaults.hours(records: Array(snapshot.records.values), storeID: id)
+    }
+
+    var canCancelLocalHistory: Bool {
+        guard !localWriteSyncBusy, !isLedgerV33Busy, let name = account?.username,
+              let book = selectedBookID, let p = try? TXLedgerV33Store.load(name, book) else { return false }
+        return p.localDispatchState == "ready" || p.localDispatchState == "rejected"
+    }
+
+    func cancelLocalHistory() {
+        guard canCancelLocalHistory, let name = account?.username, let book = selectedBookID else { return }
+        do {
+            guard let p = try TXLedgerV33Store.load(name, book),
+                  p.localDispatchState == "ready" || p.localDispatchState == "rejected" else {
+                throw TXSettlementAtomicError.locked
+            }
+            try TXMasterCreationQueue.acknowledgePromotion(p)
+            try TXLedgerV33Store.clear(p)
+            localWriteSyncIssue = nil
+            localWriteSyncRevision += 1
+            refreshLocalWriteStatus()
+            requestLocalWriteSync()
+        } catch { localWriteSyncIssue = error.localizedDescription }
+    }
+
     func v33Recover() async -> String {
         do {
-            guard let name = account?.username, let book = selectedBookID,
-                  let p = try TXLedgerV33Store.load(name, book) else { return "没有待核对操作" }
+            guard let name = account?.username, let book = selectedBookID else { return "没有待核对操作" }
+            guard let p = try TXLedgerV33Store.load(name, book) else {
+                if try !TXMasterCreationQueue.load(name, book).isEmpty {
+                    requestLocalWriteSync()
+                    return "本机基础资料等待后台同步"
+                }
+                return "没有待核对操作"
+            }
+            if p.localDispatchState != nil {
+                guard !localWriteSyncBusy else { return "本机记录正在后台同步" }
+                try await syncLocalHistory(p)
+                refreshLocalWriteStatus()
+                localWriteSyncRevision += 1
+                return "服务端提交成功，已同步核对全部变更记录"
+            }
             return try await v33Run(p, recovering: true)
         } catch { return error.localizedDescription }
     }
-    private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false) async throws -> String {
+    private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false,
+                        queuedLocalPlan: PurchaseWorkspaceDraft? = nil, queryOnly: Bool = false,
+                        dispatchLocalHistory: Bool = false) async throws -> String {
         guard !isLedgerV33Busy, !isBusy, !isSettlementCommitBusy,
               !isBusinessCommitBusy, !isPurchaseCommitBusy, v33Authorized,
               let token = accessToken, let name = account?.username, let book = selectedBookID,
@@ -1539,9 +2532,32 @@ extension LedgerViewModel {
         }
         isLedgerV33Busy = true
         defer { isLedgerV33Busy = false }
-        func stillScoped() -> Bool {
+        @MainActor func stillScoped() -> Bool {
             self.accessToken == token && self.selectedBookID == book &&
                 self.account?.username == name && self.v33Authorized
+        }
+        if dispatchLocalHistory {
+            guard !recovering, p.localDispatchState == "ready",
+                  let stored = try TXLedgerV33Store.load(name, book), stored.localDispatchState == "ready",
+                  try TXLedgerV33Store.sameRequest(stored, p) else { throw TXSettlementAtomicError.locked }
+        } else if p.localDispatchState != nil {
+            guard recovering, queryOnly, p.localDispatchState == "sending",
+                  let stored = try TXLedgerV33Store.load(name, book), stored.localDispatchState == "sending",
+                  try TXLedgerV33Store.sameRequest(stored, p) else { throw TXSettlementAtomicError.locked }
+        }
+        // Only a previously authenticated, exact local CREATE intent can
+        // move the interactive authentication from network submit to local save.
+        let planStore = p.feature == "purchase_pending_v63" ? try PurchaseWorkspaceStore() : nil
+        let storedPlan = try planStore?.load(account: name, bookID: book).first {
+            $0.localPlanOnly == true && $0.id.lowercased() == p.body.operation_id.lowercased()
+        }
+        if let intent = queuedLocalPlan {
+            guard !recovering, storedPlan == intent, intent.localPlanStarted != true,
+                  intent.localPlanConfirmed != true, intent.autoSyncRequested == true,
+                  p.feature == "purchase_pending_v63",
+                  p.body.pending_lines?.allSatisfy({ $0.action == "create" }) == true else {
+                throw TXSettlementAtomicError.scope
+            }
         }
         let cap = try await api.v33Capabilities(token: token, bookID: book)
         let unusedDelete = p.feature == "basic_delete" && p.body.basic_delete != nil && p.body.basic_delete?.table != "partner" && cap.allows("basic_delete_unused_v62", book: selectedBook)
@@ -1550,7 +2566,8 @@ extension LedgerViewModel {
             (!storeStatus || cap.allows("store_status_v62", book: selectedBook)) &&
             (p.body.purchase_history?.action != "delete" || cap.allows("purchase_history_delete", book: selectedBook)) &&
             (p.body.pending_lines?.contains(where: { $0.action == "delete" }) != true || cap.allows("purchase_pending_delete_v63", book: selectedBook)) &&
-            (p.body.partner_version == nil || cap.allows("partner_exit_v63", book: selectedBook))
+            (p.body.partner_version == nil || cap.allows("partner_exit_v63", book: selectedBook)) &&
+            (p.body.finance_proof == nil || cap.allowsPurchaseFinanceV64(p.feature, book: selectedBook))
         // A prior pristine-test rename may be followed by new history. Allow
         // GET-only recovery even when the rename capability is no longer true.
         let partnerReadbackOnly = recovering && ["basic_partner", "basic_delete", "profit_rules", "partner_create", "rule_set", "purchase_history", "business_history", "business_restore", "purchase_plan_delete", "business_linked_delete", "business_linked_reentry", "purchase_plan_edit", "purchase_items", "purchase_inventory_items", "business_metadata"].contains(p.feature) && cap.scope == "iOS_TEST_" && TXTestBookAccess.isCandidate(selectedBook, account: account, offline: isUsingCachedAuthorization)
@@ -1567,29 +2584,37 @@ extension LedgerViewModel {
         let formalPurchaseReadbackOnly = recovering && (["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) || p.feature == "purchase_pending_v63") && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
+        let formalMasterEditReadbackOnly = recovering && queryOnly && p.localMasterEligible && p.feature == "basic" &&
+            cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
+            (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&
             cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || (selectedBook?.role == "EDITOR" && p.feature == "basic_create"))
         let formalLifecycleReadbackOnly = recovering && ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(p.feature) && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let storeStatusReadbackOnly = recovering && storeStatus && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly || formalMasterEditReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
-            if receipt == nil && (storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
+            if receipt == nil && (queryOnly || storedPlan != nil || p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "原操作尚未查到，保留原请求；禁止自动重发"
             }
             if receipt == nil && currentCursor != p.body.expected_cursor {
                 return "原操作尚未查到且云端版本已变化，保留锁和草稿；不可换新ID重复提交"
             }
         } else {
-            guard try TXLedgerV33Store.load(name, book) == nil else { throw TXSettlementAtomicError.locked }
+            if dispatchLocalHistory {
+                guard let stored = try TXLedgerV33Store.load(name, book), stored.localDispatchState == "ready",
+                      try TXLedgerV33Store.sameRequest(stored, p) else { throw TXSettlementAtomicError.locked }
+            } else {
+                guard try TXLedgerV33Store.load(name, book) == nil else { throw TXSettlementAtomicError.locked }
+            }
             guard currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
             if p.feature != "inventory" {
                 let transfer = try TXSettlementCommitStore().load(account: name, book: book)
                 guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
-                if cap.scope == "formal" {
+                if cap.scope == "formal" && queuedLocalPlan == nil && !dispatchLocalHistory {
                     if p.feature == "basic" { try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后修改正式账本基础资料") }
                     else { try await TXFormalLedgerAccess.confirmFinance() }
                     guard stillScoped(), currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
@@ -1638,7 +2663,26 @@ extension LedgerViewModel {
                       row.rowVersion == target.expected_row_version, row.payload["date"]?.text == p.body.date
                 else { throw TXSettlementAtomicError.stale }
             }
-            try TXLedgerV33Store.save(p)
+            if let proof = p.body.finance_proof {
+                guard proof.matches(snapshot, date: p.body.date), currentCursor == p.body.expected_cursor,
+                      selectedBook?.role == "OWNER" else { throw TXSettlementAtomicError.stale }
+            }
+            if var intent = queuedLocalPlan, let planStore {
+                guard stillScoped(), try planStore.load(account: name, bookID: book).first(where: { $0.id == intent.id }) == intent else {
+                    throw TXSettlementAtomicError.stale
+                }
+                // Persist the uncertainty barrier before the original outbox.
+                // A crash in this narrow gap holds the intent, never rebuilds it.
+                intent.localPlanStarted = true
+                try planStore.save(intent, account: name, bookID: book)
+            }
+            if dispatchLocalHistory {
+                var sending = p
+                sending.localDispatchState = "sending"
+                try TXLedgerV33Store.save(sending)
+            } else {
+                try TXLedgerV33Store.save(p)
+            }
         }
         if receipt == nil {
             guard writeAllowed else { return "原操作暂未查到且改名权限已关闭，保留原操作，不重新提交" }
@@ -1653,7 +2697,15 @@ extension LedgerViewModel {
                 // A definitive server rejection, followed by a lookup of the
                 // same operation, can unlock; do not unlock on network errors.
                 if stillScoped(), try await api.v33Operation(token: token, proposal: p) == nil {
-                    try TXLedgerV33Store.clear(p)
+                    if p.localDispatchState != nil {
+                        // Only a definitive rejected POST and negative lookup
+                        // allow cancellation; transport failures stay locked.
+                        if [400, 403, 409, 422].contains(error.status) {
+                            var rejected = p
+                            rejected.localDispatchState = "rejected"
+                            try TXLedgerV33Store.save(rejected)
+                        }
+                    } else if storedPlan == nil { try TXLedgerV33Store.clear(p) }
                 }
                 throw error
             } catch { throw error }
@@ -1682,6 +2734,13 @@ extension LedgerViewModel {
             let prices = try TXInventory095PriceStore.load(scope: p.scope)
             try TXInventory094DraftStore.save(stocks.filter { !p.stockDrafts.contains($0) }, scope: p.scope)
             try TXInventory095PriceStore.save(prices.filter { !p.priceDrafts.contains($0) }, scope: p.scope)
+        }
+        if var intent = storedPlan, let planStore {
+            // Save completed state BEFORE clearing the immutable request.
+            // A crash cannot turn the same confirmed plan into a new upload.
+            intent.localPlanStarted = true
+            intent.localPlanConfirmed = true
+            try planStore.save(intent, account: name, bookID: book)
         }
         try TXLedgerV33Store.clear(p)
         return "服务端提交成功，已同步核对全部变更记录"

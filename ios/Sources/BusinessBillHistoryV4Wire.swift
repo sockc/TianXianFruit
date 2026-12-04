@@ -1,5 +1,12 @@
 import Foundation
 
+struct TXHistoryBillViewScope: Equatable {
+    let account: String
+    let bookID: String
+    let recordID: String
+    let generation: UUID
+}
+
 struct TXHistoryBillV4Capabilities: Decodable {
     let version: Int
     let feature: String
