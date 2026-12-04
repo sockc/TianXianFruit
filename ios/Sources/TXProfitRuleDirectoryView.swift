@@ -142,13 +142,13 @@ struct TXProfitRuleDirectoryView: View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")
-                Text(canEdit ? (historicalRatiosOnly ? "历史日期须有完整已保存利润分配。仅修改默认比例，保留原资金中心；新未分配日期使用新比例。" : "整组修改默认比例，合计100%，只选择一个资金中心。") : "当前默认比例只读；未获得授权或历史分配尚不完整。")
+                Text(canEdit ? (historicalRatiosOnly ? "历史日期须有完整已保存利润分配。仅修改默认比例，保留原资金中心；新未分配日期使用新比例。" : "整组修改默认比例，合计100%，只选择一个资金中心。") : (canManageRules ? "可通过整组规则管理调整比例、增删规则；历史分配及原资金中心受保护。" : "当前默认比例只读；未获得授权或历史分配尚不完整。"))
                     .font(.caption).foregroundColor(.secondary)
                 if canEdit && !editing {
                     Button("修改利润比例", action: openEditor)
                 }
                 if canManageRules && !editing {
-                    Button("新增／删除规则") { lifecycleEditing = true }
+                    Button("管理利润规则（比例、新增、删除）") { lifecycleEditing = true }
                 } else if !canEdit {
                     Text("规则写入未授权，或历史利润分配未满足保护条件。").font(.caption2).foregroundColor(.orange)
                 }

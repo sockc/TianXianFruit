@@ -175,7 +175,7 @@ struct TXBasicRecordEditor: View {
                             Text("经纬度必须同时填写或同时清空。").font(.caption2).foregroundColor(.secondary)
                         }
                     } else {
-                        Text("仅在服务端确认无历史业务关联时允许改名，不修改利润规则或历史资金记录。").font(.caption).foregroundColor(.secondary)
+                        Text("改名须经服务器核对身份及历史归属；符合条件时保留旧姓名关联及原编号，不修改历史资金记录。").font(.caption).foregroundColor(.secondary)
                     }
                 }
                 Section {

@@ -232,7 +232,7 @@ struct TXBasicDirectoryView: View {
         if model.isUsingCachedAuthorization || model.errorMessage != nil { return "同步恢复后可重新核验编辑权限。" }
         if kind == .partner {
             if canCreatePartner { return "可新增合伙人；原姓名及历史利润规则保持不变。" }
-            return editable ? "当前可修改姓名；保留原合伙人编号。" : "已有业务历史或未获授权，合伙人姓名受保护。"
+            return editable ? "可申请修改姓名；保留原编号和历史归属，由服务器核对。" : "当前没有改名授权，或历史身份尚未满足保护条件。"
         }
         if canCreateMaster { return "可新增资料，编号由服务端分配；已有记录保持不变。" }
         if editable { return canDelete ? "支持修改现有资料；未引用资料可申请删除。" : "支持修改现有资料；有关联资料优先停用。" }
@@ -296,7 +296,8 @@ struct TXBasicDirectoryView: View {
     @ViewBuilder private func directoryRow(_ row: TXBasicDirectoryEntry) -> some View {
         if let event = model.snapshot.records[kind.rawValue + "|" + row.id] {
             TXBasicDirectoryRowView(kind: kind, entry: row, event: event,
-                editable: editable && event.rowVersion > 0 && row.name != "总价") {
+                editable: editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1)) {
                 selected = TXBasicEditorSelection(event: event, scope: scope)
             }
             .contextMenu {
@@ -305,7 +306,8 @@ struct TXBasicDirectoryView: View {
                         Label("停用退出", systemImage: "person.crop.circle.badge.minus")
                     }
                 }
-                if editable && event.rowVersion > 0 && row.name != "总价" {
+                if editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
                     Button { selected = TXBasicEditorSelection(event: event, scope: scope) } label: {
                         Label("修改", systemImage: "pencil")
                     }
@@ -326,7 +328,8 @@ struct TXBasicDirectoryView: View {
                         deleteSelection = TXBasicEditorSelection(event: event, scope: scope)
                     } label: { Label("删除", systemImage: "trash") }
                 }
-                if editable && event.rowVersion > 0 && row.name != "总价" {
+                if editable && event.rowVersion > 0 && row.name != "总价" &&
+                    (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
                     Button {
                         selected = TXBasicEditorSelection(event: event, scope: scope)
                     } label: { Label("编辑", systemImage: "pencil") }.tint(TXTheme.primary)
