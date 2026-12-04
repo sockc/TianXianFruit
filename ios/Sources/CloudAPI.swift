@@ -39,6 +39,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                          token: String? = nil, body: [String: String]? = nil,
                          jsonBody: Data? = nil,
                          query: [URLQueryItem] = []) async throws -> Data {
+        let memberRoute = TXMemberManagementPolicy.route(method: method, path: path)
         let permittedGET = path == "/api/v1/auth/me"
             || path == "/api/v1/books"
             || path == "/api/v1/sync/pull"
@@ -99,7 +100,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/ledger-v33/purchase/history-test"
             || path == "/api/v1/ledger-v33/purchase/plan-edit-test"
             || path == "/api/v1/ledger-v33/purchase/plan-delete-test"
-        guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST),
+        guard (method == "GET" && permittedGET) || (method == "POST" && permittedPOST) || memberRoute,
               let base = URL(string: root + path),
               var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw CloudAPIError(status: 0, message: "未授权的客户端请求")
@@ -505,6 +506,27 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
         let data = try await request("GET", "/api/v1/books", token: token)
         let list = try decode([CloudBook].self, from: data)
         return list.filter(\.isAvailable)
+    }
+
+    func memberManagementCapability(token: String, bookID: String) async throws -> TXMemberManagementCapability {
+        guard let id = UUID(uuidString: bookID) else { throw TXSettlementAtomicError.scope }
+        let data = try await request("GET", "/api/v1/books/" + id.uuidString.lowercased() + "/members/management-capabilities", token: token)
+        return try decode(TXMemberManagementCapability.self, from: data)
+    }
+
+    func manageBookMember(token: String, bookID: String, change: TXMemberManagementChange) async throws {
+        guard let book = UUID(uuidString: bookID), change.valid else { throw TXSettlementAtomicError.scope }
+        let base = "/api/v1/books/" + book.uuidString.lowercased() + "/members"
+        switch change {
+        case .invite(let username, let permissions):
+            let payload = TXMemberManagementPayload(username: username, permission_template: "CUSTOM", permissions: permissions.sorted())
+            _ = try await request("POST", base, token: token, jsonBody: JSONEncoder().encode(payload))
+        case .update(let member, let permissions):
+            _ = try await request("PATCH", base + "/" + member.id + "/permissions", token: token,
+                jsonBody: JSONEncoder().encode(TXMemberManagementPayload(username: nil, permission_template: "CUSTOM", permissions: permissions.sorted())))
+        case .remove(let member):
+            _ = try await request("DELETE", base + "/" + member.id, token: token)
+        }
     }
 
     func bookMembers(token: String, bookID: String) async throws -> [TXBookMember] {

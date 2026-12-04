@@ -1700,6 +1700,38 @@ extension LedgerViewModel {
             return try await v33Run(p, recovering: false, automatic: automatic)
         } catch { return error.localizedDescription }
     }
+    private func memberManagementScope(_ expected: String, token: String, book: String) -> Bool {
+        expected == (account?.username ?? "") + "|" + (selectedBookID ?? "") &&
+        account?.systemRole == "USER" && selectedBookID == book &&
+        selectedBook?.role == "OWNER" && !isUsingCachedAuthorization && accessToken == token
+    }
+
+    func canManageBookMembersV65(expectedScope: String) async -> Bool {
+        guard let token = accessToken, let book = selectedBookID,
+              memberManagementScope(expectedScope, token: token, book: book),
+              let capability = try? await api.memberManagementCapability(token: token, bookID: book),
+              memberManagementScope(expectedScope, token: token, book: book) else { return false }
+        return capability.allows(book)
+    }
+
+    func manageBookMemberV65(_ change: TXMemberManagementChange, expectedScope: String) async throws {
+        guard let token = accessToken, let book = selectedBookID, change.valid,
+              memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let cap = try await api.memberManagementCapability(token: token, bookID: book)
+        guard cap.allows(book), memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let before = try await api.bookMembers(token: token, bookID: book)
+        guard change.matchesBefore(before), memberManagementScope(expectedScope, token: token, book: book) else {
+            throw TXSettlementAtomicError.stale
+        }
+        // No automatic retry: a lost response may already have changed permissions.
+        try await api.manageBookMember(token: token, bookID: book, change: change)
+        guard memberManagementScope(expectedScope, token: token, book: book) else { throw TXSettlementAtomicError.scope }
+        let after = try await api.bookMembers(token: token, bookID: book)
+        guard change.matchesAfter(after), memberManagementScope(expectedScope, token: token, book: book) else {
+            throw TXSettlementAtomicError.stale
+        }
+    }
+
     func readBookMembers(expectedScope: String) async throws -> [TXBookMember] {
         guard !isUsingCachedAuthorization, let token = accessToken,
               let name = account?.username, let book = selectedBookID,

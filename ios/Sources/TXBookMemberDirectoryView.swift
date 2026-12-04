@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-struct TXBookMember: Decodable, Identifiable {
+struct TXBookMember: Decodable, Identifiable, Equatable {
     let user_id: String
     let username: String
     let display_name: String
@@ -28,6 +28,99 @@ enum TXMemberReadPolicy {
     }
 }
 
+struct TXMemberManagementCapability: Decodable {
+    let version: Int
+    let book_id: String
+    let can_manage: Bool
+    let requires_server_confirmation: Bool
+    func allows(_ book: String) -> Bool {
+        version == 1 && UUID(uuidString: book_id) != nil &&
+        book_id.lowercased() == book.lowercased() && can_manage && requires_server_confirmation
+    }
+}
+
+struct TXMemberManagementPayload: Encodable {
+    let username: String?
+    let permission_template: String
+    let permissions: [String]
+}
+
+enum TXMemberManagementPolicy {
+    static let keys: Set<String> = [
+        "home.business.view", "purchase.view", "purchase.create", "purchase.edit", "purchase.delete",
+        "purchase_activity.view", "purchase_plan.edit", "business.view", "business.edit",
+        "history.view", "stats.view", "profit.view", "profit.edit", "settlement.view",
+        "settlement.edit", "report.view", "basic.edit"
+    ]
+    static let readonly: Set<String> = [
+        "home.business.view", "purchase.view", "purchase_activity.view", "business.view",
+        "history.view", "stats.view", "profit.view", "settlement.view", "report.view"
+    ]
+    static func normalized(_ values: Set<String>) -> Set<String> {
+        var result = values
+        if result.contains("purchase.create") || result.contains("purchase.edit") {
+            result.formUnion(["purchase.view", "purchase.create", "purchase.edit"])
+        }
+        if result.contains("purchase.delete") { result.insert("purchase.view") }
+        if result.contains("business.edit") { result.insert("business.view") }
+        if result.contains("profit.edit") { result.insert("profit.view") }
+        if result.contains("settlement.edit") { result.insert("settlement.view") }
+        return result
+    }
+    static func route(method: String, path: String) -> Bool {
+        let p = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard p.count >= 6, Array(p.prefix(4)) == ["", "api", "v1", "books"],
+              UUID(uuidString: p[4]) != nil, p[5] == "members" else { return false }
+        if p.count == 6 { return method == "POST" }
+        if p.count == 7 {
+            return (method == "GET" && p[6] == "management-capabilities") ||
+                   (method == "DELETE" && UUID(uuidString: p[6]) != nil)
+        }
+        return p.count == 8 && method == "PATCH" && UUID(uuidString: p[6]) != nil && p[7] == "permissions"
+    }
+    static func editable(_ member: TXBookMember) -> Bool {
+        UUID(uuidString: member.id) != nil && ["EDITOR", "VIEWER"].contains(member.role) &&
+        Set(member.permissions).isSubset(of: keys)
+    }
+}
+
+enum TXMemberManagementChange {
+    case invite(String, Set<String>)
+    case update(TXBookMember, Set<String>)
+    case remove(TXBookMember)
+
+    var valid: Bool {
+        switch self {
+        case .invite(let name, let permissions):
+            return !name.isEmpty && name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                permissions.isSubset(of: TXMemberManagementPolicy.keys)
+        case .update(let member, let permissions):
+            return TXMemberManagementPolicy.editable(member) && permissions.isSubset(of: TXMemberManagementPolicy.keys)
+        case .remove(let member):
+            return TXMemberManagementPolicy.editable(member)
+        }
+    }
+    func matchesBefore(_ rows: [TXBookMember]) -> Bool {
+        switch self {
+        case .invite(let name, _): return !rows.contains { $0.username.lowercased() == name.lowercased() }
+        case .update(let member, _), .remove(let member):
+            return rows.filter { $0.id == member.id }.count == 1 &&
+                rows.contains { $0 == member }
+        }
+    }
+    func matchesAfter(_ rows: [TXBookMember]) -> Bool {
+        switch self {
+        case .invite(let name, let permissions):
+            let found = rows.filter { $0.username.lowercased() == name.lowercased() }
+            return found.count == 1 && Set(found[0].permissions) == TXMemberManagementPolicy.normalized(permissions)
+        case .update(let member, let permissions):
+            let found = rows.filter { $0.id == member.id }
+            return found.count == 1 && Set(found[0].permissions) == TXMemberManagementPolicy.normalized(permissions)
+        case .remove(let member): return !rows.contains { $0.id == member.id }
+        }
+    }
+}
+
 struct TXBookMemberDirectoryView: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var members: [TXBookMember] = []
@@ -35,6 +128,42 @@ struct TXBookMemberDirectoryView: View {
     @State private var loading = false
     @State private var message = ""
     @State private var requestID = UUID()
+    @State private var manageScope = ""
+    @State private var writing = false
+    @State private var editing = false
+    @State private var target: TXBookMember?
+    @State private var username = ""
+    @State private var permissions = TXMemberManagementPolicy.readonly
+    @State private var confirmRemove = false
+    @State private var removal: TXBookMember?
+    private var canManage: Bool {
+        manageScope == scope && loadedScope == scope && !loading && !writing &&
+        model.selectedBook?.role == "OWNER" && model.account?.systemRole == "USER" &&
+        !model.isUsingCachedAuthorization
+    }
+    private func startEdit(_ member: TXBookMember? = nil) {
+        guard canManage, member.map(TXMemberManagementPolicy.editable) ?? true else { return }
+        target = member
+        username = member?.username ?? ""
+        permissions = member.map { Set($0.permissions) } ?? TXMemberManagementPolicy.readonly
+        editing = true
+    }
+    private func submit(_ change: TXMemberManagementChange) async {
+        guard canManage, change.valid else { return }
+        let original = scope
+        writing = true
+        var result = "成员权限已更新并核对。"
+        do {
+            try await model.manageBookMemberV65(change, expectedScope: original)
+        } catch {
+            result = "操作未确认：请核对刷新后的成员列表，不要直接重复提交。 " + error.localizedDescription
+        }
+        if scope == original {
+            await reload()
+            if scope == original { message = result + (loadedScope == original ? "" : " 成员列表读取失败。") }
+        }
+        writing = false
+    }
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var accessKey: String { scope + "|" + String(model.isUsingCachedAuthorization) }
 
@@ -42,12 +171,15 @@ struct TXBookMemberDirectoryView: View {
         let original = scope
         let id = UUID()
         requestID = id
-        loading = true; members = []; loadedScope = ""; message = ""
+        loading = true; members = []; loadedScope = ""; manageScope = ""; message = ""
         defer { if requestID == id { loading = false } }
         do {
             let rows = try await model.readBookMembers(expectedScope: original)
             guard original == scope, requestID == id, !Task.isCancelled else { return }
             members = rows; loadedScope = original
+            let allowed = await model.canManageBookMembersV65(expectedScope: original)
+            guard original == scope, requestID == id, !Task.isCancelled else { return }
+            if allowed { manageScope = original }
         } catch {
             guard original == scope, requestID == id, !Task.isCancelled else { return }
             message = error.localizedDescription
@@ -61,6 +193,10 @@ struct TXBookMemberDirectoryView: View {
                 Text("仅展示服务器允许当前账号查看的成员和权限；不代表全部成员。")
                     .font(.caption).foregroundColor(.secondary)
                 if loading { ProgressView("读取成员") }
+                if writing { ProgressView("服务器确认成员权限") }
+                if canManage {
+                    Button("邀请账本成员") { startEdit() }
+                }
                 if !message.isEmpty { Text(message).font(.caption).foregroundColor(.orange) }
             }
             if loadedScope == scope && !model.isUsingCachedAuthorization {
@@ -73,10 +209,64 @@ struct TXBookMemberDirectoryView: View {
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }
+                        if canManage && TXMemberManagementPolicy.editable(member) {
+                            HStack {
+                                Button("修改权限") { startEdit(member) }.buttonStyle(.borderless)
+                                Spacer()
+                                Button("移除", role: .destructive) { removal = member; confirmRemove = true }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
                     }
                 }
             }
+            if canManage {
+                Text("成员权限涉及实时授权，需要服务器确认；不会自动重复提交。")
+                    .font(.caption).foregroundColor(.secondary)
+            }
         }
+        .sheet(isPresented: $editing) {
+            NavigationView {
+                Form {
+                    if target == nil {
+                        TextField("已注册的账号", text: $username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    } else {
+                        Text(target?.username ?? "")
+                    }
+                    Section("权限") {
+                        Button("全部普通成员权限") { permissions = TXMemberManagementPolicy.keys }
+                        Button("仅查看") { permissions = TXMemberManagementPolicy.readonly }
+                        ForEach(TXMemberManagementPolicy.keys.sorted(), id: \.self) { key in
+                            Toggle(TXMemberReadPolicy.label(key), isOn: Binding(
+                                get: { permissions.contains(key) },
+                                set: { value in if value { permissions.insert(key) } else { permissions.remove(key) } }
+                            ))
+                        }
+                    }
+                    Text("部分编辑权限自动包含对应查看权限；采购新增和修改成组授权。")
+                        .font(.caption).foregroundColor(.secondary)
+                    Button("确认提交") {
+                        let values = TXMemberManagementPolicy.normalized(permissions)
+                        let change = target.map { TXMemberManagementChange.update($0, values) } ??
+                            .invite(username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), values)
+                        guard canManage, change.valid else { return }
+                        editing = false
+                        Task { await submit(change) }
+                    }.disabled(!canManage || (target == nil && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }
+                .navigationTitle(target == nil ? "邀请成员" : "修改成员权限")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } } }
+            }.navigationViewStyle(.stack)
+        }
+        .confirmationDialog("确认移除账本成员？", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("确认移除", role: .destructive) {
+                if let member = removal { Task { await submit(.remove(member)) } }
+                removal = nil
+            }
+            Button("取消", role: .cancel) { removal = nil }
+        } message: { Text("移除后该账号不再拥有本账本的成员权限，不删除历史账目。") }
+        .onChange(of: accessKey) { _ in editing = false; confirmRemove = false; removal = nil; manageScope = "" }
         .navigationTitle("账本成员")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: accessKey) { await reload() }

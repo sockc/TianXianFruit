@@ -104,7 +104,7 @@ struct TXBookDirectoryView: View {
                 Button("刷新当前账本及权限") {
                     Task { await model.refresh(); await model.refreshAllTestWriteCapabilities() }
                 }.disabled(switchingBlocked)
-                Text("本页支持查看与切换已有账本，不创建、删除账本或修改成员权限。")
+                Text("本页支持查看与切换已有账本；获得服务器授权的所有者可进入成员管理。不创建或删除账本。")
                     .font(.caption).foregroundColor(.secondary)
             }
         }
