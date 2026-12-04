@@ -31,7 +31,8 @@ final class TXLedgerV33Tests: XCTestCase {
         try TXMasterCreationQueue.acknowledgePromotion(sending, file: file)
         XCTAssertEqual(try TXMasterCreationQueue.load(account, book, file: file).map { $0.body.operation_id },
                        [second.body.operation_id])
-        try TXMasterCreationQueue.acknowledgePromotion(second, file: file)
+        try TXMasterCreationQueue.cancelWaiting(second, file: file)
+        XCTAssertThrowsError(try TXMasterCreationQueue.cancelWaiting(second, file: file))
         XCTAssertTrue(try TXMasterCreationQueue.load(account, book, file: file).isEmpty)
     }
 

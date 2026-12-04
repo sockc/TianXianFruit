@@ -1710,6 +1710,15 @@ enum TXMasterCreationQueue {
         try write(rows, account, book, file: file)
     }
 
+    static func cancelWaiting(_ p: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = p.body.account, book = p.body.book_id
+        var rows = try load(account, book, file: file)
+        guard let index = rows.firstIndex(where: { $0.body.operation_id == p.body.operation_id }),
+              sameCreation(rows[index], p) else { throw TXSettlementAtomicError.locked }
+        rows.remove(at: index)
+        try write(rows, account, book, file: file)
+    }
+
     // Called only after the exact active request is durably installed.
     // If termination interrupted promotion, remove the matching FIFO head
     // before any POST or recovery. Never rebuild an already promoted request.

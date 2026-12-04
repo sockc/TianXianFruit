@@ -149,6 +149,7 @@ struct TXBasicDirectoryView: View {
     @State private var savingBasic = false
     @State private var basicSaveError = ""
     @State private var partnerSaveError = ""
+    @State private var masterCancelTarget: TXLedgerV33Proposal?
     private var pendingMasters: [TXLedgerV33Proposal] {
         model.pendingMasterDirectoryProposals.filter { p in
             kind == .partner ? p.feature == "partner_create" : p.body.basic_edit?.table == kind.rawValue
@@ -274,7 +275,7 @@ struct TXBasicDirectoryView: View {
                         .font(.caption2).foregroundColor(.secondary)
                 }
                 if model.canCancelMasterCreation(pending) {
-                    Button("取消当前待同步资料", role: .destructive) { model.cancelLocalHistory() }
+                    Button("取消待同步资料", role: .destructive) { masterCancelTarget = pending }
                 }
             }
             if model.v33HasPending {
@@ -386,13 +387,20 @@ struct TXBasicDirectoryView: View {
             .onChange(of: scope) { _ in
                 selected = nil; deleteSelection = nil; addingPartner = false; message = ""; basicSaveError = ""; partnerSaveError = ""; authorizedScope = ""; createScope = ""; deleteScope = ""; partnerCreateScope = ""
                 statusFilter = "全部"; statusExpanded = false; showCreateReason = false; verifyingAccess = false
-                exitSource = nil
+                exitSource = nil; masterCancelTarget = nil
             }
             .alert("暂不能新增", isPresented: $showCreateReason) {
                 Button("知道了", role: .cancel) {}
             } message: {
                 Text(verifyingAccess ? "正在核验权限，请同步后重试。" :
                     (model.formalMasterCreationReason ?? statusText + " 新增还需服务端授权及相关安卓设备满足版本要求。"))
+            }
+            .alert("取消待同步资料？", isPresented: Binding(get: { masterCancelTarget != nil },
+                set: { if !$0 { masterCancelTarget = nil } }), presenting: masterCancelTarget) { item in
+                Button("确认取消", role: .destructive) { masterCancelTarget = nil; model.cancelMasterCreation(item) }
+                Button("返回", role: .cancel) { masterCancelTarget = nil }
+            } message: { _ in
+                Text("仅取消尚未提交或已明确拒绝的资料请求。已保存的依赖采购、营业仍保留，需重新核对资料，不会自动关联到其他编号。")
             }
             .alert("删除资料？", isPresented: Binding(get: { deleteSelection != nil },
                 set: { if !$0 { deleteSelection = nil } }), presenting: deleteSelection) { item in

@@ -2405,10 +2405,31 @@ extension LedgerViewModel {
     var pendingMasterDirectoryProposal: TXLedgerV33Proposal? { pendingMasterDirectoryProposals.first }
 
     func canCancelMasterCreation(_ p: TXLedgerV33Proposal) -> Bool {
-        guard let name = account?.username, let book = selectedBookID,
-              p.body.account == name, p.body.book_id == book, canCancelLocalHistory,
-              let active = try? TXLedgerV33Store.load(name, book) else { return false }
-        return active.body.operation_id == p.body.operation_id
+        guard !localWriteSyncBusy, !isLedgerV33Busy, let name = account?.username, let book = selectedBookID,
+              p.body.account == name, p.body.book_id == book else { return false }
+        do {
+            if let active = try TXLedgerV33Store.load(name, book), active.body.operation_id == p.body.operation_id {
+                return canCancelLocalHistory
+            }
+            return try TXMasterCreationQueue.load(name, book).contains {
+                TXMasterCreationQueue.sameCreation($0, p)
+            }
+        } catch { return false }
+    }
+
+    func cancelMasterCreation(_ p: TXLedgerV33Proposal) {
+        guard canCancelMasterCreation(p) else { return }
+        do {
+            if let active = try TXLedgerV33Store.load(p.body.account, p.body.book_id),
+               active.body.operation_id == p.body.operation_id {
+                cancelLocalHistory()
+                return
+            }
+            try TXMasterCreationQueue.cancelWaiting(p)
+            localWriteSyncRevision += 1
+            refreshLocalWriteStatus()
+            requestLocalWriteSync()
+        } catch { localWriteSyncIssue = error.localizedDescription }
     }
 
     // These lookups are used only by local entry forms, not finance/report

@@ -604,7 +604,8 @@ print("V1.0.0 RC2 PASS: scoped read-only directory and existing book selection")
 assert 'basic/commit' in swift['CloudAPI.swift']
 assert 'v36SubmitBasic' in swift['LedgerViewModel.swift']
 assert 'edit.expected_row_version' in swift['TXLedgerV33.swift']
-assert 'kind != .partner && model.cachedV33Allows("basic_create")' in swift['TXBasicDirectoryView.swift']
+assert 'kind != .partner && !savingBasic && model.canQueueMasterCreation("basic_create")' in swift['TXBasicDirectoryView.swift']
+assert 'cachedV33Allows(feature)' in swift['LedgerViewModel.swift'].split('func canQueueMasterCreation(')[1].split('private func enqueueMasterCreation(')[0]
 assert '"/api/v1/sync/push"' not in swift['TXBasicRecordEditor.swift']
 assert (root.parent / 'Tests' / 'TXBasicEditTests.swift').exists()
 print("V1.0.0 RC3 PASS: existing master-data editing only")
@@ -1494,3 +1495,14 @@ assert 'if history.localMasterEligible, sameScope(),' in local65
 assert 'try TXLedgerV33Store.load(user.username, book.id) != nil { break }' in local65
 assert 'let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)' in local65
 print("V65 RC6A draft-only UUID projection and dependency barrier PASS")
+
+# RC6B: only never-sent creation intents may bind a fresh cursor.
+queue65 = swift["TXLedgerV33.swift"]
+vm65 = swift["LedgerViewModel.swift"]
+assert 'enum TXMasterCreationQueue' in queue65
+assert 'rows.removeFirst()' in queue65 and 'index == 0, sameCreation(rows[index], active)' in queue65
+promote65 = vm65.split('private func promoteMasterCreation(')[1].split('private func syncLocalHistory(')[0]
+assert promote65.index('try TXLedgerV33Store.save(active)') < promote65.index('try TXMasterCreationQueue.acknowledgePromotion(active)')
+assert 'operationID: intent.body.operation_id' in promote65
+assert 'try TXMasterCreationQueue.acknowledgePromotion(proposal)' in vm65
+print("V65 RC6B durable FIFO promotion and original operation lock PASS")
