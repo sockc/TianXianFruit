@@ -638,7 +638,10 @@ assert '@Published var workDate = Date()' in swift["LedgerViewModel.swift"]
 assert 'TXWorkDayPolicy.swipeDays' in swift["AndroidStyleShell.swift"]
 assert 'TXCoreOperatingHeader(title: "营业", date: $model.workDate' in swift["Views.swift"]
 assert 'TXCoreOperatingHeader(title: "采购", date: $model.workDate' in swift["PurchaseWorkspaceView.swift"]
-assert 'TXPageDateHeader(title: "库存", date: $model.workDate)' in swift["TXInventory094Page.swift"]
+assert 'TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)' in swift["TXInventory094Page.swift"]
+assert 'Text("库存").font(.headline.bold())' in swift["TXInventory094Page.swift"]
+assert 'static func legacyLoss(' in swift["TXInventory094Policy.swift"]
+assert 'TXFundDataAdapter.settlementCenterMarker' in swift["TXProfitRuleDirectoryView.swift"]
 assert 'TXDayBar(date: $model.workDate, label: "经营日期"' in swift["Views.swift"]
 assert tuple(map(int, marketing_versions[0].split("."))) >= (1, 0, 1)
 print("V1.0.1 UI parity shared operating date guard PASS")
