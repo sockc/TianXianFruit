@@ -661,7 +661,11 @@ private struct BusinessPage: View {
                 }
             } else {
                 businessEntryMessage = "当前账号未获凌晨收款授权；仅可录入普通营业。"
-                openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)
+                // The legacy V1 editor must never be handed an unconfirmed location.
+                let confirmedStoreID = filteredStoreID.flatMap { id in
+                    model.snapshot.testStores.contains(where: { $0.id == id }) ? id : nil
+                }
+                openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : confirmedStoreID)
             }
         } catch {
             businessEntryMessage = "无法确认凌晨收款权限，请同步后重试。"

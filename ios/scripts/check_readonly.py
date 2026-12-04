@@ -880,7 +880,8 @@ assert "businessHistoryRow(row)" in swift["Views.swift"]
 print("Build 87 core UI layout, keyboard fallback and explicit empty-value presentation PASS")
 
 # Build 88: defaults and first-source binding do not bypass existing conflicts.
-assert "TXBusinessEntryDefaults.hours" in v2editor
+assert "model.localEntryStoreHours(scope.storeID)" in v2editor
+assert "TXBusinessEntryDefaults.hours" in swift["LedgerViewModel.swift"]
 assert "boundPreviousRevision == nil, boundFollowingRevision == nil" in v2editor
 assert "TXBusinessV2InputConflict.staleMorning" in v2editor
 assert "TXBusinessV2InputConflict.existingNatural" in v2editor
@@ -1480,3 +1481,16 @@ assert "TXSettlementCommitReadback.original(p, in: snapshot)" in swift["LedgerVi
 # Build 137 restart: only a matching confirmed CREATE can clear its residual lock.
 assert "confirmsPlanOperation(id: pending.body.operation_id" in swift["LedgerViewModel.swift"]
 assert "localPlanConfirmed == true" in swift["PurchaseWorkspaceModels.swift"]
+
+# V65 RC6A: local lookups are separate from authoritative cloud rows.
+local65 = swift["LedgerViewModel.swift"]
+proposal65 = swift["TXLedgerV33.swift"]
+assert 'snapshot.versions[table + "|" + identity] == nil' in proposal65
+assert 'return TestLookup(id: identity, name: name, localID: "")' in proposal65
+assert 'model.localEntryFruits' in swift["PurchaseWorkspaceEditorView.swift"]
+assert 'model.localEntryPartners' in swift["BusinessV2DraftEditor.swift"]
+assert 'model.localEntryStores' in swift["Views.swift"]
+assert 'if history.localMasterEligible, sameScope(),' in local65
+assert 'try TXLedgerV33Store.load(user.username, book.id) != nil { break }' in local65
+assert 'let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)' in local65
+print("V65 RC6A draft-only UUID projection and dependency barrier PASS")

@@ -2306,9 +2306,10 @@ extension LedgerViewModel {
     // These lookups are used only by local entry forms, not finance/report
     // adapters or cloud request builders. A confirmed row takes precedence.
     private func localEntryLookups(_ table: String, confirmed: [TestLookup]) -> [TestLookup] {
-        guard let account = account?.username, let book = selectedBookID,
+        guard let user = account?.username, let book = selectedBookID,
+              let selected = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: selected, account: account),
               let pending = pendingMasterDirectoryProposal?.pendingCreationLookup(
-                table: table, snapshot: snapshot, account: account, book: book),
+                table: table, snapshot: snapshot, account: user, book: book),
               !confirmed.contains(where: { $0.id == pending.id }) else { return confirmed }
         return (confirmed + [pending]).sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
     }
