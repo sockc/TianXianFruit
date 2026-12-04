@@ -24,7 +24,9 @@ final class TXMemberReadTests: XCTestCase {
         XCTAssertFalse(TXMemberManagementPolicy.keys.contains("member.manage"))
         XCTAssertFalse(TXMemberManagementPolicy.keys.contains("book.manage"))
         XCTAssertEqual(TXMemberManagementPolicy.normalized(["purchase.create", "business.edit"]),
-            ["purchase.view", "purchase.create", "purchase.edit", "business.view"])
+            ["purchase.view", "purchase.create", "purchase.edit", "business.view", "business.edit"])
+        XCTAssertEqual(TXMemberManagementPolicy.normalized(["business.view"]), ["business.view"])
+        XCTAssertEqual(TXMemberManagementPolicy.normalized(["business.edit"]), ["business.view", "business.edit"])
         XCTAssertFalse(TXMemberManagementChange.invite("member", ["member.manage"]).valid)
     }
 

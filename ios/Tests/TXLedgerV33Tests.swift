@@ -89,7 +89,10 @@ final class TXLedgerV33Tests: XCTestCase {
             default_start_time: "16:00", default_end_time: "23:59")
         XCTAssertFalse(TXLedgerV33Proposal(feature: "basic", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
         body.basic_edit = nil
-        body.partner_create = TXManagementPartnerCreate(sync_id: UUID().uuidString, name: "新合伙人")
+        let partnerID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        body.partner_create = TXManagementPartnerCreate(sync_id: partnerID.uppercased(), name: "新合伙人")
+        XCTAssertFalse(TXLedgerV33Proposal(feature: "partner_create", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
+        body.partner_create = TXManagementPartnerCreate(sync_id: partnerID, name: "新合伙人")
         XCTAssertTrue(TXLedgerV33Proposal(feature: "partner_create", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
     }
 
