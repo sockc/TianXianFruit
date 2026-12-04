@@ -16,6 +16,41 @@ struct TXProfitRuleReadout {
     let centerIsExplicit: Bool
     var total: Double { rows.reduce(0) { $0 + $1.percent } }
 
+    /// Build a proposal for confirming the existing fallback center only.
+    /// All original active rule identities, versions and ratios must match.
+    /// The server revalidates the complete source under its book lock.
+    static func confirmationRows(_ snapshot: ReadOnlySnapshot) -> [TXManagementRuleChange]? {
+        let report = inspect(snapshot)
+        guard report.warnings.isEmpty, !report.centerIsExplicit,
+              let center = report.effectiveCenterID else { return nil }
+        let persons = snapshot.records.values.filter { $0.tableName == "partner" }
+        let rules = snapshot.records.values.filter { $0.tableName == "profit_rule" }
+        var enabled = Set<String>()
+        var identities = Set<Int64>()
+        for p in persons {
+            guard let id = AndroidNumericIdentity.exact(p.payload["id"]),
+                  identities.insert(id).inserted,
+                  let flag = TXFundDataAdapter.number(p.payload["enabled"]),
+                  flag == 0 || flag == 1 else { return nil }
+            if flag == 1 { enabled.insert(p.syncId) }
+        }
+        var result: [TXManagementRuleChange] = []
+        for r in rules {
+            guard let pid = AndroidNumericIdentity.exact(r.payload["partner_id"]),
+                  let p = persons.first(where: { AndroidNumericIdentity.exact($0.payload["id"]) == pid }),
+                  enabled.contains(p.syncId), r.rowVersion > 0,
+                  TXFundDataAdapter.settlementCenterMarker(r.payload["is_settlement_center"]) == 0,
+                  let percent = TXFundDataAdapter.number(r.payload["percent"]) else { return nil }
+            let value = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), percent)
+            guard Double(value) == percent else { return nil }
+            result.append(.init(sync_id: r.syncId, expected_row_version: r.rowVersion,
+                partner_sync_id: p.syncId, percent: value, center: r.syncId == center, remove: false))
+        }
+        guard Set(result.map(\.partner_sync_id)) == enabled,
+              TXManagementRuleChange.valid(result) else { return nil }
+        return result.sorted { $0.id < $1.id }
+    }
+
     static func inspect(_ snapshot: ReadOnlySnapshot) -> Self {
         let people = snapshot.records.values.filter { $0.tableName == "partner" }
         var rows: [Row] = []
@@ -66,6 +101,8 @@ struct TXProfitRuleDirectoryView: View {
     @State private var message = ""
     @State private var lifecycleScope = ""
     @State private var lifecycleEditing = false
+    @State private var centerScope = ""
+    @State private var confirmCenter = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var accessKey: String { scope + "|" + String(model.currentCursor) + "|" + String(model.isUsingCachedAuthorization) }
     private var historicalRatiosOnly: Bool { model.cachedV33Allows("profit_rules_history_v62") }
@@ -82,13 +119,31 @@ struct TXProfitRuleDirectoryView: View {
             cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
             busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
     }
+    private var canConfirmCenter: Bool {
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: centerScope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+            && TXProfitRuleReadout.confirmationRows(model.snapshot) != nil
+    }
     private func verify() async {
         let original = scope
-        authorizedScope = ""; lifecycleScope = ""
+        authorizedScope = ""; lifecycleScope = ""; centerScope = ""
         let allowed = await model.v33Capability("profit_rules")
-        let lifecycle = await model.v33Capability("rule_set")
+        let lifecycle = await model.v33Capability("rule_set_full")
+        let center = await model.v33Capability("rule_center_confirm_v68")
         if scope == original && !Task.isCancelled {
             authorizedScope = allowed ? original : ""; lifecycleScope = lifecycle ? original : ""
+            centerScope = center ? original : ""
+        }
+    }
+    private func saveCenterConfirmation() {
+        guard canConfirmCenter,
+              let values = TXProfitRuleReadout.confirmationRows(model.snapshot) else { return }
+        let original = scope
+        Task {
+            let result = await model.v42SubmitLifecycle(ruleSet: values, expectedScope: original)
+            if original == scope { message = result; await verify() }
         }
     }
     private func openEditor() {
@@ -174,7 +229,12 @@ struct TXProfitRuleDirectoryView: View {
                 } else if canEdit && !editing {
                     Button("编辑利润分配规则", action: openEditor)
                 } else if !canEdit && !canManageRules {
-                    Text("暂不能写入规则：请检查账本权限、设备版本及历史资金记录。").font(.caption2).foregroundColor(.orange)
+                    Text("暂不能修改比例或更换资金中心：请检查账本权限、设备版本及历史资金记录。").font(.caption2).foregroundColor(.orange)
+                }
+                if canConfirmCenter && !editing {
+                    Button("确认当前默认资金中心") { confirmCenter = true }
+                    Text("仅将目前已生效的默认资金中心明确保存；不更换资金中心、不调整比例或历史账目。")
+                        .font(.caption2).foregroundColor(.secondary)
                 }
                 if model.v33HasPending {
                     Button("核对上次操作") { Task { message = await model.v33Recover(); await verify() } }
@@ -222,7 +282,16 @@ struct TXProfitRuleDirectoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.refresh(); await model.refreshAllTestWriteCapabilities(); await verify() }
         .task(id: accessKey + "|" + String(model.permissionRevision)) { await verify() }
-        .onChange(of: scope) { _ in editing = false; lifecycleEditing = false; authorizedScope = ""; lifecycleScope = ""; message = "" }
+        .onChange(of: scope) { _ in
+            editing = false; lifecycleEditing = false; confirmCenter = false
+            authorizedScope = ""; lifecycleScope = ""; centerScope = ""; message = ""
+        }
+        .confirmationDialog("确认保存现有默认资金中心？", isPresented: $confirmCenter, titleVisibility: .visible) {
+            Button("确认保存", action: saveCenterConfirmation)
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前比例、有效资金中心及历史资金归属均保持不变。")
+        }
         .sheet(isPresented: $lifecycleEditing) {
             TXProfitRuleLifecycleEditor(scope: scope, snapshot: model.snapshot,
                 formal: model.selectedBook?.name.hasPrefix("iOS_TEST_") == false) { values, original in

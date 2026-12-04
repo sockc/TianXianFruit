@@ -1870,6 +1870,12 @@ extension LedgerViewModel {
                 body.partner_create = partner
             }
             if let ruleSet {
+                // A confirmation-only grant must never admit an edited group.
+                if !cachedV33Allows("rule_set_full") {
+                    guard cachedV33Allows("rule_center_confirm_v68"),
+                          TXProfitRuleReadout.confirmationRows(snapshot) == ruleSet
+                    else { throw TXSettlementAtomicError.scope }
+                }
                 let existing = Set(snapshot.records.values.filter { $0.tableName == "profit_rule" }.map(\.syncId))
                 guard TXManagementRuleChange.valid(ruleSet),
                       Set(ruleSet.filter { $0.expected_row_version > 0 }.map(\.id)) == existing,

@@ -1510,3 +1510,9 @@ assert promote65.index('try TXLedgerV33Store.save(active)') < promote65.index('t
 assert 'operationID: intent.body.operation_id' in promote65
 assert 'try TXMasterCreationQueue.acknowledgePromotion(proposal)' in vm65
 print("V65 RC6B durable FIFO promotion and original operation lock PASS")
+
+# Build 140: a confirmation-only grant never exposes a full rule editor.
+assert 'formal_rule_center_confirm_v68: Bool?' in swift["TXLedgerV33.swift"]
+assert 'model.v33Capability("rule_set_full")' in swift["TXProfitRuleDirectoryView.swift"]
+assert 'TXProfitRuleReadout.confirmationRows(snapshot) == ruleSet' in swift["LedgerViewModel.swift"]
+print("Build 140 exact fallback-center confirmation UI guard PASS")

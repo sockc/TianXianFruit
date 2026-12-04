@@ -17,6 +17,7 @@ struct TXLedgerV33Capabilities: Decodable {
     var partner_create: Bool? = nil
     var rule_set: Bool? = nil
     var formal_rule_set_v63: Bool? = nil
+    var formal_rule_center_confirm_v68: Bool? = nil
     var formal_partner_exit_v63: Bool? = nil
     var purchase_finance_v64_features: [String]? = nil
     func allowsPurchaseFinanceV64(_ feature: String, book: CloudBook?) -> Bool {
@@ -214,9 +215,23 @@ struct TXLedgerV33Capabilities: Decodable {
                 book?.name.hasPrefix("iOS_TEST_") == true && book?.role.uppercased() == "OWNER" &&
                 purchase_history == true
         }
+        // The confirmation capability admits only an exact, unchanged
+        // group via the original rule_set wire contract. It must not expose
+        // the full editor while historical safeguards block normal writes.
+        if feature == "rule_center_confirm_v68" {
+            return version == 1 && scope == "formal" && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                atomic && idempotency && operation_lookup && book?.role == "OWNER" &&
+                formal_rule_center_confirm_v68 == true
+        }
+        if feature == "rule_set_full" {
+            if scope == "formal" {
+                return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
+                    atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_rule_set_v63 == true
+            }
+            return allows("rule_set", book: book)
+        }
         if feature == "rule_set", scope == "formal" {
-            return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
-                atomic && idempotency && operation_lookup && book?.role == "OWNER" && formal_rule_set_v63 == true
+            return allows("rule_set_full", book: book) || allows("rule_center_confirm_v68", book: book)
         }
         if feature == "partner_create" || feature == "rule_set" {
             return version == 1 && TXFormalLedgerAccess.scopeMatches(scope, book: book) &&
