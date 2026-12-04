@@ -2325,12 +2325,15 @@ extension LedgerViewModel {
         let formalPurchaseReadbackOnly = recovering && (["purchase_history", "purchase_plan_edit", "purchase_plan_delete", "purchase_items_v62"].contains(p.feature) || p.feature == "purchase_pending_v63") && cap.scope == "formal" &&
             TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
+        let queuedBasicReadbackOnly = recovering && queryOnly && p.localDispatchState == "sending" &&
+            p.feature == "basic" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
+            (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         let formalMasterCreateReadbackOnly = recovering && ["basic_create","partner_create"].contains(p.feature) &&
             cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) &&
             (selectedBook?.role == "OWNER" || (selectedBook?.role == "EDITOR" && p.feature == "basic_create"))
         let formalLifecycleReadbackOnly = recovering && ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(p.feature) && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let storeStatusReadbackOnly = recovering && storeStatus && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
-        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly || queuedBasicReadbackOnly else { throw TXSettlementAtomicError.unavailable }
         var receipt: TXLedgerV33Receipt?
         if recovering {
             receipt = try await api.v33Operation(token: token, proposal: p)
