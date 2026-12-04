@@ -28,6 +28,7 @@ class MasterRecordIdentityTest {
         val first = 43866149000000001L
         val second = first + 1L
         assertEquals(first, MasterRecordIdentity.exactWireId(first))
+        assertEquals(second, MasterRecordIdentity.exactWireId(second.toString()))
         assertEquals(second, MasterRecordIdentity.exactWireId(second))
         assertEquals(first, MasterRecordIdentity.exactWireId(first.toString()))
         assertEquals(first, MasterRecordIdentity.exactWireId("$first.000"))
