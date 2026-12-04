@@ -804,7 +804,8 @@ struct TXLedgerV33Proposal: Codable {
     static let localHistoryFeatures: Set<String> = [
         "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
         "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
-        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59"
+        "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59",
+        "basic", "basic_create", "partner_create"
     ]
     static let localSavedMessage = "已保存本机，等待后台同步"
     var localHistoryEligible: Bool {

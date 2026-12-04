@@ -333,7 +333,7 @@ struct TXBasicDirectoryView: View {
             let result = await model.v36SubmitBasic(edit, expectedScope: original)
             guard original == scope else { return }
             message = result
-            await verifyAccess()
+            if result != TXLedgerV33Proposal.localSavedMessage { await verifyAccess() }
         }
     }
 
@@ -377,7 +377,7 @@ struct TXBasicDirectoryView: View {
                 NavigationView {
                     Form {
                         TextField("合伙人姓名", text: $partnerName)
-                        Button("保存并同步") {
+                        Button("保存") {
                             guard canCreatePartner else { return }
                             let value = TXManagementPartnerCreate(sync_id: UUID().uuidString.lowercased(),
                                 name: partnerName.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -386,7 +386,10 @@ struct TXBasicDirectoryView: View {
                             addingPartner = false
                             Task {
                                 let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
-                                if original == scope { message = result; await verifyAccess() }
+                                if original == scope {
+                                    message = result
+                                    if result != TXLedgerV33Proposal.localSavedMessage { await verifyAccess() }
+                                }
                             }
                         }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner)
                     }.navigationTitle("新增合伙人")

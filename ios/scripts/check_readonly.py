@@ -1480,3 +1480,7 @@ assert "TXSettlementCommitReadback.original(p, in: snapshot)" in swift["LedgerVi
 # Build 137 restart: only a matching confirmed CREATE can clear its residual lock.
 assert "confirmsPlanOperation(id: pending.body.operation_id" in swift["LedgerViewModel.swift"]
 assert "localPlanConfirmed == true" in swift["PurchaseWorkspaceModels.swift"]
+
+# V65 stage 1: basic updates and creates use the existing exact local outbox.
+assert '"basic", "basic_create", "partner_create"' in swift["TXLedgerV33.swift"]
+assert "saveHistoryOrSubmit(.init(feature: feature, body: body" in swift["LedgerViewModel.swift"]

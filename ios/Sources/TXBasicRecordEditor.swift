@@ -166,7 +166,7 @@ struct TXBasicRecordEditor: View {
                     }
                 }
                 Section {
-                    Button("保存并同步") { confirm = true }.disabled(!proposal.valid)
+                    Button("保存") { confirm = true }.disabled(!proposal.valid)
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }
                 }
             }
