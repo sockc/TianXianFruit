@@ -1882,8 +1882,8 @@ extension LedgerViewModel {
             else { throw TXSettlementAtomicError.stale }
             var body = try v33Body(date: date, lines: nil, allocations: nil)
             body.business_linked_edit_v61 = target
-            return try await v33Run(.init(feature: "business_linked_edit_v61", body: body,
-                stockDrafts: [], priceDrafts: []), recovering: false)
+            return try await saveHistoryOrSubmit(.init(feature: "business_linked_edit_v61", body: body,
+                stockDrafts: [], priceDrafts: []))
         } catch { return error.localizedDescription }
     }
 
@@ -2222,6 +2222,14 @@ extension LedgerViewModel {
               v33Authorized, !isBusy, !isLedgerV33Busy, !isSettlementCommitBusy,
               !v33HasPending, currentCursor == proposal.body.expected_cursor else {
             throw TXSettlementAtomicError.stale
+        }
+        // A linked manual edit is authenticated locally, but both ledger and
+        // customer revisions must still be the ones used in its exact preview.
+        if let target = proposal.body.business_linked_edit_v61 {
+            guard cachedV33Allows("business_linked_edit_v61"), customerError == nil,
+                  customerOvernightCovered, customerAPIAvailable, !isCustomerBusy,
+                  target.source.matches(ledger: snapshot, customer: customerSnapshot,
+                    cursor: customerCursor, date: proposal.body.date) else { throw TXSettlementAtomicError.stale }
         }
         let latestTransfer = try TXSettlementCommitStore().load(account: name, book: book.id)
         guard latestTransfer == nil || latestTransfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }

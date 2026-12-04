@@ -35,6 +35,35 @@ final class TXLedgerV33Tests: XCTestCase {
         XCTAssertTrue(TXLedgerV33Proposal(feature: "partner_create", body: body, stockDrafts: [], priceDrafts: []).localHistoryEligible)
     }
 
+    func testV65LinkedManualEditQueuesExactSourcesOnly() throws {
+        let partner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let store = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let source = TXBusinessLinkedDeleteTarget(record_sync_id: "sale", expected_row_version: 5,
+            store_sync_id: store, expected_customer_cursor: 9,
+            sources: [.init(partner_sync_id: partner, natural_revision: 3, previous_revision: 2, following_revision: 4)])
+        let natural = TXBusinessV2Natural(partnerSyncID: partner, wechat: "120", alipay: "0", cash: "0",
+            deductWechat: true, deductAlipay: true, deductCash: true, previousRevision: 2,
+            followingRevision: 4, following: nil)
+        var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
+            account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
+            date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        body.business_linked_edit_v61 = .init(source: source, natural: [natural],
+            collectors: [.init(partner_sync_id: partner, wechat: "130", alipay: "0", cash: "0")])
+        var proposal = TXLedgerV33Proposal(feature: "business_linked_edit_v61", body: body,
+            stockDrafts: [], priceDrafts: [])
+        XCTAssertTrue(proposal.localHistoryEligible)
+        proposal.localDispatchState = "ready"
+        XCTAssertTrue(proposal.matchesFeature)
+        let decoded = try JSONDecoder().decode(TXLedgerV33Proposal.self, from: JSONEncoder().encode(proposal))
+        XCTAssertTrue(try TXLedgerV33Store.sameRequest(proposal, decoded))
+        XCTAssertEqual(decoded.body.business_linked_edit_v61?.source, source)
+        XCTAssertEqual(decoded.body.business_linked_edit_v61?.natural, [natural])
+        XCTAssertFalse(TXLedgerV33Proposal(feature: "business_linked_delete_v62", body: body,
+            stockDrafts: [], priceDrafts: []).localHistoryEligible)
+        XCTAssertFalse(TXLedgerV33Proposal(feature: "business_linked_reentry_v62", body: body,
+            stockDrafts: [], priceDrafts: []).localHistoryEligible)
+    }
+
     func testLocalHistoryDispatchRejectsFinanceAndInventoryAndPreservesRequest() throws {
         var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
             account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",

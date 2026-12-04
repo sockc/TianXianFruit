@@ -805,7 +805,7 @@ struct TXLedgerV33Proposal: Codable {
         "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
         "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
         "business_history", "business_counts_v57", "business_details_v58", "business_unified_v59",
-        "basic", "basic_create", "partner_create"
+        "business_linked_edit_v61", "basic", "basic_create", "partner_create"
     ]
     static let localSavedMessage = "已保存本机，等待后台同步"
     // Only ordinary directory edits and guarded creations may share the durable
@@ -824,6 +824,7 @@ struct TXLedgerV33Proposal: Codable {
             return body.pending_lines?.allSatisfy { ["edit", "delete"].contains($0.action) } == true
         }
         if ["basic", "basic_create", "partner_create"].contains(feature) { return localMasterEligible }
+        if feature == "business_linked_edit_v61" { return body.business_linked_edit_v61?.valid == true }
         return true
     }
     var localDispatchValid: Bool {

@@ -1058,7 +1058,10 @@ private struct TXFormalLinkedBusinessEditPanel: View {
         working = true
         defer { working = false }
         message = await model.v61SubmitLinkedEdit(target, date: date, expectedScope: scope)
-        if !model.v33HasPending && target.ledgerReadback(model.snapshot, date: date) { preview = nil; lines = [] }
+        if message == TXLedgerV33Proposal.localSavedMessage ||
+            (!model.v33HasPending && target.ledgerReadback(model.snapshot, date: date)) {
+            preview = nil; lines = []
+        }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -1077,7 +1080,7 @@ private struct TXFormalLinkedBusinessEditPanel: View {
                         return TXBusinessContributionPolicy.contribution(revenue: t.collectors.compactMap(\.amounts).flatMap { $0 }.reduce(Decimal.zero,+),
                             expense: NSDecimalNumber(decimal: expense).stringValue, payload: record.payload)
                     } ?? "待核对")
-                Text("原收款人、位置、时间、费用、客户数保持不变。若有关联账单或次日依赖，服务器拒绝覆盖。")
+                Text("原收款人、位置、时间、费用、客户数保持不变。修改先保存本机，后台按原版本核对两路数据；若有关联账单、结算或次日依赖，服务器拒绝覆盖。")
                     .font(.caption2).foregroundColor(.secondary)
                 Button { confirm = true } label: {
                     Text("保存收款修改").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
