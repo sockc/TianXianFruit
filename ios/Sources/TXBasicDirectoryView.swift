@@ -259,7 +259,7 @@ struct TXBasicDirectoryView: View {
             DisclosureGroup("权限与操作说明", isExpanded: $statusExpanded) {
                 Text(statusText).font(.caption).foregroundColor(.secondary)
                 if canDelete {
-                    Text("仅可申请删除未引用资料；有关联历史时优先停用。").font(.caption2).foregroundColor(.secondary)
+                    Text("仅可申请删除无历史引用的资料；服务器将核对原编号、历史记录及客户数据。有引用或无法核对时请停用。").font(.caption2).foregroundColor(.secondary)
                 }
             }.font(.caption)
             if kind != .partner {

@@ -28,6 +28,13 @@ struct TXBasicEdit: Codable, Equatable {
               let value = Double(text), value.isFinite else { return false }
         return abs(value) <= limit
     }
+    // The absence of a status change must remain nil. Otherwise ordinary
+    // location edits are incorrectly routed through the online lifecycle gate.
+    static func changedStoreStatus(original: Double?, enabled: Bool, allowed: Bool) -> Int? {
+        guard allowed, let original, original == 0 || original == 1 else { return nil }
+        let wanted = enabled ? 1 : 0
+        return original == Double(wanted) ? nil : wanted
+    }
     var isCreation: Bool { expected_row_version == 0 }
     var valid: Bool {
         guard expected_row_version >= 0, (!isCreation || UUID(uuidString: sync_id) != nil), !sync_id.isEmpty, !name.isEmpty, name.count <= 80,
@@ -120,7 +127,9 @@ struct TXBasicRecordEditor: View {
         if p.table == "fruit" { p.default_unit = unit.trimmingCharacters(in: .whitespacesAndNewlines); p.enabled = enabled ? 1 : 0 }
         else if p.table == "store" {
             p.address = address; p.latitude = lat; p.longitude = lon; p.default_start_time = start; p.default_end_time = end
-            if canSetStoreStatus { p.enabled = enabled ? 1 : 0 }
+            p.enabled = TXBasicEdit.changedStoreStatus(
+                original: TXFundDataAdapter.number(selection.event.payload["enabled"]),
+                enabled: enabled, allowed: canSetStoreStatus)
         }
         return p
     }

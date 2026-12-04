@@ -2,6 +2,15 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testV65StoreStatusOnlyWhenExplicitlyChanged() {
+        XCTAssertNil(TXBasicEdit.changedStoreStatus(original: 1, enabled: true, allowed: true))
+        XCTAssertNil(TXBasicEdit.changedStoreStatus(original: 0, enabled: false, allowed: true))
+        XCTAssertEqual(TXBasicEdit.changedStoreStatus(original: 1, enabled: false, allowed: true), 0)
+        XCTAssertEqual(TXBasicEdit.changedStoreStatus(original: 0, enabled: true, allowed: true), 1)
+        XCTAssertNil(TXBasicEdit.changedStoreStatus(original: nil, enabled: true, allowed: true))
+        XCTAssertNil(TXBasicEdit.changedStoreStatus(original: 1, enabled: false, allowed: false))
+    }
+
     func testV65LocalMasterQueueExcludesFinancialLifecycle() throws {
         var body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
             account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
