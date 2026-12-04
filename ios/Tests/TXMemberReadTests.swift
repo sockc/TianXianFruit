@@ -15,9 +15,11 @@ final class TXMemberReadTests: XCTestCase {
 
     func testV65CapabilityAndPermissionDependencies() {
         let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-        XCTAssertTrue(TXMemberManagementCapability(version: 1, book_id: id, can_manage: true,
+        XCTAssertTrue(TXMemberManagementCapability(version: 2, book_id: id, can_manage: true,
             requires_server_confirmation: true).allows(id))
-        XCTAssertFalse(TXMemberManagementCapability(version: 1, book_id: id, can_manage: false,
+        XCTAssertFalse(TXMemberManagementCapability(version: 2, book_id: id, can_manage: false,
+            requires_server_confirmation: true).allows(id))
+        XCTAssertFalse(TXMemberManagementCapability(version: 1, book_id: id, can_manage: true,
             requires_server_confirmation: true).allows(id))
         XCTAssertFalse(TXMemberManagementPolicy.keys.contains("member.manage"))
         XCTAssertFalse(TXMemberManagementPolicy.keys.contains("book.manage"))

@@ -8,6 +8,7 @@ struct TXBookMember: Decodable, Identifiable, Equatable {
     let role: String
     let permission_template: String
     let permissions: [String]
+    let member_revision: String?
     var id: String { user_id }
 }
 
@@ -34,7 +35,7 @@ struct TXMemberManagementCapability: Decodable {
     let can_manage: Bool
     let requires_server_confirmation: Bool
     func allows(_ book: String) -> Bool {
-        version == 1 && UUID(uuidString: book_id) != nil &&
+        version == 2 && UUID(uuidString: book_id) != nil &&
         book_id.lowercased() == book.lowercased() && can_manage && requires_server_confirmation
     }
 }
@@ -43,6 +44,11 @@ struct TXMemberManagementPayload: Encodable {
     let username: String?
     let permission_template: String
     let permissions: [String]
+    let expected_revision: String?
+}
+
+struct TXMemberRemovalPayload: Encodable {
+    let expected_revision: String
 }
 
 enum TXMemberManagementPolicy {
@@ -79,7 +85,7 @@ enum TXMemberManagementPolicy {
         return p.count == 8 && method == "PATCH" && UUID(uuidString: p[6]) != nil && p[7] == "permissions"
     }
     static func editable(_ member: TXBookMember) -> Bool {
-        UUID(uuidString: member.id) != nil && ["EDITOR", "VIEWER"].contains(member.role) &&
+        UUID(uuidString: member.id) != nil && member.member_revision?.count == 64 && ["EDITOR", "VIEWER"].contains(member.role) &&
         Set(member.permissions).isSubset(of: keys)
     }
 }

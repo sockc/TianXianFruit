@@ -519,13 +519,15 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
         let base = "/api/v1/books/" + book.uuidString.lowercased() + "/members"
         switch change {
         case .invite(let username, let permissions):
-            let payload = TXMemberManagementPayload(username: username, permission_template: "CUSTOM", permissions: permissions.sorted())
+            let payload = TXMemberManagementPayload(username: username, permission_template: "CUSTOM", permissions: permissions.sorted(), expected_revision: nil)
             _ = try await request("POST", base, token: token, jsonBody: JSONEncoder().encode(payload))
         case .update(let member, let permissions):
             _ = try await request("PATCH", base + "/" + member.id + "/permissions", token: token,
-                jsonBody: JSONEncoder().encode(TXMemberManagementPayload(username: nil, permission_template: "CUSTOM", permissions: permissions.sorted())))
+                jsonBody: JSONEncoder().encode(TXMemberManagementPayload(username: nil, permission_template: "CUSTOM", permissions: permissions.sorted(), expected_revision: member.member_revision)))
         case .remove(let member):
-            _ = try await request("DELETE", base + "/" + member.id, token: token)
+            guard let revision = member.member_revision else { throw TXSettlementAtomicError.stale }
+            _ = try await request("DELETE", base + "/" + member.id, token: token,
+                jsonBody: JSONEncoder().encode(TXMemberRemovalPayload(expected_revision: revision)))
         }
     }
 
