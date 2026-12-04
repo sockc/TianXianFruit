@@ -4,7 +4,7 @@
 
 当前 Android 源码版本：**V1.4.7.144**，versionCode **182**（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
-当前 iOS 源码版本：**V1.0.7 Build 139**（以 `ios/project.yml` 为准），最低 iOS 15.0。V65 服务端已上线，Build 138 已完成编译及核心功能实机验收；新增资料权限仍待 V66 Int64 兼容候选验证。
+当前 iOS 源码版本：**V1.0.7 Build 140**（以 `ios/project.yml` 为准），最低 iOS 15.0。V1.0.68 服务端已部署，库存兼容、原资金中心确认和基础资料管理已完成实机验收。任意修改历史异常账本利润比例、更换资金中心仍未开放。
 
 ## 经营口径
 
@@ -23,7 +23,7 @@ python3 -m unittest discover -s tests -v
 gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-正式发布工作流使用 GitHub Secrets `SIGNING_KEY_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`，构建并验证签名。联合构建根据 Android/iOS 项目版本读取产物名称。常规联合发布仅在 main 手动确认且目标标签/Release 不存在时执行。本次 V1.4.7.142 按用户发布指令提升已验收的 Build 133 联合产物（run 47102981961），校验原构建 SHA 与安装包哈希，不覆盖现有 Release。iOS 独立升级使用已验收的原 IPA，保留 Android 正式 Release 及 Latest 指向。
+正式发布工作流使用 GitHub Secrets `SIGNING_KEY_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`，构建并验证签名。联合构建根据 Android/iOS 项目版本读取产物名称。常规联合发布仅在 main 手动确认且目标标签/Release 不存在时执行。V1.4.7.144 / Build 140 按用户发布指令提升已验收的原 Android 与 iOS 构建产物（run 47409804603、47427434463），验证各自源码、归档 SHA256 与安装包哈希，不覆盖已有 Release。iOS 独立升级使用已验收的原 IPA，保留 Android 正式 Release 及 Latest 指向。
 
 ## 检查
 
@@ -92,3 +92,7 @@ Android 主资料回读接受精确正 Int64 历史 ID，继续拒绝不可靠�
 
 ## V68 RC5A / iOS Build 140 candidate
 按原子规则整组协议确认原默认资金中心，不变更现有比例或历史记录。正式规则版本生效仍未完成。V68 独立能力默认关闭，未正式发布。
+
+## V68 联合正式发布
+
+Android V1.4.7.144 / iOS V1.0.7 Build 140，配套服务端 V1.0.68。正式服务器已部署并通过 PostgreSQL 并发预检，用户确认实机验收通过及权限最终核对一致。仅开放原默认资金中心确认及已验收基础资料管理能力；历史异常账本改比例和换中心留待 V69。以 GitHub Releases 实际发布状态为准。

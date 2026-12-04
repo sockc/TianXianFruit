@@ -29,6 +29,9 @@ permissions:
 
 jobs:
   build:
+    # This exact, separately verified promotion reuses the original signed APK.
+    # All normal pushes and manual builds retain their existing checks.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || !contains(github.event.head_commit.message, '[promote verified v144-b140]')
     runs-on: ubuntu-latest
 
     steps:
