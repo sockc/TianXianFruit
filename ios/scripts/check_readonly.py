@@ -651,7 +651,8 @@ assert "showDiscardConfirmation" in swift["PurchaseWorkspaceEditorView.swift"]
 assert "private var quantityRow: some View" in swift["TXInventory094Page.swift"]
 print("V1.0.1 inline purchase and inventory type-check split guard PASS")
 
-assert "openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : filteredStoreID)" in swift["Views.swift"]
+assert "openBusinessEditor(storeID: filteredDayAlreadyRecorded ? nil : confirmedStoreID)" in swift["Views.swift"]
+assert "model.snapshot.testStores.contains(where: { $0.id == id }) ? id : nil" in swift["Views.swift"]
 assert "onClose: closeBusinessEditor" in swift["Views.swift"]
 assert ".sheet(isPresented: $showLocalEntry)" not in swift["Views.swift"]
 assert "expectedBookID == bookID" in swift["BusinessLocalEntryView.swift"]
