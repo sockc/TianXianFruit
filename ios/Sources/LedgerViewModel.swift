@@ -861,7 +861,11 @@ final class LedgerViewModel: ObservableObject {
             }
             count += try TXBusinessV2Outbox().queued(account: user.username, book: book).count
             count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
-            if try TXLedgerV33Store.load(user.username, book)?.localDispatchState != nil { count += 1 }
+            let activeHistory = try TXLedgerV33Store.load(user.username, book)
+            if activeHistory?.localDispatchState != nil { count += 1 }
+            count += try TXMasterCreationQueue.load(user.username, book).filter {
+                $0.body.operation_id != activeHistory?.body.operation_id
+            }.count
             if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book),
                transfer.localDispatchState != nil, transfer.phase != .confirmed { count += 1 }
             localPendingCount = count
@@ -933,6 +937,18 @@ final class LedgerViewModel: ObservableObject {
                         // request has an unresolved outcome. Keep all drafts.
                         if history.localMasterEligible, sameScope(),
                            try TXLedgerV33Store.load(user.username, book.id) != nil { break }
+                        continue
+                    }
+                    // Promote one never-sent creation at a time. The existing
+                    // transaction lock owns the exact request after promotion.
+                    if let next = try TXMasterCreationQueue.load(user.username, book.id).first {
+                        guard try TXLedgerV33Store.load(user.username, book.id) == nil else { break }
+                        do { try await self.promoteMasterCreation(next, token: token) }
+                        catch {
+                            if sameScope() { self.localWriteSyncIssue = "基础资料：已保存本机，" + error.localizedDescription }
+                            break
+                        }
+                        if sameScope() { self.localWriteSyncRevision += 1 }
                         continue
                     }
                     let candidates = try store.load(account: user.username, bookID: book.id)
@@ -1541,8 +1557,10 @@ extension LedgerViewModel {
     private var v33Authorized: Bool { v34LocalCandidate }
     var v33HasPending: Bool {
         guard let name = account?.username, let book = selectedBookID else { return false }
-        do { return try TXLedgerV33Store.load(name, book) != nil }
-        catch { return true }
+        do {
+            if try TXLedgerV33Store.load(name, book) != nil { return true }
+            return try !TXMasterCreationQueue.load(name, book).isEmpty
+        } catch { return true }
     }
     func cachedV33Allows(_ feature: String) -> Bool {
         guard v33Authorized, accessToken != nil, selectedBookID != nil,
@@ -1773,6 +1791,9 @@ extension LedgerViewModel {
 
     func v36SubmitBasic(_ edit: TXBasicEdit, expectedScope: String) async -> String {
         do {
+            if edit.isCreation {
+                return try await enqueueMasterCreation(edit: edit, partner: nil, expectedScope: expectedScope)
+            }
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
                   edit.valid, errorMessage == nil, !isUsingCachedAuthorization, !isBusy,
                   !isLedgerV33Busy, !v33HasPending else { throw TXSettlementAtomicError.stale }
@@ -1836,6 +1857,9 @@ extension LedgerViewModel {
     func v42SubmitLifecycle(partner: TXManagementPartnerCreate? = nil, ruleSet: [TXManagementRuleChange]? = nil,
                             expectedScope: String) async -> String {
         do {
+            if let partner, ruleSet == nil {
+                return try await enqueueMasterCreation(edit: nil, partner: partner, expectedScope: expectedScope)
+            }
             guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
                   cachedV33Allows(partner != nil ? "partner_create" : "rule_set"),
                   selectedBook?.role.uppercased() == "OWNER", errorMessage == nil, !isBusy, !v33HasPending,
@@ -2276,7 +2300,82 @@ extension LedgerViewModel {
         return try await v33Run(proposal, recovering: false)
     }
 
+    // Admission to the local queue is not admission to the server. Retain
+    // device-owner confirmation, and require the live capability at dispatch.
+    func canQueueMasterCreation(_ feature: String) -> Bool {
+        guard ["basic_create", "partner_create"].contains(feature), cachedV33Allows(feature),
+              !isUsingCachedAuthorization, let name = account?.username, let book = selectedBookID,
+              lastSyncAt != nil, !isSettlementCommitBusy else { return false }
+        do {
+            let transfer = try TXSettlementCommitStore().load(account: name, book: book)
+            guard transfer == nil || transfer?.phase == .confirmed else { return false }
+            if let active = try TXLedgerV33Store.load(name, book) {
+                guard active.localMasterEligible, active.localDispatchState != nil else { return false }
+            }
+            return try TXMasterCreationQueue.load(name, book).count < 200
+        } catch { return false }
+    }
+
+    private func enqueueMasterCreation(edit: TXBasicEdit?, partner: TXManagementPartnerCreate?,
+                                       expectedScope: String) async throws -> String {
+        let feature = partner == nil ? "basic_create" : "partner_create"
+        guard (edit != nil) != (partner != nil), let name = account?.username,
+              let book = selectedBook, let token = accessToken,
+              expectedScope == name + "|" + book.id, canQueueMasterCreation(feature),
+              edit.map({ $0.valid && $0.isCreation }) ?? true,
+              partner?.valid ?? true else { throw TXSettlementAtomicError.scope }
+        var body = try v33Body(date: BusinessDates.key(Date()), lines: nil, allocations: nil)
+        body.basic_edit = edit; body.partner_create = partner
+        var intent = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+        intent.localDispatchState = "ready"
+        guard let key = TXMasterCreationQueue.key(intent) else { throw TXSettlementAtomicError.scope }
+        if !book.name.hasPrefix("iOS_TEST_") {
+            try await TXFormalLedgerAccess.confirmFinance(reason: "验证身份后保存基础资料")
+        }
+        guard accessToken == token, account?.username == name, selectedBookID == book.id,
+              canQueueMasterCreation(feature), snapshot.versions[key] == nil else { throw TXSettlementAtomicError.stale }
+        if let active = try TXLedgerV33Store.load(name, book.id) {
+            guard active.body.basic_edit?.sync_id != edit?.sync_id || edit == nil,
+                  active.body.partner_create?.sync_id != partner?.sync_id || partner == nil else {
+                throw TXSettlementAtomicError.locked
+            }
+        }
+        try TXMasterCreationQueue.append(intent)
+        localWriteSyncRevision += 1
+        requestLocalWriteSync()
+        return TXLedgerV33Proposal.localSavedMessage
+    }
+
+    private func promoteMasterCreation(_ intent: TXLedgerV33Proposal, token: String) async throws {
+        let name = intent.body.account, book = intent.body.book_id
+        guard let key = TXMasterCreationQueue.key(intent), accessToken == token,
+              account?.username == name, selectedBookID == book,
+              !isUsingCachedAuthorization, try TXLedgerV33Store.load(name, book) == nil else {
+            throw TXSettlementAtomicError.scope
+        }
+        let before = lastSyncAt
+        await refresh()
+        guard accessToken == token, account?.username == name, selectedBookID == book,
+              !isUsingCachedAuthorization, errorMessage == nil, let after = lastSyncAt,
+              before == nil || after > before!, snapshot.versions[key] == nil,
+              try TXLedgerV33Store.load(name, book) == nil,
+              let head = try TXMasterCreationQueue.load(name, book).first,
+              TXMasterCreationQueue.sameCreation(head, intent) else { throw TXSettlementAtomicError.stale }
+        let transfer = try TXSettlementCommitStore().load(account: name, book: book)
+        guard transfer == nil || transfer?.phase == .confirmed else { throw TXSettlementAtomicError.locked }
+        // Bind the fresh cursor only once, for a never-sent creation intent.
+        var body = try v33Body(date: intent.body.date, lines: nil, allocations: nil,
+                              operationID: intent.body.operation_id)
+        body.basic_edit = intent.body.basic_edit; body.partner_create = intent.body.partner_create
+        var active = TXLedgerV33Proposal(feature: intent.feature, body: body, stockDrafts: [], priceDrafts: [])
+        active.localDispatchState = "ready"
+        guard TXMasterCreationQueue.sameCreation(intent, active) else { throw TXSettlementAtomicError.storage }
+        try TXLedgerV33Store.save(active)
+        try TXMasterCreationQueue.acknowledgePromotion(active)
+    }
+
     private func syncLocalHistory(_ proposal: TXLedgerV33Proposal) async throws {
+        try TXMasterCreationQueue.acknowledgePromotion(proposal)
         let result: String
         switch proposal.localDispatchState {
         case "ready":
@@ -2294,24 +2393,35 @@ extension LedgerViewModel {
 
     // Pending directory values are presentation-only, never inserted into the
     // authoritative ledger snapshot or used as unallocated Android numeric IDs.
-    var pendingMasterDirectoryProposal: TXLedgerV33Proposal? {
+    var pendingMasterDirectoryProposals: [TXLedgerV33Proposal] {
+        guard let name = account?.username, let book = selectedBookID else { return [] }
+        do {
+            let waiting = try TXMasterCreationQueue.load(name, book)
+            guard let active = try TXLedgerV33Store.load(name, book),
+                  active.localDispatchState != nil, active.localMasterEligible else { return waiting }
+            return [active] + waiting.filter { $0.body.operation_id != active.body.operation_id }
+        } catch { return [] }
+    }
+    var pendingMasterDirectoryProposal: TXLedgerV33Proposal? { pendingMasterDirectoryProposals.first }
+
+    func canCancelMasterCreation(_ p: TXLedgerV33Proposal) -> Bool {
         guard let name = account?.username, let book = selectedBookID,
-              let proposal = try? TXLedgerV33Store.load(name, book),
-              proposal.localDispatchState != nil, proposal.localMasterEligible,
-              proposal.matchesFeature, proposal.body.account == name,
-              proposal.body.book_id == book else { return nil }
-        return proposal
+              p.body.account == name, p.body.book_id == book, canCancelLocalHistory,
+              let active = try? TXLedgerV33Store.load(name, book) else { return false }
+        return active.body.operation_id == p.body.operation_id
     }
 
     // These lookups are used only by local entry forms, not finance/report
     // adapters or cloud request builders. A confirmed row takes precedence.
     private func localEntryLookups(_ table: String, confirmed: [TestLookup]) -> [TestLookup] {
         guard let user = account?.username, let book = selectedBookID,
-              let selected = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: selected, account: account),
-              let pending = pendingMasterDirectoryProposal?.pendingCreationLookup(
-                table: table, snapshot: snapshot, account: user, book: book),
-              !confirmed.contains(where: { $0.id == pending.id }) else { return confirmed }
-        return (confirmed + [pending]).sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+              let selected = selectedBook, PurchaseWorkspaceDraftPolicy.authorized(book: selected, account: account) else { return confirmed }
+        var result = confirmed
+        for proposal in pendingMasterDirectoryProposals {
+            if let pending = proposal.pendingCreationLookup(table: table, snapshot: snapshot, account: user, book: book),
+               !result.contains(where: { $0.id == pending.id }) { result.append(pending) }
+        }
+        return result.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
     }
     var localEntryFruits: [TestLookup] { localEntryLookups("fruit", confirmed: snapshot.testFruits) }
     var localEntryPartners: [TestLookup] { localEntryLookups("partner", confirmed: snapshot.testPartners) }
@@ -2333,8 +2443,9 @@ extension LedgerViewModel {
 
     func localEntryStoreHours(_ id: String) -> (start: String, end: String) {
         if let account = account?.username, let book = selectedBookID,
-           let proposal = pendingMasterDirectoryProposal,
-           proposal.pendingCreationLookup(table: "store", snapshot: snapshot, account: account, book: book)?.id == id,
+           let proposal = pendingMasterDirectoryProposals.first(where: {
+               $0.pendingCreationLookup(table: "store", snapshot: snapshot, account: account, book: book)?.id == id
+           }),
            let edit = proposal.body.basic_edit, let start = edit.default_start_time, let end = edit.default_end_time {
             return (start, end)
         }
@@ -2354,17 +2465,25 @@ extension LedgerViewModel {
                   p.localDispatchState == "ready" || p.localDispatchState == "rejected" else {
                 throw TXSettlementAtomicError.locked
             }
+            try TXMasterCreationQueue.acknowledgePromotion(p)
             try TXLedgerV33Store.clear(p)
             localWriteSyncIssue = nil
             localWriteSyncRevision += 1
             refreshLocalWriteStatus()
+            requestLocalWriteSync()
         } catch { localWriteSyncIssue = error.localizedDescription }
     }
 
     func v33Recover() async -> String {
         do {
-            guard let name = account?.username, let book = selectedBookID,
-                  let p = try TXLedgerV33Store.load(name, book) else { return "没有待核对操作" }
+            guard let name = account?.username, let book = selectedBookID else { return "没有待核对操作" }
+            guard let p = try TXLedgerV33Store.load(name, book) else {
+                if try !TXMasterCreationQueue.load(name, book).isEmpty {
+                    requestLocalWriteSync()
+                    return "本机基础资料等待后台同步"
+                }
+                return "没有待核对操作"
+            }
             if p.localDispatchState != nil {
                 guard !localWriteSyncBusy else { return "本机记录正在后台同步" }
                 try await syncLocalHistory(p)

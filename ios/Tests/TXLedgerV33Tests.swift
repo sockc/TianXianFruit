@@ -2,6 +2,39 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testV65CreationQueueFIFOAndCrashPromotion() throws {
+        let book = UUID().uuidString, account = "tester"
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("queue.json")
+        func create(_ name: String, cursor: Int64 = 1) -> TXLedgerV33Proposal {
+            var body = TXLedgerV33Body(protocol_version: 1, book_id: book, account: account,
+                operation_id: UUID().uuidString, device_id: "device-test-01", date: "2026-11-25",
+                expected_cursor: cursor, lines: nil, allocations: nil)
+            body.basic_edit = TXBasicEdit(table: "fruit", sync_id: UUID().uuidString.lowercased(),
+                expected_row_version: 0, name: name, default_unit: "件", enabled: 1)
+            var p = TXLedgerV33Proposal(feature: "basic_create", body: body, stockDrafts: [], priceDrafts: [])
+            p.localDispatchState = "ready"
+            return p
+        }
+        let first = create("苹果"), second = create("香蕉")
+        try TXMasterCreationQueue.append(first, file: file)
+        try TXMasterCreationQueue.append(second, file: file)
+        XCTAssertThrowsError(try TXMasterCreationQueue.append(first, file: file))
+        XCTAssertEqual(try TXMasterCreationQueue.load(account, book, file: file).map { $0.body.operation_id },
+                       [first.body.operation_id, second.body.operation_id])
+        XCTAssertThrowsError(try TXMasterCreationQueue.load("other", book, file: file))
+        XCTAssertThrowsError(try TXMasterCreationQueue.acknowledgePromotion(second, file: file))
+        var sending = first; sending.localDispatchState = "sending"
+        try TXMasterCreationQueue.acknowledgePromotion(sending, file: file)
+        try TXMasterCreationQueue.acknowledgePromotion(sending, file: file)
+        XCTAssertEqual(try TXMasterCreationQueue.load(account, book, file: file).map { $0.body.operation_id },
+                       [second.body.operation_id])
+        try TXMasterCreationQueue.acknowledgePromotion(second, file: file)
+        XCTAssertTrue(try TXMasterCreationQueue.load(account, book, file: file).isEmpty)
+    }
+
     func testV65PendingMasterLookupIsScopedAndNeverResurrectsTombstones() throws {
         let book = UUID().uuidString
         let id = UUID().uuidString.lowercased()

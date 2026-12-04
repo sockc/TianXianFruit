@@ -149,10 +149,10 @@ struct TXBasicDirectoryView: View {
     @State private var savingBasic = false
     @State private var basicSaveError = ""
     @State private var partnerSaveError = ""
-    private var pendingMaster: TXLedgerV33Proposal? {
-        guard let p = model.pendingMasterDirectoryProposal else { return nil }
-        if kind == .partner { return p.feature == "partner_create" ? p : nil }
-        return p.body.basic_edit?.table == kind.rawValue ? p : nil
+    private var pendingMasters: [TXLedgerV33Proposal] {
+        model.pendingMasterDirectoryProposals.filter { p in
+            kind == .partner ? p.feature == "partner_create" : p.body.basic_edit?.table == kind.rawValue
+        }
     }
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var editable: Bool {
@@ -181,17 +181,10 @@ struct TXBasicDirectoryView: View {
         if scope == original && !Task.isCancelled { authorizedScope = allowed ? original : ""; createScope = create ? original : "" }
     }
     private var canCreateMaster: Bool {
-        kind != .partner && model.cachedV33Allows("basic_create") &&
-        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: createScope,
-            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
-            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
-            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+        kind != .partner && !savingBasic && model.canQueueMasterCreation("basic_create")
     }
     private var canCreatePartner: Bool {
-        kind == .partner && model.cachedV33Allows("partner_create") && TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: partnerCreateScope,
-            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
-            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
-            busy: model.isBusy || model.isLedgerV33Busy, pending: model.v33HasPending)
+        kind == .partner && !savingBasic && model.canQueueMasterCreation("partner_create")
     }
     private var canDelete: Bool {
         (model.cachedV33Allows("basic_delete") || (kind != .partner && model.cachedV33Allows("basic_delete_unused_v62"))) &&
@@ -271,7 +264,7 @@ struct TXBasicDirectoryView: View {
                     Label("利润分配", systemImage: "chart.pie")
                 }
             }
-            if let pending = pendingMaster {
+            ForEach(pendingMasters, id: \.body.operation_id) { pending in
                 VStack(alignment: .leading, spacing: 4) {
                     Text((pending.body.basic_edit?.name ?? pending.body.partner_create?.name ?? "") +
                          (pending.feature == "basic" ? " · 修改" : " · 新增")).font(.subheadline.bold())
@@ -280,8 +273,8 @@ struct TXBasicDirectoryView: View {
                     Text("新增资料可先用于本机采购和营业；服务器确认正式编号后才同步依赖业务，不提前计入云端账目。")
                         .font(.caption2).foregroundColor(.secondary)
                 }
-                if model.canCancelLocalHistory {
-                    Button("取消待同步资料", role: .destructive) { model.cancelLocalHistory() }
+                if model.canCancelMasterCreation(pending) {
+                    Button("取消当前待同步资料", role: .destructive) { model.cancelLocalHistory() }
                 }
             }
             if model.v33HasPending {
@@ -365,7 +358,7 @@ struct TXBasicDirectoryView: View {
             } else {
                 // If the exact request has been persisted, do not leave an
                 // editable duplicate form open for an uncertain operation.
-                if model.v33HasPending { selected = nil }
+                if !edit.isCreation && model.v33HasPending { selected = nil }
                 else { basicSaveError = result }
             }
             await verifyAccess()
@@ -426,7 +419,7 @@ struct TXBasicDirectoryView: View {
                                 let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
                                 guard original == scope else { return }
                                 message = result
-                                if result == TXLedgerV33Proposal.localSavedMessage || model.v33HasPending ||
+                                if result == TXLedgerV33Proposal.localSavedMessage ||
                                     result == "服务端提交成功，已同步核对全部变更记录" { addingPartner = false }
                                 else { partnerSaveError = result }
                                 await verifyAccess()

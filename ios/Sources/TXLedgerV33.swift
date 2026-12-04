@@ -1655,6 +1655,74 @@ enum TXLedgerV33Policy {
     }
 }
 
+/// Local-only FIFO. Creation intents have no network authority until promoted
+/// to the original single-operation lock. Never queue financial edits here.
+enum TXMasterCreationQueue {
+    static func key(_ p: TXLedgerV33Proposal) -> String? {
+        guard p.localDispatchState == "ready", p.matchesFeature, p.localMasterEligible,
+              UUID(uuidString: p.body.operation_id) != nil else { return nil }
+        if p.feature == "basic_create", let edit = p.body.basic_edit, edit.isCreation {
+            return edit.table + "|" + edit.sync_id
+        }
+        if p.feature == "partner_create", let person = p.body.partner_create {
+            return "partner|" + person.sync_id
+        }
+        return nil
+    }
+
+    static func sameCreation(_ intent: TXLedgerV33Proposal, _ active: TXLedgerV33Proposal) -> Bool {
+        key(intent) != nil && intent.feature == active.feature && active.matchesFeature &&
+        intent.body.account == active.body.account && intent.body.book_id == active.body.book_id &&
+        intent.body.operation_id == active.body.operation_id && intent.body.date == active.body.date &&
+        intent.body.basic_edit == active.body.basic_edit && intent.body.partner_create == active.body.partner_create
+    }
+
+    private static func url(_ account: String, _ book: String) throws -> URL {
+        try TXInventory094DraftStore.url(scope: "master-create-v65|" + account.lowercased() + "|" + book.lowercased())
+    }
+
+    static func load(_ account: String, _ book: String, file: URL? = nil) throws -> [TXLedgerV33Proposal] {
+        let path = try file ?? url(account, book)
+        guard FileManager.default.fileExists(atPath: path.path) else { return [] }
+        let rows = try JSONDecoder().decode([TXLedgerV33Proposal].self, from: Data(contentsOf: path))
+        let keys = rows.compactMap(key)
+        guard rows.count <= 200, keys.count == rows.count, Set(keys).count == rows.count,
+              Set(rows.map { $0.body.operation_id }).count == rows.count,
+              rows.allSatisfy({ $0.body.account == account && $0.body.book_id == book }) else {
+            throw TXSettlementAtomicError.storage
+        }
+        return rows
+    }
+
+    private static func write(_ rows: [TXLedgerV33Proposal], _ account: String, _ book: String, file: URL?) throws {
+        let path = try file ?? url(account, book)
+        try JSONEncoder().encode(rows).write(to: path, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func append(_ p: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = p.body.account, book = p.body.book_id
+        guard let identity = key(p) else { throw TXSettlementAtomicError.scope }
+        var rows = try load(account, book, file: file)
+        guard rows.count < 200, !rows.contains(where: {
+            key($0) == identity || $0.body.operation_id == p.body.operation_id
+        }) else { throw TXSettlementAtomicError.locked }
+        rows.append(p)
+        try write(rows, account, book, file: file)
+    }
+
+    // Called only after the exact active request is durably installed.
+    // If termination interrupted promotion, remove the matching FIFO head
+    // before any POST or recovery. Never rebuild an already promoted request.
+    static func acknowledgePromotion(_ active: TXLedgerV33Proposal, file: URL? = nil) throws {
+        let account = active.body.account, book = active.body.book_id
+        var rows = try load(account, book, file: file)
+        guard let index = rows.firstIndex(where: { $0.body.operation_id == active.body.operation_id }) else { return }
+        guard index == 0, sameCreation(rows[index], active) else { throw TXSettlementAtomicError.storage }
+        rows.removeFirst()
+        try write(rows, account, book, file: file)
+    }
+}
+
 enum TXLedgerV33Store {
     private static func url(_ account: String, _ book: String) throws -> URL {
         try TXInventory094DraftStore.url(scope: "ledger-v33|" + account.lowercased() + "|" + book.lowercased())
