@@ -80,7 +80,7 @@ struct TXBasicEditorSelection: Identifiable {
 struct TXBasicRecordEditor: View {
     @Environment(\.dismiss) private var dismiss
     let selection: TXBasicEditorSelection
-    let onSave: (TXBasicEdit) -> Void
+    let onSave: (TXBasicEdit) async -> String
     let allowStoreStatus: Bool
     private var canSetStoreStatus: Bool {
         let value = TXFundDataAdapter.number(selection.event.payload["enabled"])
@@ -96,8 +96,10 @@ struct TXBasicRecordEditor: View {
     @State private var end: String
     @State private var confirm = false
     @State private var showCoordinates = false
+    @State private var saving = false
+    @State private var saveError = ""
 
-    init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false, onSave: @escaping (TXBasicEdit) -> Void) {
+    init(selection: TXBasicEditorSelection, allowStoreStatus: Bool = false, onSave: @escaping (TXBasicEdit) async -> String) {
         self.selection = selection; self.onSave = onSave; self.allowStoreStatus = allowStoreStatus
         let p = selection.event.payload
         _name = State(initialValue: p["name"]?.text ?? "")
@@ -166,16 +168,32 @@ struct TXBasicRecordEditor: View {
                     }
                 }
                 Section {
-                    Button("保存并同步") { confirm = true }.disabled(!proposal.valid)
+                    Button("保存") { confirm = true }.disabled(!proposal.valid || saving)
+                    if saving { ProgressView("验证身份并保存").font(.caption) }
+                    if !saveError.isEmpty { Text(saveError).font(.caption).foregroundColor(.orange) }
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }
                 }
             }
             .navigationTitle((selection.event.rowVersion == 0 ? "新增" : "修改") +
                 (selection.event.tableName == "fruit" ? "商品" : selection.event.tableName == "store" ? "位置" : "合伙人"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) } }
+            .interactiveDismissDisabled(saving)
             .confirmationDialog(selection.event.rowVersion == 0 ? "确认新增资料？" : "确认修改云端基础资料？", isPresented: $confirm, titleVisibility: .visible) {
-                Button("确认保存") { guard proposal.valid else { return }; onSave(proposal) }
+                Button("确认保存") {
+                    let value = proposal
+                    guard value.valid, !saving else { return }
+                    saving = true
+                    saveError = ""
+                    Task { @MainActor in
+                        defer { saving = false }
+                        let result = await onSave(value)
+                        if result == TXLedgerV33Proposal.localSavedMessage ||
+                            result == "服务端提交成功，已同步核对全部变更记录" {
+                            dismiss()
+                        } else { saveError = result }
+                    }
+                }
                 Button("取消", role: .cancel) {}
             }
         }.navigationViewStyle(.stack)

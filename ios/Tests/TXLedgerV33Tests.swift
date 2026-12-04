@@ -30,6 +30,22 @@ final class TXLedgerV33Tests: XCTestCase {
         }
     }
 
+    func testOrdinaryMasterCanQueueButPartnerRenameAndFinancialRulesRemainProtected() {
+        let body = TXLedgerV33Body(protocol_version: 1, book_id: UUID().uuidString,
+            account: "tester", operation_id: UUID().uuidString, device_id: "device-test-01",
+            date: "2026-11-25", expected_cursor: 4, lines: nil, allocations: nil)
+        for feature in ["basic", "basic_create", "partner_create"] {
+            var p = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+            p.localDispatchState = "ready"
+            XCTAssertTrue(p.localDispatchValid)
+        }
+        for feature in ["basic_partner", "basic_delete", "rule_set", "profit_rules", "daily", "cutoff", "undo"] {
+            var p = TXLedgerV33Proposal(feature: feature, body: body, stockDrafts: [], priceDrafts: [])
+            p.localDispatchState = "ready"
+            XCTAssertFalse(p.localDispatchValid)
+        }
+    }
+
     func testCapabilitiesFailClosed() throws {
         let json = """
         {"version":1,"scope":"iOS_TEST_","atomic":true,"idempotency":true,"operation_lookup":true,"inventory":true,"daily_generate":false}

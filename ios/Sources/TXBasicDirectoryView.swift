@@ -141,6 +141,8 @@ struct TXBasicDirectoryView: View {
     }
     @State private var addingPartner = false
     @State private var partnerName = ""
+    @State private var partnerSaving = false
+    @State private var partnerSaveError = ""
     @State private var message = ""
     @State private var statusExpanded = false
     @State private var statusFilter = "全部"
@@ -210,7 +212,7 @@ struct TXBasicDirectoryView: View {
 
     private func createRecord() {
         guard canCreateMaster || canCreatePartner else { showCreateReason = true; return }
-        if kind == .partner { partnerName = ""; addingPartner = true; return }
+        if kind == .partner { partnerName = ""; partnerSaveError = ""; addingPartner = true; return }
         let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(),
             rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
         selected = TXBasicEditorSelection(event: event, scope: scope)
@@ -316,9 +318,32 @@ struct TXBasicDirectoryView: View {
         }
     }
 
+    private var pendingMaster: TXLedgerV33Proposal? {
+        // Read a persisted intent, never synthesize a server numeric identity.
+        _ = model.localWriteSyncRevision
+        guard let account = model.account?.username, let book = model.selectedBookID,
+              let p = try? TXLedgerV33Store.load(account, book),
+              p.localDispatchState != nil else { return nil }
+        if p.feature == "partner_create" && kind == .partner { return p }
+        if ["basic", "basic_create"].contains(p.feature) && p.body.basic_edit?.table == kind.rawValue { return p }
+        return nil
+    }
+
     private var directoryList: some View {
         List {
             statusSection
+            if let p = pendingMaster {
+                Section("本机已保存") {
+                    HStack {
+                        Text(p.body.basic_edit?.name ?? p.body.partner_create?.name ?? "基础资料")
+                        Spacer()
+                        Text(p.localDispatchState == "rejected" ? "同步失败" : "待同步／核对")
+                            .font(.caption2).foregroundColor(.orange)
+                    }
+                    Text("以服务端确认的正式资料为准；未分配编号的新资料暂不可用于业务录入。")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
             Section("共 \(rows.count) 条") {
                 if rows.isEmpty { Text("没有匹配资料").foregroundColor(.secondary) }
                 ForEach(rows) { row in directoryRow(row) }
@@ -326,15 +351,14 @@ struct TXBasicDirectoryView: View {
         }
     }
 
-    private func save(_ edit: TXBasicEdit, selection: TXBasicEditorSelection) {
-        selected = nil
-        Task {
-            let original = selection.scope
-            let result = await model.v36SubmitBasic(edit, expectedScope: original)
-            guard original == scope else { return }
-            message = result
-            await verifyAccess()
-        }
+    private func save(_ edit: TXBasicEdit, selection: TXBasicEditorSelection) async -> String {
+        let original = selection.scope
+        let result = await model.v36SubmitBasic(edit, expectedScope: original)
+        guard original == scope else { return "账本已切换，未覆盖原输入" }
+        message = result
+        if result == TXLedgerV33Proposal.localSavedMessage ||
+            result == "服务端提交成功，已同步核对全部变更记录" { selected = nil }
+        return result
     }
 
     private func delete(_ selection: TXBasicEditorSelection) {
@@ -377,27 +401,38 @@ struct TXBasicDirectoryView: View {
                 NavigationView {
                     Form {
                         TextField("合伙人姓名", text: $partnerName)
-                        Button("保存并同步") {
+                        Button("保存") {
                             guard canCreatePartner else { return }
                             let value = TXManagementPartnerCreate(sync_id: UUID().uuidString.lowercased(),
                                 name: partnerName.trimmingCharacters(in: .whitespacesAndNewlines))
                             guard value.valid else { return }
                             let original = scope
-                            addingPartner = false
-                            Task {
+                            partnerSaving = true
+                            partnerSaveError = ""
+                            Task { @MainActor in
+                                defer { partnerSaving = false }
                                 let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
-                                if original == scope { message = result; await verifyAccess() }
+                                if original == scope {
+                                    message = result
+                                    if result == TXLedgerV33Proposal.localSavedMessage ||
+                                        result == "服务端提交成功，已同步核对全部变更记录" {
+                                        addingPartner = false
+                                    } else { partnerSaveError = result }
+                                }
                             }
-                        }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner)
+                        }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner || partnerSaving)
+                        if partnerSaving { ProgressView("验证身份并保存").font(.caption) }
+                        if !partnerSaveError.isEmpty { Text(partnerSaveError).font(.caption).foregroundColor(.orange) }
                     }.navigationTitle("新增合伙人")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false }.disabled(partnerSaving) } }
+                    .interactiveDismissDisabled(partnerSaving)
                 }.navigationViewStyle(.stack)
             }
             .sheet(item: $exitSource) { source in
                 TXPartnerExitEditorV63(source: source).environmentObject(model)
             }
             .sheet(item: $selected) { item in
-                TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in save(edit, selection: item) }
+                TXBasicRecordEditor(selection: item, allowStoreStatus: model.cachedV33Allows("store_status_v62")) { edit in await save(edit, selection: item) }
             }
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
