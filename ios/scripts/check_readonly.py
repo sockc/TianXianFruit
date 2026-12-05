@@ -1465,7 +1465,9 @@ assert "$0.autoSyncRequested == true" in swift["LedgerViewModel.swift"]
 assert "findPurchaseCommit(existing.proposal)" in swift["LedgerViewModel.swift"]
 
 assert "CREATE TABLE IF NOT EXISTS local_intent" in swift["BusinessV2Transaction.swift"]
-assert "try outbox.enqueue(TXBusinessV2QueuedIntent" in swift["LedgerViewModel.swift"]
+business_queue147 = swift["LedgerViewModel.swift"].split("func enqueueLocalBusiness(", 1)[1].split("func cancelQueuedBusiness(", 1)[0]
+assert "let intent = TXBusinessV2QueuedIntent(scope: scope, draft: draft)" in business_queue147
+assert business_queue147.index("try outbox.enqueue(intent)") < business_queue147.index("localQueuedBusiness.append(intent)") < business_queue147.index("requestLocalWriteSync()")
 assert "try await recoverBusinessV2(original)" in swift["LedgerViewModel.swift"]
 assert "saveLocalAndClose()" in v2editor
 
