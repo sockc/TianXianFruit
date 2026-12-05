@@ -1532,3 +1532,16 @@ assert 'formal_rule_center_confirm_v68: Bool?' in swift["TXLedgerV33.swift"]
 assert 'model.v33Capability("rule_set_full")' in swift["TXProfitRuleDirectoryView.swift"]
 assert 'TXProfitRuleReadout.confirmationRows(snapshot) == ruleSet' in swift["LedgerViewModel.swift"]
 print("Build 140 exact fallback-center confirmation UI guard PASS")
+
+# Build 146 history UX: exact success only; pending finance/receipt paths remain protected.
+assert 'TXHistorySaveOutcome.canClose(result)' in swift['TXDirectPurchaseHistoryEditor.swift']
+assert '修改采购人／原明细' in swift['TXDirectPurchaseHistoryEditor.swift']
+assert 'onVerifiedDelete?()' in swift['TXBusinessLinkedDeletePanel.swift']
+assert 'target.sourceMatches(model.customerSnapshot, date: date, cleared: true)' in swift['TXBusinessLinkedDeletePanel.swift']
+assert 'onSaved: onClose' in swift['BusinessCloudDetailView.swift']
+for first, last in [('func v61LinkedEditPreview(', 'func v61SubmitLinkedEdit('), ('func v48LinkedDeletePreview(', 'func v48SubmitLinkedDelete(')]:
+    body146 = swift['LedgerViewModel.swift'].split(first, 1)[1].split(last, 1)[0]
+    assert 'await refresh()' in body146 and 'await refreshCustomer()' in body146
+    assert 'cursor: customerCursor, date: date)' in body146
+assert 'model.localPendingCount > 0' in swift['AndroidStyleShell.swift']
+print('Build 146 exact close, purchase editor choice, linked preview and pending status PASS')

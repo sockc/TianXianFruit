@@ -456,7 +456,7 @@ struct TXInlineBusinessHistory: View {
                 }
                 Text((record?.payload["store_name"]?.text ?? "") + " · " + date).font(.subheadline)
                 if model.selectedBook?.name.hasPrefix("iOS_TEST_") != true && model.cachedV33Allows("business_linked_delete_v62") {
-                    TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID, autoStart: true)
+                    TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID, autoStart: true, onVerifiedDelete: onClose)
                 } else if allowed, target != nil {
                     Text("仅已授权且没有关联来源的独立测试营业可删除。").font(.caption).foregroundColor(.secondary)
                     Button("确认删除此营业记录", role: .destructive) { confirmDelete = true }
@@ -491,7 +491,7 @@ struct TXInlineBusinessHistory: View {
             }
             if !deleteRequested, let record, model.selectedBook?.name.hasPrefix("iOS_TEST_") != true {
                 TXFormalBusinessWorkspace(record: record, bookID: bookID, date: date,
-                    preferredMode: preferredFormalMode)
+                    preferredMode: preferredFormalMode, onSaved: onClose)
                     .id(bookID + "|" + recordID + "|" + (model.account?.username ?? ""))
             }
             if model.v33HasPending && !saving {
@@ -618,6 +618,7 @@ private struct TXFormalBusinessCountsPanel: View {
     let bookID: String
     let date: String
     var autoStart = false
+    var onSaved: (() -> Void)? = nil
     @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var fresh = ""
@@ -669,7 +670,7 @@ private struct TXFormalBusinessCountsPanel: View {
         let result = await model.v57SubmitBusinessCounts(target, date: date, expectedScope: original)
         if scope == original {
             message = result
-            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
+            if TXHistorySaveOutcome.canClose(result) { editing = false; onSaved?(); return }
             if !model.v33HasPending && model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == version + 1,
                TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["new_customer"]) == target.new_customer,
                TXBusinessManualCountPolicy.count(model.snapshot.records["store_daily_record|" + record.syncId]?.payload["old_customer"]) == target.old_customer {
@@ -697,7 +698,9 @@ private struct TXFormalBusinessCountsPanel: View {
                 HStack {
                     Button("取消") { editing = false }.disabled(saving)
                     Spacer()
-                    Button("保存客户数") { confirm = true }.buttonStyle(.borderedProminent)
+                    Button("保存客户数") {
+                        if onSaved != nil { Task { await submit() } } else { confirm = true }
+                    }.buttonStyle(.borderedProminent)
                         .disabled(!permitted || saving || target == nil)
                 }
                 Text("只修改手工客户数；已有关联结算或经营评分的日期暂不开放。")
@@ -721,6 +724,7 @@ private struct TXFormalBusinessDetailsPanel: View {
     let bookID: String
     let date: String
     var autoStart = false
+    var onSaved: (() -> Void)? = nil
     @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var start = ""
@@ -783,7 +787,7 @@ private struct TXFormalBusinessDetailsPanel: View {
         let result = await model.v58SubmitBusinessDetails(target, date: date, expectedScope: original)
         if scope == original {
             message = result
-            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
+            if TXHistorySaveOutcome.canClose(result) { editing = false; onSaved?(); return }
             if !model.v33HasPending && target.readback(model.snapshot, date: date) { editing = false }
         }
     }
@@ -818,7 +822,9 @@ private struct TXFormalBusinessDetailsPanel: View {
                 }.disabled(!permitted || saving || version != record.rowVersion)
                 Text("只更正时间、开销、付款人及相应利润；收款、凌晨、客户与库存不变。有相关结算历史的账本仍受限制。")
                     .font(.caption2).foregroundColor(.secondary)
-                Button { confirm = true } label: {
+                Button {
+                    if onSaved != nil { Task { await submit() } } else { confirm = true }
+                } label: {
                     Text(saving ? "保存中…" : "保存修改").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent).disabled(!permitted || saving || target == nil)
@@ -841,6 +847,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
     let bookID: String
     let date: String
     var autoStart = false
+    var onSaved: (() -> Void)? = nil
     @State private var attemptedAutoStart = false
     @State private var authorizedScope = ""
     @State private var receiptEditable = false
@@ -918,7 +925,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
         let result = await model.v59SubmitBusinessUnified(target, date: date, expectedScope: original)
         if scope == original {
             message = result
-            if result == TXLedgerV33Proposal.localSavedMessage { editing = false; return }
+            if TXHistorySaveOutcome.canClose(result) { editing = false; onSaved?(); return }
             if !model.v33HasPending && target.readback(model.snapshot, date: date) { editing = false }
         }
     }
@@ -980,7 +987,9 @@ private struct TXFormalBusinessUnifiedPanel: View {
                     contribution: target.flatMap { TXBusinessContributionPolicy.contribution(revenue: $0.totals.reduce(Decimal.zero,+), expense: $0.expense, payload: record.payload) } ?? "待核对")
                 Text("保留原收款人身份、库存及凌晨数据。服务端按营业日期及相邻自然日重新核验关联来源，结算历史仍受限制。")
                     .font(.caption2).foregroundColor(.secondary)
-                Button { confirm = true } label: {
+                Button {
+                    if onSaved != nil { Task { await submit() } } else { confirm = true }
+                } label: {
                     Text(saving ? "保存中…" : "保存修改").font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent).disabled(!permitted || saving || target == nil)
@@ -1004,6 +1013,7 @@ private struct TXFormalLinkedBusinessEditPanel: View {
     let record: SyncEvent
     let bookID: String
     let date: String
+    var onSaved: (() -> Void)? = nil
     @State private var authorized = false
     @State private var preview: TXBusinessLinkedEditV61Preview?
     @State private var lines: [TXBusinessV2CollectorInput] = []
@@ -1061,6 +1071,7 @@ private struct TXFormalLinkedBusinessEditPanel: View {
         if message == TXLedgerV33Proposal.localSavedMessage ||
             (!model.v33HasPending && target.ledgerReadback(model.snapshot, date: date)) {
             preview = nil; lines = []
+            if TXHistorySaveOutcome.canClose(message) { onSaved?() }
         }
     }
     var body: some View {
@@ -1082,7 +1093,9 @@ private struct TXFormalLinkedBusinessEditPanel: View {
                     } ?? "待核对")
                 Text("原收款人、位置、时间、费用、客户数保持不变。修改先保存本机，后台按原版本核对两路数据；若有关联账单、结算或次日依赖，服务器拒绝覆盖。")
                     .font(.caption2).foregroundColor(.secondary)
-                Button { confirm = true } label: {
+                Button {
+                    if onSaved != nil { Task { await submit() } } else { confirm = true }
+                } label: {
                     Text("保存收款修改").font(.headline).frame(maxWidth: .infinity, minHeight: 42)
                 }.buttonStyle(.borderedProminent).disabled(!enabled || working || target == nil)
                 Button("取消编辑") { preview = nil; lines = [] }.disabled(working)
@@ -1165,8 +1178,8 @@ enum TXFormalBusinessWorkspaceMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .unified: return "营业联合修改"
-        case .linked: return "自然日及凌晨收款"
+        case .unified: return "营业资料及收款"
+        case .linked: return "更正自然日及凌晨收款"
         case .bill: return "账单补录"
         case .details: return "营业时间与开销"
         case .counts: return "客户数"
@@ -1186,6 +1199,7 @@ private struct TXFormalBusinessWorkspace: View {
     let bookID: String
     let date: String
     var preferredMode: TXFormalBusinessWorkspaceMode? = nil
+    var onSaved: (() -> Void)? = nil
     @State private var modes: [TXFormalBusinessWorkspaceMode] = []
     @State private var active: TXFormalBusinessWorkspaceMode?
     @State private var checking = true
@@ -1223,15 +1237,15 @@ private struct TXFormalBusinessWorkspace: View {
     @ViewBuilder private func editor(_ mode: TXFormalBusinessWorkspaceMode) -> some View {
         switch mode {
         case .unified:
-            TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date, autoStart: true)
+            TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date, autoStart: true, onSaved: onSaved)
         case .linked:
-            TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date)
+            TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date, onSaved: onSaved)
         case .bill:
             TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)
         case .details:
-            TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date, autoStart: true)
+            TXFormalBusinessDetailsPanel(record: record, bookID: bookID, date: date, autoStart: true, onSaved: onSaved)
         case .counts:
-            TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date, autoStart: true)
+            TXFormalBusinessCountsPanel(record: record, bookID: bookID, date: date, autoStart: true, onSaved: onSaved)
         }
     }
     var body: some View {
@@ -1243,7 +1257,7 @@ private struct TXFormalBusinessWorkspace: View {
                 HStack {
                     Text(active.title).font(.subheadline.bold()).foregroundColor(TXTheme.primary)
                     Spacer()
-                    Button("其他操作") { confirmReturn = true }
+                    Button("切换修改项目") { confirmReturn = true }
                         .font(.caption).disabled(busy)
                 }
                 editor(active).id(active)

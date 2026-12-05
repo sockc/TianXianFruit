@@ -700,9 +700,10 @@ private struct BusinessPage: View {
     private func requestDeleteRecord(_ row: StoreDailyRow) {
         guard !model.inlineLedgerEditing,
               !model.isUsingCachedAuthorization,
-              model.cachedV33Allows("business_linked_delete_v62") || BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
+              model.cachedV33Allows("business_linked_delete_v62") ||
+              (model.cachedV33Allows("business_history") && BusinessCorrectionEntryPolicy.allowed(book: model.selectedBook,
                 record: model.snapshot.records["store_daily_record|" + row.id], events: Array(model.snapshot.records.values),
-                cachedAuthorization: model.isUsingCachedAuthorization) else { return }
+                cachedAuthorization: model.isUsingCachedAuthorization)) else { return }
         openExistingRecord(row)
         if existingRecordID == row.id { existingDeleteMode = true }
     }
@@ -927,7 +928,7 @@ private struct BusinessPage: View {
     private func businessHistoryRow(_ row: StoreDailyRow) -> some View {
         let canDelete = !model.isUsingCachedAuthorization &&
             (model.cachedV33Allows("business_linked_delete_v62") ||
-             model.selectedBook?.name.hasPrefix("iOS_TEST_") == true)
+             (model.selectedBook?.name.hasPrefix("iOS_TEST_") == true && model.cachedV33Allows("business_history")))
         return HStack(alignment: .top, spacing: 5) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {

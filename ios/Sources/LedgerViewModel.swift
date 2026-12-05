@@ -2130,8 +2130,12 @@ extension LedgerViewModel {
               await v33Capability("business_linked_edit_v61"), token == accessToken,
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? "")
         else { throw TXSettlementAtomicError.scope }
-        await refresh(forceFull: true)
-        await refreshCustomer(forceFull: true)
+        // Pull only new events first; refreshCustomer itself performs a full
+        // replay when overnight coverage or its committed cursor is missing.
+        await refresh()
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              !isUsingCachedAuthorization, errorMessage == nil, !isBusy else { throw TXSettlementAtomicError.stale }
+        await refreshCustomer()
         guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               !isUsingCachedAuthorization, errorMessage == nil, customerError == nil,
               customerOvernightCovered, customerAPIAvailable, customerSyncedAt != nil,
@@ -2304,8 +2308,12 @@ extension LedgerViewModel {
               await v33Capability(linkedLifecycleFeature("business_linked_delete")),
               expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""), token == accessToken
               else { throw TXSettlementAtomicError.scope }
-        await refresh(forceFull: true)
-        await refreshCustomer(forceFull: true)
+        // Pull only new events first; refreshCustomer itself performs a full
+        // replay when overnight coverage or its committed cursor is missing.
+        await refresh()
+        guard token == accessToken, expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
+              !isUsingCachedAuthorization, errorMessage == nil, !isBusy else { throw TXSettlementAtomicError.stale }
+        await refreshCustomer()
         guard expectedScope == (account?.username ?? "") + "|" + (selectedBookID ?? ""),
               token == accessToken, !isUsingCachedAuthorization, errorMessage == nil,
               customerError == nil, customerSyncedAt != nil, customerOvernightCovered,

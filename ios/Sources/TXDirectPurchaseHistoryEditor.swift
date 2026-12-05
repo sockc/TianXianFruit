@@ -1,5 +1,12 @@
 import SwiftUI
 
+enum TXHistorySaveOutcome {
+    static let verifiedServerMessage = "服务端提交成功，已同步核对全部变更记录"
+    static func canClose(_ message: String) -> Bool {
+        message == TXLedgerV33Proposal.localSavedMessage || message == verifiedServerMessage
+    }
+}
+
 enum TXDirectPurchaseRoute {
     enum Kind: Equatable { case temporary, planned }
     enum Editor: Equatable { case history, items, planned }
@@ -86,6 +93,8 @@ struct TXDirectPurchaseHistoryEditor: View {
     @State private var loading = true
     @State private var saving = false
     @State private var message = ""
+    @State private var alternate: TXDirectPurchaseRoute.Editor?
+    @State private var confirmSwitch = false
     private var scope: String { request.account + "|" + request.bookID }
     private var sameScope: Bool {
         request.matches(account: model.account?.username, bookID: model.selectedBookID)
@@ -102,8 +111,9 @@ struct TXDirectPurchaseHistoryEditor: View {
               let value = PurchaseOrderRow(row), value.date == order.date else { return nil }
         return value
     }
-    private func load() async {
-        loading = true; message = ""; selection = nil
+    private func load(preferred: TXDirectPurchaseRoute.Editor? = nil) async {
+        guard !saving else { return }
+        loading = true; message = ""; selection = nil; alternate = nil
         defer { loading = false }
         guard ready, let current, let kind = TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot),
               let row = model.snapshot.records["purchase_order|" + order.id] else {
@@ -115,10 +125,17 @@ struct TXDirectPurchaseHistoryEditor: View {
         let stock = formal ? model.cachedV33Allows("purchase_items_v62") : model.cachedV33Allows("purchase_inventory_items")
         let items = TXPurchaseItemsTarget.from(order: current, snapshot: model.snapshot)
         let history = TXPurchaseHistoryEditor.target(order: current, snapshot: model.snapshot)
-        let route = TXDirectPurchaseRoute.editor(kind: kind,
-            history: model.cachedV33Allows("purchase_history") && history != nil,
-            items: (independent || stock) && items != nil,
-            plan: model.cachedV33Allows("purchase_plan_edit"))
+        let historyAllowed = model.cachedV33Allows("purchase_history") && history != nil
+        let itemsAllowed = (independent || stock) && items != nil
+        let defaultRoute = TXDirectPurchaseRoute.editor(kind: kind, history: historyAllowed,
+            items: itemsAllowed, plan: model.cachedV33Allows("purchase_plan_edit"))
+        let route: TXDirectPurchaseRoute.Editor?
+        if kind == .temporary, preferred == .history, historyAllowed { route = .history }
+        else if kind == .temporary, preferred == .items, itemsAllowed { route = .items }
+        else { route = defaultRoute }
+        if kind == .temporary && historyAllowed && itemsAllowed {
+            alternate = route == .items ? .history : .items
+        }
         switch route {
         case .history:
             if let history { selection = .history(history) }
@@ -143,7 +160,7 @@ struct TXDirectPurchaseHistoryEditor: View {
             let result = await action()
             saving = false
             guard sameScope else { return }
-            if result == TXLedgerV33Proposal.localSavedMessage { onClose() }
+            if TXHistorySaveOutcome.canClose(result) { onClose() }
             else {
                 // Leave the actual returned result visible. Never report a
                 // network/protected finance operation as saved prematurely.
@@ -154,6 +171,14 @@ struct TXDirectPurchaseHistoryEditor: View {
     }
     var body: some View {
         VStack(spacing: 0) {
+            if let alternate, let _ = selection {
+                HStack {
+                    Spacer()
+                    Button(alternate == .history ? "修改采购人／原明细" : "增减或更换商品") {
+                        confirmSwitch = true
+                    }.font(.subheadline).disabled(saving || !ready)
+                }.padding(.horizontal, 12).padding(.top, 8)
+            }
             if let selection {
                 switch selection {
                 case .history(let target):
@@ -200,6 +225,14 @@ struct TXDirectPurchaseHistoryEditor: View {
         }
         .disabled(saving)
         .interactiveDismissDisabled(saving)
+        .confirmationDialog("切换采购修改方式？", isPresented: $confirmSwitch, titleVisibility: .visible) {
+            Button("切换并放弃本页未保存修改", role: .destructive) {
+                if let alternate { Task { await load(preferred: alternate) } }
+            }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("采购人更改和商品增减使用不同的原子事务。请先保存当前修改，再修改另一项。")
+        }
         .task { await load() }
         .onChange(of: sameScope) { valid in if !valid { onClose() } }
     }

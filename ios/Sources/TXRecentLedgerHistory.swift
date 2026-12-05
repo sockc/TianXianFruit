@@ -332,9 +332,9 @@ struct TXCompactPurchaseOrderCard: View {
         TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot)
     }
     private var canDelete: Bool {
-        ready && !working && request == nil && deletion == nil && kind.map {
-            model.cachedV33Allows($0 == .planned ? "purchase_plan_delete" : "purchase_history_delete")
-        } == true
+        guard ready, !working, request == nil, deletion == nil, let kind else { return false }
+        let feature = kind == .planned ? "purchase_plan_delete" : "purchase_history_delete"
+        return model.cachedV33Allows(feature)
     }
 
     private func openEdit() {
@@ -403,7 +403,18 @@ struct TXCompactPurchaseOrderCard: View {
         }
     }
 
-    var body: some View {
+    private var editPresented: Binding<Bool> {
+        Binding(get: { request != nil }, set: { if !$0 { request = nil } })
+    }
+    private var deletePresented: Binding<Bool> {
+        Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } })
+    }
+    private func deletionMessage(_ value: TXDirectPurchaseDeletion) -> String {
+        let amount = order.totalCost.formatted(.number.precision(.fractionLength(2)))
+        let identity = [order.date, order.buyer, amount].joined(separator: " · ")
+        return identity + "\n" + value.warning + " 系统仍将核对库存、结算及关联记录；真实转账不改动。"
+    }
+    private var rowContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
                 .txHistoryPress(canDelete: canDelete, edit: openEdit, delete: prepareDelete)
@@ -412,21 +423,22 @@ struct TXCompactPurchaseOrderCard: View {
             if working { ProgressView().controlSize(.small) }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
+    }
+    private var editorContent: some View {
+        Group {
             if let request {
                 TXDirectPurchaseHistoryEditor(order: order, request: request, onClose: { self.request = nil })
             }
         }
-        // Long press never presents a detail sheet; exactly one destructive confirmation.
-        .alert(deletion?.title ?? "删除采购？",
-               isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
-               presenting: deletion) { value in
+    }
+    var body: some View {
+        rowContent
+        .sheet(isPresented: editPresented) { editorContent }
+        .alert(deletion?.title ?? "删除采购？", isPresented: deletePresented, presenting: deletion) { value in
             Button("确认删除", role: .destructive) { confirmDelete(value) }
             Button("取消", role: .cancel) { deletion = nil }
         } message: { value in
-            Text(order.date + " · " + order.buyer + " · " +
-                 order.totalCost.formatted(.number.precision(.fractionLength(2))) + "\n" +
-                 value.warning + " 系统仍将核对库存、结算及关联记录；真实转账不改动。")
+            Text(deletionMessage(value))
         }
         .onChange(of: scope) { _ in
             request = nil; deletion = nil; deleteToken = nil; working = false; message = ""

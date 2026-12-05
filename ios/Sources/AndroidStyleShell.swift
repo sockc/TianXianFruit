@@ -217,16 +217,17 @@ struct TXCoreSyncControl: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var showSync = false
     private var status: String {
-        if model.isBusy || model.isCustomerBusy { return "同步中" }
+        if model.localWriteSyncIssue != nil || model.errorMessage != nil || model.customerError != nil { return "同步异常" }
         if model.isUsingCachedAuthorization { return "离线" }
-        if model.errorMessage != nil || model.customerError != nil { return "同步异常" }
+        if model.localPendingCount > 0 { return "待同步 " + String(model.localPendingCount) }
+        if model.isBusy || model.isCustomerBusy || model.localWriteSyncBusy { return "同步中" }
         guard let time = model.lastSyncAt else { return "待同步" }
         return "✓ 已同步 " + time.formatted(date: .omitted, time: .shortened)
     }
     var body: some View {
         Button { showSync = true } label: {
             Text(status).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                .foregroundColor(model.errorMessage != nil || model.customerError != nil || model.isUsingCachedAuthorization ? .orange : TXTheme.primary)
+                .foregroundColor(model.errorMessage != nil || model.customerError != nil || model.localWriteSyncIssue != nil || model.isUsingCachedAuthorization ? .orange : TXTheme.primary)
                 .padding(.horizontal, 8).padding(.vertical, 7)
                 .background(TXTheme.primary.opacity(0.09), in: Capsule())
         }.buttonStyle(.plain)
@@ -237,6 +238,14 @@ struct TXCoreSyncControl: View {
                 TXCloudSyncStatusBar()
                 if let error = model.customerError {
                     Text(error).font(.caption2).foregroundColor(.orange)
+                }
+                if model.localPendingCount > 0 {
+                    Text("本机已保存 · " + String(model.localPendingCount) + " 项待同步").font(.caption2)
+                }
+                if let issue = model.localWriteSyncIssue {
+                    Text(issue).font(.caption2).foregroundColor(.orange)
+                    Button("核对并重试") { model.requestLocalWriteSync() }
+                        .disabled(model.localWriteSyncBusy)
                 }
                 Button("关闭") { showSync = false }
             }.padding(16).frame(minWidth: 240)

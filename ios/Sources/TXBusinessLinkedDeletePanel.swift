@@ -7,6 +7,7 @@ struct TXBusinessLinkedDeletePanel: View {
     let date: String
     let bookID: String
     var autoStart = false
+    var onVerifiedDelete: (() -> Void)? = nil
     @State private var attemptedAutoStart = false
     @State private var allowedScope = ""
     @State private var target: TXBusinessLinkedDeleteTarget?
@@ -63,7 +64,16 @@ struct TXBusinessLinkedDeletePanel: View {
         Task {
             let result = await model.v48SubmitLinkedDelete(target, date: date, expectedScope: original)
             working = false
-            if original == scope { message = result; self.target = nil }
+            if original == scope {
+                message = result; self.target = nil
+                let key = "store_daily_record|" + target.record_sync_id
+                if result == TXHistorySaveOutcome.verifiedServerMessage,
+                   !model.v33HasPending, model.snapshot.records[key] == nil,
+                   model.snapshot.versions[key] == target.expected_row_version + 1,
+                   target.sourceMatches(model.customerSnapshot, date: date, cleared: true) {
+                    onVerifiedDelete?()
+                }
+            }
         }
     }
     var body: some View {
