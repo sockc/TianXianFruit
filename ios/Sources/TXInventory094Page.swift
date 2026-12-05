@@ -264,159 +264,204 @@ struct TXInventory094Page: View {
         }.padding(10).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    var body: some View {
+    @ViewBuilder private var inventoryHeader: some View {
+        // Keep the date on its own full-width row on compact
+        // iPhones. The sync control no longer squeezes the date.
+        HStack(spacing: 6) {
+            Text("库存").font(.headline.bold())
+            Spacer()
+            TXCoreSyncControl()
+        }
+        TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)
+    }
+
+    @ViewBuilder private var inventoryFilters: some View {
+        HStack(spacing: 8) {
+            Picker("商品筛选", selection: $stockFilter) {
+                ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented)
+            Button {
+                showSearch.toggle()
+                if !showSearch { search = "" }
+            } label: { Image(systemName: "magnifyingglass").frame(width: 32, height: 32) }
+            .buttonStyle(.plain).accessibilityLabel("搜索商品")
+        }
+        if showSearch {
+            TextField("查找商品", text: $search).textFieldStyle(.roundedBorder)
+        }
+    }
+
+    @ViewBuilder private var inventoryStatus: some View {
+        HStack(spacing: 5) {
+            Image(systemName: model.isLedgerV33Busy ? "arrow.triangle.2.circlepath" :
+                  (model.v33HasPending ? "exclamationmark.icloud" : "icloud"))
+            Text(syncStatus)
+            Spacer(minLength: 0)
+            if editable && autoEnabled { Text("自动保存").foregroundColor(TXTheme.primary) }
+        }.font(.caption2).foregroundColor(.secondary)
+        if !error.isEmpty { Text(error).font(.caption).foregroundColor(.red) }
+        TXLedgerV33InventoryActions(date: date, count: eligibleDraftCount, onReload: reload)
+        if let report, !report.hasGlobalIssues,
+           eligibleDraftCount < drafts.count + prices.count {
+            Text("异常商品草稿原样保留，仅提交未受影响的记录。")
+                .font(.caption2).foregroundColor(.orange)
+        }
+        if autoEnabled && !freshAutosaveSession && (!drafts.isEmpty || !prices.isEmpty) {
+            Text("有上次遗留草稿，请手动核对并同步")
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        if !autoMessage.isEmpty { Text(autoMessage).font(.caption2).foregroundColor(.secondary) }
+    }
+
+    @ViewBuilder private func reportOverview(_ report: TXInventory094Policy.Report) -> some View {
+        DisclosureGroup(isExpanded: $showInventorySummary) {
+            summary(report.rows)
+            NavigationLink(destination: TXInventory096Detail(initialDate: day)) {
+                Label("商品利润与库存经营分析", systemImage: "chart.bar.xaxis").font(.caption.bold())
+            }
+        } label: {
+            HStack {
+                Text("库存汇总").font(.subheadline.bold())
+                Spacer()
+                Text("\(report.rows.count)项 · 今日采购\(report.rows.filter { $0.purchased > 0.000001 }.count)项")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+        }
+        if report.rows.contains(where: { row in
+            let value = TXInventory095Valuation.item(row, draft: drafts.first { $0.key == row.key })
+            return !value.counted || value.anomaly || value.closingCost == nil
+        }) {
+            Text("有未盘点、缺成本或异常商品，估值仅包含已知金额。")
+                .font(.caption2).foregroundColor(.orange)
+        }
+        if !report.issues.isEmpty {
+            DisclosureGroup(report.hasGlobalIssues ?
+                "存在归属不明的库存缺口，已暂停草稿编辑" :
+                "已隔离 \(report.quarantinedKeys.count) 项异常商品，正常商品可盘点") {
+                ForEach(report.issues, id: \.self) { Text($0).font(.caption) }
+            }.foregroundColor(.orange).font(.caption.bold())
+        }
+    }
+
+    private func filteredRows(_ report: TXInventory094Policy.Report) -> [TXInventory094Policy.Row] {
+        let rows = report.rows.filter { row in
+            let matchesSearch = search.isEmpty || row.name.localizedCaseInsensitiveContains(search)
+            let matchesFilter = stockFilter == "全部" ||
+                (stockFilter == "今日采购" && row.purchased > 0.000001) ||
+                (stockFilter == "仅结转" && row.purchased <= 0.000001 && row.opening > 0.000001)
+            return matchesSearch && matchesFilter
+        }
+        return rows
+    }
+
+    @ViewBuilder private func rowStatus(_ report: TXInventory094Policy.Report, rows: [TXInventory094Policy.Row]) -> some View {
+        HStack {
+            Text("\(rows.count) 项商品").font(.caption.bold())
+            Spacer()
+            Text("已同步 \(rows.filter { $0.savedID != nil }.count) · 本地草稿 \(drafts.count)")
+                .font(.caption2).foregroundColor(.secondary)
+        }
+        if rows.isEmpty {
+            Text(report.quarantinedKeys.isEmpty && !report.hasGlobalIssues
+                 ? "当前筛选没有匹配库存，未保存不等于实际库存为零"
+                 : "当前筛选无可核对库存；异常记录未计入，不能视为实际库存为零")
+                .font(.caption).foregroundColor(.secondary).padding(.vertical, 10)
+        }
+        if prices.contains(where: { value in
+            !report.rows.contains { row in
+                row.key.product == value.product &&
+                (value.kind == .retail || row.key.unit == value.unit) &&
+                value.basis == (value.kind == .cost ? row.manualBasis : row.retailBasis)
+            }
+        }) {
+            Text("存在与云端版本不一致的价格草稿，未用于估值；原草稿保留。")
+                .font(.caption2).foregroundColor(.orange)
+        }
+    }
+
+    private func inventoryCard(_ row: TXInventory094Policy.Row, report: TXInventory094Policy.Report) -> some View {
+        TXInventory094Card(row: row, draft: drafts.first { $0.key == row.key },
+            editable: editable, onSave: save,
+            onInvalid: { autosaveDelay?.cancel() },
+            onPrice: {
+                guard !report.quarantinedKeys.contains(where: { $0.product == row.key.product }) else {
+                    error = "该商品其他单位存在异常，暂不能修改价格"
+                    return
+                }
+                priceEditor = row
+            })
+            .id(revision + "|" + row.key.product + "|" + row.key.unit)
+    }
+
+    @ViewBuilder private func reportContent(_ report: TXInventory094Policy.Report) -> some View {
+        let rows = filteredRows(report)
+        reportOverview(report)
+        rowStatus(report, rows: rows)
+        LazyVStack(spacing: 8) {
+            ForEach(rows) { row in
+                inventoryCard(row, report: report)
+            }
+        }
+        if drafts.contains(where: { draft in !report.rows.contains { $0.key == draft.key } }) {
+            Text("部分本地草稿的商品已不在当前云端库存中；草稿保留，需核对后再处理。")
+                .font(.caption2).foregroundColor(.orange)
+        }
+    }
+
+    private func refreshInventoryAuthorization() async {
+        autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
+        let original = revision, permission = model.permissionRevision
+        let write = await model.v33Capability("inventory")
+        let allowed = await model.v33Capability("inventory_auto")
+        if original == revision && permission == model.permissionRevision && !Task.isCancelled {
+            cloudInventoryAllowed = write; autoEnabled = allowed; capabilityRevision = original
+        }
+    }
+
+    private func reloadChangedLocalDrafts() {
+        // Another date's sync attempt or a failed attempt with unchanged
+        // persisted drafts must not close the active price editor.
+        guard loadedScope == scope, loadedRevision == revision else { return }
+        do {
+            let storedStocks = try TXInventory094DraftStore.load(scope: scope)
+            let storedPrices = try TXInventory095PriceStore.load(scope: scope)
+            if storedStocks != drafts || storedPrices != prices { reload() }
+        } catch {
+            storageOK = false
+            error = "本地库存或价格草稿读取失败，原文件未覆盖"
+        }
+    }
+
+    private var inventoryContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                // Keep the date on its own full-width row on compact
-                // iPhones. The sync control no longer squeezes the date.
-                HStack(spacing: 6) {
-                    Text("库存").font(.headline.bold())
-                    Spacer()
-                    TXCoreSyncControl()
-                }
-                TXDayBar(date: $model.workDate, label: "库存日期", allowFuture: false)
-                HStack(spacing: 8) {
-                    Picker("商品筛选", selection: $stockFilter) {
-                        ForEach(["全部", "今日采购", "仅结转"], id: \.self) { Text($0).tag($0) }
-                    }.pickerStyle(.segmented)
-                    Button {
-                        showSearch.toggle()
-                        if !showSearch { search = "" }
-                    } label: { Image(systemName: "magnifyingglass").frame(width: 32, height: 32) }
-                    .buttonStyle(.plain).accessibilityLabel("搜索商品")
-                }
-                if showSearch {
-                    TextField("查找商品", text: $search).textFieldStyle(.roundedBorder)
-                }
-                HStack(spacing: 5) {
-                    Image(systemName: model.isLedgerV33Busy ? "arrow.triangle.2.circlepath" :
-                          (model.v33HasPending ? "exclamationmark.icloud" : "icloud"))
-                    Text(syncStatus)
-                    Spacer(minLength: 0)
-                    if editable && autoEnabled { Text("自动保存").foregroundColor(TXTheme.primary) }
-                }.font(.caption2).foregroundColor(.secondary)
-                if !error.isEmpty { Text(error).font(.caption).foregroundColor(.red) }
-                TXLedgerV33InventoryActions(date: date, count: eligibleDraftCount, onReload: reload)
-                if let report, !report.hasGlobalIssues,
-                   eligibleDraftCount < drafts.count + prices.count {
-                    Text("异常商品草稿原样保留，仅提交未受影响的记录。")
-                        .font(.caption2).foregroundColor(.orange)
-                }
-                if autoEnabled && !freshAutosaveSession && (!drafts.isEmpty || !prices.isEmpty) {
-                    Text("有上次遗留草稿，请手动核对并同步")
-                        .font(.caption2).foregroundColor(.secondary)
-                }
-                if !autoMessage.isEmpty { Text(autoMessage).font(.caption2).foregroundColor(.secondary) }
+                inventoryHeader
+                inventoryFilters
+                inventoryStatus
                 if let report, loadedRevision == revision {
-                    DisclosureGroup(isExpanded: $showInventorySummary) {
-                        summary(report.rows)
-                        NavigationLink(destination: TXInventory096Detail(initialDate: day)) {
-                            Label("商品利润与库存经营分析", systemImage: "chart.bar.xaxis").font(.caption.bold())
-                        }
-                    } label: {
-                        HStack {
-                            Text("库存汇总").font(.subheadline.bold())
-                            Spacer()
-                            Text("\(report.rows.count)项 · 今日采购\(report.rows.filter { $0.purchased > 0.000001 }.count)项")
-                                .font(.caption2).foregroundColor(.secondary)
-                        }
-                    }
-                    if report.rows.contains(where: { row in
-                        let value = TXInventory095Valuation.item(row, draft: drafts.first { $0.key == row.key })
-                        return !value.counted || value.anomaly || value.closingCost == nil
-                    }) {
-                        Text("有未盘点、缺成本或异常商品，估值仅包含已知金额。")
-                            .font(.caption2).foregroundColor(.orange)
-                    }
-                    if !report.issues.isEmpty {
-                        DisclosureGroup(report.hasGlobalIssues ?
-                            "存在归属不明的库存缺口，已暂停草稿编辑" :
-                            "已隔离 \(report.quarantinedKeys.count) 项异常商品，正常商品可盘点") {
-                            ForEach(report.issues, id: \.self) { Text($0).font(.caption) }
-                        }.foregroundColor(.orange).font(.caption.bold())
-                    }
-                    let rows = report.rows.filter { row in
-                        let matchesSearch = search.isEmpty || row.name.localizedCaseInsensitiveContains(search)
-                        let matchesFilter = stockFilter == "全部" ||
-                            (stockFilter == "今日采购" && row.purchased > 0.000001) ||
-                            (stockFilter == "仅结转" && row.purchased <= 0.000001 && row.opening > 0.000001)
-                        return matchesSearch && matchesFilter
-                    }
-                    HStack {
-                        Text("\(rows.count) 项商品").font(.caption.bold())
-                        Spacer()
-                        Text("已同步 \(rows.filter { $0.savedID != nil }.count) · 本地草稿 \(drafts.count)")
-                            .font(.caption2).foregroundColor(.secondary)
-                    }
-                    if rows.isEmpty {
-                        Text(report.quarantinedKeys.isEmpty && !report.hasGlobalIssues
-                             ? "当前筛选没有匹配库存，未保存不等于实际库存为零"
-                             : "当前筛选无可核对库存；异常记录未计入，不能视为实际库存为零")
-                            .font(.caption).foregroundColor(.secondary).padding(.vertical, 10)
-                    }
-                    if prices.contains(where: { value in
-                        !report.rows.contains { row in
-                            row.key.product == value.product &&
-                            (value.kind == .retail || row.key.unit == value.unit) &&
-                            value.basis == (value.kind == .cost ? row.manualBasis : row.retailBasis)
-                        }
-                    }) {
-                        Text("存在与云端版本不一致的价格草稿，未用于估值；原草稿保留。")
-                            .font(.caption2).foregroundColor(.orange)
-                    }
-                    LazyVStack(spacing: 8) {
-                        ForEach(rows) { row in
-                            TXInventory094Card(row: row, draft: drafts.first { $0.key == row.key },
-                                                editable: editable, onSave: save,
-                                                onInvalid: { autosaveDelay?.cancel() },
-                                                onPrice: {
-                                                    guard !report.quarantinedKeys.contains(where: { $0.product == row.key.product }) else {
-                                                        error = "该商品其他单位存在异常，暂不能修改价格"
-                                                        return
-                                                    }
-                                                    priceEditor = row
-                                                })
-                                .id(revision + "|" + row.key.product + "|" + row.key.unit)
-                        }
-                    }
-                    if drafts.contains(where: { draft in !report.rows.contains { $0.key == draft.key } }) {
-                        Text("部分本地草稿的商品已不在当前云端库存中；草稿保留，需核对后再处理。")
-                            .font(.caption2).foregroundColor(.orange)
-                    }
+                    reportContent(report)
                 } else {
                     Text("尚未同步库存与采购数据").font(.caption).foregroundColor(.secondary)
                 }
                 SyncFooter()
             }.txCorePagePadding()
         }
+    }
+
+    var body: some View {
+        inventoryContent
         .task(id: revision) {
             reload()
         }
         .task(id: revision + "|" + String(model.permissionRevision)) {
-            autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
-            let original = revision, permission = model.permissionRevision
-            let write = await model.v33Capability("inventory")
-            let allowed = await model.v33Capability("inventory_auto")
-            if original == revision && permission == model.permissionRevision && !Task.isCancelled {
-                cloudInventoryAllowed = write; autoEnabled = allowed; capabilityRevision = original
-            }
+            await refreshInventoryAuthorization()
         }
         .onChange(of: scope) { _ in
             autosaveDelay?.cancel(); autoMessage = ""; autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
             stockFilter = "全部"; search = ""; showSearch = false; showInventorySummary = false
         }
         .onChange(of: model.localInventorySyncRevision) { _ in
-            // Another date's sync attempt or a failed attempt with unchanged
-            // persisted drafts must not close the active price editor.
-            guard loadedScope == scope, loadedRevision == revision else { return }
-            do {
-                let storedStocks = try TXInventory094DraftStore.load(scope: scope)
-                let storedPrices = try TXInventory095PriceStore.load(scope: scope)
-                if storedStocks != drafts || storedPrices != prices { reload() }
-            } catch {
-                storageOK = false
-                error = "本地库存或价格草稿读取失败，原文件未覆盖"
-            }
+            reloadChangedLocalDrafts()
         }
         .onDisappear {
             autosaveDelay?.cancel()
