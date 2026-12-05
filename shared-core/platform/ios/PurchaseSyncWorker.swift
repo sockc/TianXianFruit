@@ -43,6 +43,7 @@ final class PurchaseSyncWorker {
     private let scope: Store.Scope
     private let scopeIsCurrent: @MainActor () -> Bool
     private var running = false
+    private var lastVisited: String?
 
     init(store: Store, transport: any PurchaseSyncTransport, scope: Store.Scope,
          scopeIsCurrent: @escaping @MainActor () -> Bool) {
@@ -56,10 +57,13 @@ final class PurchaseSyncWorker {
         guard !running, scopeIsCurrent(), !Task.isCancelled, limit > 0 else { return [] }
         running = true
         defer { running = false }
-        let work = try store.pending(scope).prefix(limit)
+        let candidates = try store.pending(scope).filter { $0.state != .rejected }
+        let offset = lastVisited.flatMap { id in candidates.firstIndex { $0.operation == id } }.map { $0 + 1 } ?? 0
+        let work = (Array(candidates.dropFirst(offset)) + Array(candidates.prefix(offset))).prefix(limit)
         var reports: [Report] = []
         for task in work {
             guard scopeIsCurrent(), !Task.isCancelled else { break }
+            lastVisited = task.operation
             let outcome: Outcome
             do { outcome = try await process(task) }
             catch { outcome = scopeIsCurrent() && !Task.isCancelled ? .retained : .scopeChanged }
