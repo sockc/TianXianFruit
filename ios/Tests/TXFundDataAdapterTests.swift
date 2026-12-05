@@ -121,6 +121,67 @@ final class TXFundDataAdapterTests: XCTestCase {
         XCTAssertNotNil(TXFundDataAdapter.evaluate(s, until: "2026-11-25").blocker)
     }
 
+    private func dated(_ epochs: [(String, String, String, String)]) -> TXDatedRulesV69.Schedule {
+        func group(_ date: String?, _ a: String, _ b: String, _ center: String) -> TXDatedRulesV69.Group {
+            .init(effective_from: date, ratios: [.init(partner_id: "1", percent: a),
+                .init(partner_id: "2", percent: b)], center_partner_id: center)
+        }
+        return .init(book_id: "11111111-2222-3333-4444-555555555555", protected_through: "2026-10-31",
+            people: [.init(partner_id: "1", sync_id: "a", enabled: true), .init(partner_id: "2", sync_id: "b", enabled: true)],
+            baseline: group(nil, "50", "50", "1"), versions: epochs.map { group($0.0, $0.1, $0.2, $0.3) })
+    }
+
+    func testDatedFallbackMultipleEpochsAndNoLegacyFallback() {
+        var s = source()
+        s.apply([event("store_daily_record", "s2", ["date": .string("2026-11-02"),
+            "revenue": .number(100), "expense": .number(0), "opening_stock_value": .number(0),
+            "stock_left_value": .number(0), "wechat_income": .number(100),
+            "wechat_collector_id": .number(2), "wechat_collector_name": .string("乙"),
+            "alipay_income": .number(0), "cash_income": .number(0), "receipt_splits_json": .string("[]")])])
+        let schedule = dated([("2026-11-01","70","30","1"), ("2026-11-02","20","80","1")])
+        let first = TXFundDataAdapter.evaluate(s, until: "2026-11-01", datedSchedule: schedule, datedRequired: true)
+        let second = TXFundDataAdapter.evaluate(s, until: "2026-11-02", datedSchedule: schedule, datedRequired: true)
+        XCTAssertNil(first.blocker); XCTAssertNil(second.blocker)
+        XCTAssertEqual(first.rows.first(where: { $0.id == "b" })?.balance, -82)
+        XCTAssertEqual(second.rows.first(where: { $0.id == "b" })?.balance, -102)
+        XCTAssertNotNil(TXFundDataAdapter.evaluate(s, until: "2026-11-02", datedRequired: true).blocker)
+    }
+
+    func testDatedHistorySavedRatiosOverrideFallback() {
+        var s = source()
+        s.apply([
+            event("profit_distribution", "a", ["id": .number(11), "date": .string("2026-11-01"),
+                "partner_id": .number(1), "partner_name": .string("甲"), "ratio": .number(0.5), "allocated_profit": .number(30)]),
+            event("profit_distribution", "b", ["id": .number(12), "date": .string("2026-11-01"),
+                "partner_id": .number(2), "partner_name": .string("乙"), "ratio": .number(0.5), "allocated_profit": .number(30)])
+        ])
+        let r = TXFundDataAdapter.evaluate(s, until: "2026-11-01", datedSchedule: dated([("2026-11-01","70","30","1")]))
+        XCTAssertNil(r.blocker)
+        XCTAssertEqual(r.rows.first(where: { $0.id == "b" })?.balance, -70)
+    }
+
+    func testDatedZeroCarryBoundaryEvenWithoutBusinessAndRejectOpenBalance() {
+        var s = source()
+        let schedule = dated([("2026-11-01","50","50","1"), ("2026-11-03","60","40","2")])
+        XCTAssertNotNil(TXFundDataAdapter.evaluate(s, until: "2026-11-03", datedSchedule: schedule).blocker)
+        s.apply([
+            event("daily_cash_settlement", "d", ["id": .number(10), "date": .string("2026-11-01"), "status": .number(1)]),
+            event("settlement_partner", "da", ["settlement_id": .number(10), "date": .string("2026-11-01"),
+                "partner_id": .number(1), "partner_name": .string("甲"), "balance": .number(70)]),
+            event("settlement_partner", "db", ["settlement_id": .number(10), "date": .string("2026-11-01"),
+                "partner_id": .number(2), "partner_name": .string("乙"), "balance": .number(-70)])
+        ])
+        let prior = TXFundDataAdapter.evaluate(s, until: "2026-11-02", datedSchedule: schedule)
+        let after = TXFundDataAdapter.evaluate(s, until: "2026-11-03", datedSchedule: schedule)
+        XCTAssertNil(prior.blocker); XCTAssertNil(after.blocker)
+        XCTAssertEqual(prior.rows.first(where: { $0.isCenter })?.id, "a")
+        XCTAssertEqual(after.rows.first(where: { $0.isCenter })?.id, "b")
+        XCTAssertTrue(after.rows.allSatisfy { $0.balance == 0 })
+        s.apply([event("settlement_transfer", "loose", ["date": .string("2026-11-03"), "settlement_id": .number(0),
+            "settlement_kind": .string("CUTOFF_CENTER"), "amount": .number(10), "settled_amount": .number(0)])])
+        XCTAssertNotNil(TXFundDataAdapter.evaluate(s, until: "2026-11-03", datedSchedule: schedule).blocker)
+    }
+
     func testMissingPurchaseIdentityBlocksRatherThanGuesses() {
         var s = source()
         s.apply([event("purchase_order", "bad", ["date": .string("2026-11-02"),

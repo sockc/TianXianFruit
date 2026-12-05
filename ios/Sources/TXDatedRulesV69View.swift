@@ -82,7 +82,7 @@ struct TXDatedRulesV69View: View {
         List {
             Section("专用 V69 测试账本") {
                 Text(model.selectedBook?.name ?? "")
-                Text("仅用于独立测试。启用后旧版采购、营业、结算写入会被服务端拒绝；实际日常业务入口及本机资金计算尚未接入。不要使用正式账本或正在营业的测试账本。")
+                Text("仅用于独立测试。已接入新版业务提交和日期规则只读缓存；本机余额仍是核对候选，未经双端实机验收。不要使用正式账本或正在营业的测试账本。")
                     .font(.caption).foregroundColor(.orange)
                 Button("重新读取服务器规则") { Task { await load() } }.disabled(busy)
                 if !message.isEmpty { Text(message).font(.caption) }

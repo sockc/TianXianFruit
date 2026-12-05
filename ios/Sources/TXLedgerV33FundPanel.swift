@@ -15,8 +15,9 @@ struct TXLedgerV33FundReport: Decodable {
     let sync_cursor: Int64
     let scope: String
     let rows: [TXLedgerV33FundRow]
-    func agrees(with snapshot: ReadOnlySnapshot) -> Bool {
-        let local = TXFundDataAdapter.evaluate(snapshot, until: date)
+    func agrees(with snapshot: ReadOnlySnapshot, datedSchedule: TXDatedRulesV69.Schedule? = nil,
+                datedRequired: Bool = false) -> Bool {
+        let local = TXFundDataAdapter.evaluate(snapshot, until: date, datedSchedule: datedSchedule, datedRequired: datedRequired)
         guard local.blocker == nil, local.rows.count == rows.count, !rows.isEmpty,
               Set(rows.map(\.id)).count == rows.count, rows.filter(\.is_center).count == 1 else { return false }
         return rows.allSatisfy { row in
@@ -57,7 +58,7 @@ struct TXLedgerV33FundPanel: View {
             let value = try await model.v33FundReport(date: date)
             let allow = await model.v33Capability("cutoff")
             guard scope == key else { return }
-            report = value; reportKey = scope; enabled = allow
+            report = value; reportKey = scope; enabled = allow && !model.v69DedicatedTestBook
         } catch { if scope == key { message = error.localizedDescription } }
     }
     var body: some View {
@@ -70,8 +71,12 @@ struct TXLedgerV33FundPanel: View {
                         .disabled(model.isLedgerV33Busy || model.isBusy)
                 }
                 if let r = report, reportKey == key {
-                    let agrees = r.agrees(with: model.snapshot)
-                    Text(agrees ? "余额已核对" : "服务端与本机重算不一致，禁止周期结清。")
+                    let agrees = (!model.v69DedicatedTestBook || model.v69ReadVerified) &&
+                        r.agrees(with: model.snapshot, datedSchedule: model.v69ReadSchedule,
+                                 datedRequired: model.v69DedicatedTestBook)
+                    Text(agrees ? "余额已核对" : (model.v69DedicatedTestBook ?
+                        "未完成日期规则与本机余额一致性核对；只读查看服务端原值。" :
+                        "服务端与本机重算不一致，禁止周期结清。"))
                         .font(.caption2).foregroundColor(agrees ? .secondary : .orange)
                     ForEach(r.rows) { row in
                         HStack {

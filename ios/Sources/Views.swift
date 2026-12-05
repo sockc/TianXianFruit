@@ -388,6 +388,9 @@ private struct HomePage: View {
                 }.padding(10).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 9)
                 if model.lastSyncAt != nil {
+                    if model.v69DedicatedTestBook {
+                        TXV69ReadRulePanel(date: today, showSavedShares: true).padding(.horizontal, 9)
+                    }
                     homeCustomerSummary.padding(.horizontal, 9)
                     shortcuts.padding(.horizontal, 9)
                     if let summary = currentReadout {

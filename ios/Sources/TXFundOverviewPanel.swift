@@ -42,15 +42,19 @@ struct TXFundOverviewPanel: View {
     private var calculationKey: String {
         [model.account?.username ?? "", model.selectedBookID ?? "", endDate,
          String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
-         String(model.isUsingCachedAuthorization)].joined(separator: "|")
+         String(model.isUsingCachedAuthorization), model.v69ReadableEntry?.source.digest ?? "",
+         String(model.v69ReadableEntry?.fetchedAt.timeIntervalSince1970 ?? 0),
+         String(model.v69ReadVerified)].joined(separator: "|")
     }
 
     private func recalculate() {
         candidate = nil
         candidateKey = ""
-        guard model.lastSyncAt != nil, !model.isUsingCachedAuthorization,
+        guard model.lastSyncAt != nil,
+              (!model.isUsingCachedAuthorization || model.v69DedicatedTestBook),
               model.selectedBookID != nil else { return }
-        candidate = TXFundDataAdapter.evaluate(model.snapshot, until: endDate)
+        candidate = TXFundDataAdapter.evaluate(model.snapshot, until: endDate,
+            datedSchedule: model.v69ReadSchedule, datedRequired: model.v69DedicatedTestBook)
         candidateKey = calculationKey
     }
 
@@ -87,6 +91,7 @@ struct TXFundOverviewPanel: View {
             TXDayBar(date: $cutoff, label: "资金截止日期", allowFuture: false)
             Text("累计余额含历史未结金额；日期范围仅筛选明细。")
                 .font(.caption2).foregroundColor(.secondary)
+            if model.v69DedicatedTestBook { TXV69ReadRulePanel(date: endDate, showSavedShares: false) }
             TXLedgerV33FundPanel(date: endDate)
             if model.lastSyncAt != nil {
                 DisclosureGroup(isExpanded: $showAudit) {
@@ -97,7 +102,7 @@ struct TXFundOverviewPanel: View {
                         Button("计算核对") {
                             recalculate()
                         }
-                        .disabled(model.isBusy || model.isUsingCachedAuthorization)
+                        .disabled(model.isBusy || (model.isUsingCachedAuthorization && !model.v69DedicatedTestBook))
                     }
                     Text("计算范围为全部历史至 " + endDate + "，与下方近7天筛选无关。")
                         .font(.caption2).foregroundColor(.secondary)
@@ -106,7 +111,9 @@ struct TXFundOverviewPanel: View {
                             Label(blocker, systemImage: "exclamationmark.triangle")
                                 .font(.caption).foregroundColor(.orange)
                         } else {
-                            Text("本机重算结果 · 不作为实际转账指令")
+                            Text(model.v69DedicatedTestBook && !model.v69ReadVerified ?
+                                "本机缓存重算 · 可能不是最新规则 · 不作为实际转账指令" :
+                                "本机重算结果 · 不作为实际转账指令")
                                 .font(.caption.bold()).foregroundColor(.orange)
                             ForEach(candidate.rows) { row in
                                 HStack {

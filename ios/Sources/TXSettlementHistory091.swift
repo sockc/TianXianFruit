@@ -81,9 +81,17 @@ enum TXSettlementHistory091Policy {
     }
 
     static func entries(_ snapshot: ReadOnlySnapshot, since: String, until: String,
-                        partner: String = "") -> [Entry] {
+                        partner: String = "", datedSchedule: TXDatedRulesV69.Schedule? = nil,
+                        datedRequired: Bool = false) -> [Entry] {
         let all = Array(snapshot.records.values)
-        let center = centerID(all)
+        let schedule = datedSchedule.flatMap { value in
+            value.valid(book: value.book_id) && TXV69ReadRules.matchesPeople(value.people, snapshot: snapshot) ? value : nil
+        }
+        let legacyCenter = centerID(all)
+        func center(on date: String) -> Int64? {
+            if let schedule { return TXV69ReadRules.center(schedule, on: date) }
+            return datedRequired ? nil : legacyCenter
+        }
         let parents = all.filter { $0.tableName == "daily_cash_settlement" }
         let parentsByDate = Dictionary(grouping: parents) { $0.payload["date"]?.text ?? "" }
         var parentIDs: [Int64: [SyncEvent]] = [:]
@@ -123,11 +131,18 @@ enum TXSettlementHistory091Policy {
             let missing = unresolved.contains { $0.row.date == date }
             let stamp = max(amount(p.payload, "confirmed_at") ?? 0,
                             amount(p.payload, "updated_at") ?? 0)
+            var note = (!unique || missing) ? "日结身份或子记录归属存在歧义" :
+                (items.isEmpty ? "未同步转账明细，不据此推断结清" : "")
+            if datedRequired {
+                if let id = center(on: date), let person = all.first(where: {
+                    $0.tableName == "partner" && numericID($0.payload, "id") == id
+                }), let name = person.payload["name"]?.text {
+                    note += (note.isEmpty ? "" : "；") + "该日规则资金中心：" + name
+                } else { note += (note.isEmpty ? "" : "；") + "当日规则待核对" }
+            }
             result.append(make(id: "daily|" + p.syncId, date: date, kind: "DAILY",
                 period: date, focus: "", items: items, daily: true,
-                confirmed: stamp, forced: (!unique || missing || items.isEmpty) ? .review : nil,
-                note: (!unique || missing) ? "日结身份或子记录归属存在歧义" :
-                    (items.isEmpty ? "未同步转账明细，不据此推断结清" : "")))
+                confirmed: stamp, forced: (!unique || missing || items.isEmpty) ? .review : nil, note: note))
         }
         for (key, items) in loose {
             let ordered = items.sorted { $0.row.id < $1.row.id }
@@ -144,7 +159,7 @@ enum TXSettlementHistory091Policy {
             var note = same ? "" : "同一批次的日期、类型或覆盖期间不一致"
             let stamp = rows.map { $0.confirmedAt }.max() ?? 0
             if same, kind == "CUTOFF_LEGACY_INVALID" { force = .invalid }
-            else if same, let center {
+            else if same, let center = center(on: first.row.date) {
                 let links = ordered.map { item -> Bool? in
                     guard let from = numericID(item.event.payload, "from_partner_id"),
                           let to = numericID(item.event.payload, "to_partner_id") else { return nil }
@@ -155,7 +170,8 @@ enum TXSettlementHistory091Policy {
                 } else if links.allSatisfy({ $0 == false }) {
                     if stamp > 0 || rows.contains(where: { $0.recordedSettled > 0.005 }) {
                         force = .invalid; kind = "CUTOFF_LEGACY_INVALID"
-                        note = "按当前资金中心规则，此旧账不进入余额"
+                        note = datedRequired ? "按当日资金中心规则，此旧账不进入余额" :
+                            "按当前资金中心规则，此旧账不进入余额"
                     }
                 } else if links.contains(where: { $0 == false }) {
                     force = .review; note = "批次内同时含资金中心与非中心转账"
@@ -163,7 +179,7 @@ enum TXSettlementHistory091Policy {
                           stamp > 0 || rows.contains(where: { $0.recordedSettled > 0.005 }) {
                     kind = "CUTOFF_CENTER"
                 }
-            } else if same && center == nil {
+            } else if same && center(on: first.row.date) == nil {
                 force = .review
                 note = "资金中心身份未确认，保留原始历史"
             }
@@ -230,7 +246,8 @@ struct TXSettlementHistory091Panel: View {
     }
     private var entries: [TXSettlementHistory091Policy.Entry] {
         TXSettlementHistory091Policy.entries(model.snapshot, since: start, until: end,
-                                             partner: partner)
+                                             partner: partner, datedSchedule: model.v69ReadSchedule,
+                                             datedRequired: model.v69DedicatedTestBook)
     }
     private var filtered: [TXSettlementHistory091Policy.Entry] {
         entries.filter { entry in
@@ -244,6 +261,11 @@ struct TXSettlementHistory091Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             TXDayBar(date: $date, label: "记录截止日期", allowFuture: false)
+            if model.v69DedicatedTestBook {
+                TXV69ReadRulePanel(date: end, showSavedShares: true)
+                Text("历史结算按已保存记录展示；日期规则只用于核对该日资金中心，不重写历史金额。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             Picker("历史范围", selection: $period) {
                 Text("近7天").tag("近7天")
                 Text("近30天").tag("近30天")

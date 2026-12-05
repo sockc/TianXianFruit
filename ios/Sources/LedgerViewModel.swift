@@ -49,6 +49,11 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var weatherError: String?
     @Published private(set) var weatherBusy = false
 
+    // The date-rule cache is presentation only, isolated from the write journal.
+    @Published private(set) var v69ReadEntry: TXV69ReadRules.Entry?
+    @Published private(set) var v69ReadError: String?
+    @Published private(set) var v69ReadFresh = false
+    private var v69ReadRequest: UUID?
     private let api = CloudAPI()
     private var cache: LocalLedgerCache?
     private var accessToken: String?
@@ -730,6 +735,8 @@ final class LedgerViewModel: ObservableObject {
         localWriteSyncIssue = nil
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
+        v69ReadRequest = nil
+        v69ReadEntry = nil; v69ReadError = nil; v69ReadFresh = false
         selectedBookID = bookID
         snapshot = ReadOnlySnapshot()
         currentCursor = 0
@@ -763,6 +770,10 @@ final class LedgerViewModel: ObservableObject {
                 customerOvernightCovered = customer.overnightCovered
             }
             selectedWeatherStoreID = snapshot.weatherLocations.first?.id ?? ""
+            if let scope = try? v69ReadScope() {
+                do { v69ReadEntry = try TXV69ReadRules.Store.live().load(scope) }
+                catch { v69ReadError = "本机日期规则缓存无法核对，请重新在线读取" }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1436,6 +1447,8 @@ final class LedgerViewModel: ObservableObject {
             currentCursor = nextCursor
             lastSyncAt = updated
             isUsingCachedAuthorization = false
+            v69ReadFresh = false
+            if v69DedicatedTestBook { Task { await self.refreshV69ReadRules() } }
             Task { await self.refreshWeather() }
         } catch {
             // Never advance in-memory cursor or replace the prior snapshot on
@@ -1453,6 +1466,8 @@ final class LedgerViewModel: ObservableObject {
         if let username {
             do { try cache?.erase(account: username) }
             catch { errorMessage = error.localizedDescription }
+            do { try TXV69ReadRules.Store.live().erase(account: username) }
+            catch { errorMessage = error.localizedDescription }
         }
     }
 
@@ -1468,6 +1483,7 @@ final class LedgerViewModel: ObservableObject {
         inlinePurchaseEditing = false
         inlineBusinessEditing = false
         workDate = Date()
+        v69ReadRequest = nil; v69ReadEntry = nil; v69ReadError = nil; v69ReadFresh = false
         account = nil
         books = []
         selectedBookID = nil
@@ -1584,6 +1600,61 @@ extension LedgerViewModel {
     var v69DedicatedTestBook: Bool {
         selectedBook?.name.hasPrefix("iOS_TEST_V69_") == true
     }
+    private func v69ReadScope() throws -> TXDatedRulesV69.Scope {
+        guard v69DedicatedTestBook, selectedBook?.role.uppercased() == "OWNER",
+              selectedBook?.isAvailable == true, let name = account?.username,
+              let book = selectedBookID, UUID(uuidString: book) != nil else { throw TXDatedRulesError.scope }
+        return .init(book_id: book, account: name, device_id: try CloudAPI.scopedDeviceID(name))
+    }
+    var v69ReadableEntry: TXV69ReadRules.Entry? {
+        guard let scope = try? v69ReadScope(), let entry = v69ReadEntry,
+              entry.valid(scope: scope), lastSyncAt != nil,
+              TXV69ReadRules.matchesPeople(entry.source.people, snapshot: snapshot) else { return nil }
+        return entry
+    }
+    var v69ReadSchedule: TXDatedRulesV69.Schedule? { v69ReadableEntry?.source.schedule }
+    var v69ReadVerified: Bool {
+        guard v69ReadFresh, !isUsingCachedAuthorization, !sessionVerificationPending, errorMessage == nil,
+              let entry = v69ReadableEntry, entry.observedCursor == currentCursor else { return false }
+        return true
+    }
+    private func cacheV69ReadSource(_ source: TXDatedRulesV69.Source, scope: TXDatedRulesV69.Scope,
+                                   cursor: Int64) throws {
+        guard try v69ReadScope() == scope, currentCursor == cursor,
+              TXV69ReadRules.matchesPeople(source.people, snapshot: snapshot) else { throw TXDatedRulesError.invalid }
+        let entry = TXV69ReadRules.Entry(scope: scope, source: source, fetchedAt: Date(), observedCursor: cursor)
+        if let prior = v69ReadEntry, !entry.canReplace(prior) { throw TXDatedRulesError.invalid }
+        try TXV69ReadRules.Store.live().save(entry)
+        v69ReadEntry = entry; v69ReadError = nil; v69ReadFresh = true
+    }
+    func refreshV69ReadRules() async {
+        guard v69ReadRequest == nil, !isUsingCachedAuthorization, !sessionVerificationPending,
+              let scope = try? v69ReadScope(), let token = accessToken, lastSyncAt != nil else { return }
+        let request = UUID(), cursor = currentCursor
+        v69ReadRequest = request
+        v69ReadFresh = false
+        defer { if v69ReadRequest == request { v69ReadRequest = nil } }
+        do {
+            // A pending rule change makes even a previously cached head uncertain.
+            guard try TXDatedRulesV69Store.load(scope) == nil else { throw TXDatedRulesError.pending }
+            let source = try await api.datedRuleSourceV69(token: token, scope: scope)
+            guard v69ReadRequest == request, token == accessToken, try v69ReadScope() == scope,
+                  cursor == currentCursor, !Task.isCancelled,
+                  try TXDatedRulesV69Store.load(scope) == nil else { return }
+            try cacheV69ReadSource(source, scope: scope, cursor: cursor)
+        } catch {
+            guard v69ReadRequest == request, token == accessToken, (try? v69ReadScope()) == scope else { return }
+            // Authorization or semantic failure must not present the old head
+            // as current. Network failures may keep explicitly labelled cache.
+            if let e = error as? CloudAPIError, [401, 403, 404, 409, 422].contains(e.status) {
+                v69ReadEntry = nil
+                // Drop only the presentation cache, never an immutable request.
+                try? TXV69ReadRules.Store.live().erase(account: scope.account)
+            }
+            v69ReadError = error.localizedDescription
+            v69ReadFresh = false
+        }
+    }
     private func v69Scope(_ expectedScope: String) throws -> TXDatedRulesV69.Scope {
         guard v69DedicatedTestBook, selectedBook?.role.uppercased() == "OWNER",
               !isUsingCachedAuthorization, !sessionVerificationPending, accessToken != nil,
@@ -1649,8 +1720,15 @@ extension LedgerViewModel {
     func v69RuleSource(expectedScope: String) async throws -> TXDatedRulesV69.Source {
         let scope = try v69Scope(expectedScope)
         guard let token = accessToken else { throw TXDatedRulesError.scope }
+        let cursor = currentCursor
         let value = try await api.datedRuleSourceV69(token: token, scope: scope)
         guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+        // Editing must still rely on the live source. Cache failure is not
+        // a reason to grant access or replace the live edit validation.
+        if currentCursor == cursor, (try? TXDatedRulesV69Store.load(scope)) == nil {
+            do { try cacheV69ReadSource(value, scope: scope, cursor: cursor) }
+            catch { v69ReadFresh = false; v69ReadError = error.localizedDescription }
+        }
         return value
     }
     func v69RulePending(expectedScope: String) throws -> TXDatedRulesV69.Pending? {
@@ -1665,6 +1743,7 @@ extension LedgerViewModel {
               localPendingCount == 0, lastSyncAt != nil, errorMessage == nil else { throw TXDatedRulesError.pending }
         let pending = try TXDatedRulesV69.Pending.make(source: source, scope: scope, date: date, percentages: percentages, center: center)
         try TXDatedRulesV69Store.reserve(pending, scope: scope)
+        v69ReadFresh = false
         try await v69RuleDispatch(pending, scope: scope, expectedScope: expectedScope, send: true)
     }
     func v69RuleRecover(expectedScope: String, resend: Bool = false) async throws {
@@ -1678,6 +1757,8 @@ extension LedgerViewModel {
               let token = accessToken, try v69Scope(expectedScope) == scope,
               try TXDatedRulesV69Store.load(scope) == pending else { throw TXDatedRulesError.scope }
         isLedgerV33Busy = true
+        v69ReadFresh = false
+        v69ReadRequest = nil
         defer { isLedgerV33Busy = false }
         if send {
             // Always query first. If absent, only the exact persisted request
@@ -1685,6 +1766,7 @@ extension LedgerViewModel {
             if let found = try await api.datedRuleLookupV69(token: token, pending: pending, scope: scope) {
                 guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
                 try TXDatedRulesV69Store.complete(pending, scope: scope, receipt: found)
+                Task { await self.refreshV69ReadRules() }
                 return
             }
             guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
@@ -1695,6 +1777,7 @@ extension LedgerViewModel {
         else { throw TXDatedRulesError.missing }
         guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
         try TXDatedRulesV69Store.complete(pending, scope: scope, receipt: found)
+        Task { await self.refreshV69ReadRules() }
     }
     func cachedPurchaseFinanceV64(_ feature: String) -> Bool {
         guard cachedV33Allows(feature), let cap = ledgerPermission else { return false }

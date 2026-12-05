@@ -41,6 +41,44 @@ final class TXDatedRulesV69Tests: XCTestCase {
         XCTAssertThrowsError(try TXDatedRulesV69.Pending.make(source: source(), scope: scope, date: "2026-12-05", percentages: [one:"70",two:"30"], center: one))
         XCTAssertThrowsError(try TXDatedRulesV69.Pending.make(source: source(), scope: scope, date: "2026-12-06", percentages: [one:"70.0001",two:"29.9999"], center: one))
     }
+    func testReadCacheRoundTripAndScopeIsolation() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = TXV69ReadRules.Store(root: folder)
+        let e = TXV69ReadRules.Entry(scope: scope, source: source(active: true),
+            fetchedAt: Date(timeIntervalSince1970: 100), observedCursor: 20)
+        XCTAssertNil(try store.load(scope))
+        try store.save(e)
+        XCTAssertEqual(try store.load(scope), e)
+        let other = TXDatedRulesV69.Scope(book_id: book, account: "other", device_id: scope.device_id)
+        XCTAssertNil(try store.load(other))
+        let rollback = TXV69ReadRules.Entry(scope: scope, source: source(),
+            fetchedAt: Date(timeIntervalSince1970: 101), observedCursor: 20)
+        XCTAssertFalse(rollback.canReplace(e))
+        XCTAssertThrowsError(try store.save(rollback))
+        XCTAssertEqual(try store.load(scope), e)
+        try store.erase(account: scope.account)
+        XCTAssertNil(try store.load(scope))
+    }
+
+    func testReadCacheAcceptsOnlyImmutableSchedulePrefix() {
+        let oldSource = source(active: true)
+        let prior = oldSource.schedule!
+        let old = TXV69ReadRules.Entry(scope: scope, source: oldSource, fetchedAt: Date(timeIntervalSince1970: 100), observedCursor: 20)
+        func replacement(_ versions: [TXDatedRulesV69.Group], digest: String) -> TXV69ReadRules.Entry {
+            let schedule = TXDatedRulesV69.Schedule(book_id: book, protected_through: prior.protected_through,
+                people: prior.people, baseline: prior.baseline, versions: versions)
+            let s = TXDatedRulesV69.Source(status: "ACTIVE_TEST", book_id: book, server_day: "2026-12-05", write_enabled: false,
+                people: prior.people, source_hash: oldSource.source_hash, protected_through: nil,
+                append_protected_through: "2026-12-10", baseline: nil, schedule: schedule, digest: digest)
+            return .init(scope: scope, source: s, fetchedAt: Date(timeIntervalSince1970: 101), observedCursor: 20)
+        }
+        let newDigest = String(repeating: "d", count: 64)
+        XCTAssertTrue(replacement(prior.versions + [group("2026-12-10","70","30",two)], digest: newDigest).canReplace(old))
+        XCTAssertFalse(replacement([group("2026-12-06","30","70")], digest: newDigest).canReplace(old))
+        XCTAssertFalse(replacement(prior.versions, digest: newDigest).canReplace(old))
+    }
+
     func testRequestOmissionAndReceiptPrefix() throws {
         let first = try TXDatedRulesV69.Pending.make(source: source(), scope: scope, date: "2026-12-06", percentages: [one:"70",two:"30"], center: one)
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(first.request)) as? [String: Any])

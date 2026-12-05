@@ -356,3 +356,6 @@ Build 133 首页 Android 对齐：品牌顶部集成唯一主页面账本切换�
 
 ### Build 143 RC8 daily confirmation hardening
 专用日期规则日结使用服务端只读预览展示指定营业日的完整比例和真实资金中心；确认时二次校验原来源哈希、游标、规则摘要及中心，禁止隐式更新。专用账本隐藏旧规则轧差预览与分享，原正式账本 UI 不变。日结仍需在线确认，未实现完整离线资金计算。
+
+## Build 144 V69 RC9 — date-rule read cache and fund comparison
+Dedicated test owner books only: scope- and device-isolated rule source cache, immutable schedule-prefix validation, background refresh after ledger sync, offline-labelled read-only display, date-effective center and shares on home/history/fund pages. Original saved allocations displayed separately. Local fund comparison selects date shares when saved historical ratios are unavailable; center changes require zero non-center carry and reset the old center accumulator, even on empty business dates. Unsupported standalone transfers block switched-center reconstruction. Existing Double/legacy adapter still conservative (not an exact independent Decimal implementation); server readback comparison required, no dated cutoff actions, no offline write authorization. Formal books use unchanged calculation. CI/device/PG acceptance pending at commit.

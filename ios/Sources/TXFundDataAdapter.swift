@@ -68,9 +68,11 @@ enum TXFundDataAdapter {
         return marker
     }
 
-    static func evaluate(_ snapshot: ReadOnlySnapshot, until: String) -> Report {
+    static func evaluate(_ snapshot: ReadOnlySnapshot, until: String,
+                         datedSchedule: TXDatedRulesV69.Schedule? = nil, datedRequired: Bool = false) -> Report {
         do {
-            return Report(rows: try calculate(snapshot, until: until), blocker: nil)
+            if datedRequired && datedSchedule == nil { throw Block("未取得有效日期规则，禁止按当前旧比例重算") }
+            return Report(rows: try calculate(snapshot, until: until, datedSchedule: datedSchedule), blocker: nil)
         } catch let error as Block {
             return Report(rows: [], blocker: error.message)
         } catch {
@@ -78,7 +80,8 @@ enum TXFundDataAdapter {
         }
     }
 
-    private static func calculate(_ snapshot: ReadOnlySnapshot, until: String) throws -> [Row] {
+    private static func calculate(_ snapshot: ReadOnlySnapshot, until: String,
+                                  datedSchedule: TXDatedRulesV69.Schedule?) throws -> [Row] {
         let all = Array(snapshot.records.values)
         let tables = Set(["purchase_order", "store_daily_record", "profit_distribution",
                           "daily_cash_settlement", "settlement_partner", "settlement_transfer"])
@@ -135,8 +138,15 @@ enum TXFundDataAdapter {
         guard Set(rules.map(\.order)).count == rules.count else { throw Block("利润规则ID重复") }
         rules.sort { $0.person < $1.person }
         let explicit = rules.filter(\.center).max { $0.order < $1.order }
-        let center = explicit?.person ?? rules.min { $0.order < $1.order }?.person ??
+        var center = explicit?.person ?? rules.min { $0.order < $1.order }?.person ??
             people.keys.sorted().first { people[$0]?.enabled == true }
+        if let schedule = datedSchedule {
+            guard TXDatedRulesV69.day(until), schedule.valid(book: schedule.book_id),
+                  TXV69ReadRules.matchesPeople(schedule.people, snapshot: snapshot),
+                  center == TXDatedRulesV69.id(schedule.baseline.center_partner_id) else {
+                throw Block("日期规则与本机合伙人或原资金中心不一致")
+            }
+        }
 
         var byDate: [String: [SyncEvent]] = [:]
         for event in all where tables.contains(event.tableName) {
@@ -146,11 +156,27 @@ enum TXFundDataAdapter {
             }
             if date <= until { byDate[date, default: []].append(event) }
         }
-        guard !byDate.isEmpty else { throw Block("截止日期前没有可核对记录") }
+        guard !byDate.isEmpty || datedSchedule != nil else { throw Block("截止日期前没有可核对记录") }
 
         var active = Set(people.keys.filter { people[$0]?.enabled == true })
         var ledger: [Int64: [TXFundAccumulator.Day]] = [:]
+        var boundaries = datedSchedule.map { TXV69ReadRules.boundaries($0, until: until) } ?? []
+        // Server permits a center change only when every counterparty balance
+        // is zero at the boundary. All projected balances are then zero;
+        // the old center's internal (unprojected) accumulator must be reset.
+        func cross(_ newCenter: Int64) throws {
+            guard let previous = center else { throw Block("原资金中心缺失") }
+            for id in active where id != previous {
+                let balance = try TXFundAccumulator.ledger(ledger[id] ?? []).last?.endBalance ?? 0
+                guard TXFundAccumulator.roundMoney(balance) == 0 else { throw Block("资金中心切换前余额未归零") }
+            }
+            ledger.removeAll()
+            center = newCenter
+        }
         for date in byDate.keys.sorted() {
+            while let boundary = boundaries.first, boundary.0 <= date {
+                try cross(boundary.1); boundaries.removeFirst()
+            }
             let events = byDate[date] ?? []
             var flows: [Int64: Flow] = [:]
             var revenue = 0.0, opening = 0.0, closing = 0.0, purchase = 0.0, expense = 0.0
@@ -232,8 +258,18 @@ enum TXFundDataAdapter {
                 }
                 historical.sort { $0.2 == $1.2 ? $0.3 < $1.3 : $0.2 > $1.2 }
                 let useHistorical = !historical.isEmpty && abs(historical.map { $0.1 }.reduce(0,+) - 1) < 0.01
-                let shares = useHistorical ? historical.map { ($0.0, $0.1) } :
-                    rules.map { ($0.person, $0.ratio) }
+                let fallback: [(Int64, Double)]
+                if let schedule = datedSchedule {
+                    guard let group = schedule.group(on: date), group.amounts != nil else {
+                        throw Block("营业日期规则缺失：" + date)
+                    }
+                    fallback = try group.ratios.map { rule in
+                        guard let id = TXDatedRulesV69.id(rule.partner_id),
+                              let percent = TXDatedRulesV69.percent(rule.percent) else { throw Block("日期规则比例无效") }
+                        return (id, NSDecimalNumber(decimal: percent).doubleValue / 100)
+                    }
+                } else { fallback = rules.map { ($0.person, $0.ratio) } }
+                let shares = useHistorical ? historical.map { ($0.0, $0.1) } : fallback
                 let total = shares.map { $0.1 }.reduce(0,+)
                 guard total > 0.000001, shares.allSatisfy({ $0.1 >= 0 }) else {
                     throw Block("缺少有效利润分配规则：" + date)
@@ -273,6 +309,11 @@ enum TXFundDataAdapter {
                 let paid = try required(p, "settled_amount")
                 guard amount >= 0, paid >= 0, paid <= amount + 0.005 else {
                     throw Block("转账登记金额异常：" + date)
+                }
+                if let schedule = datedSchedule,
+                   p["settlement_kind"]?.text != "CUTOFF_LEGACY_INVALID",
+                   number(p["settlement_id"]) == 0, TXV69ReadRules.hasCenterChange(schedule) {
+                    throw Block("已切换中心账本出现未支持的周期转账：" + date)
                 }
                 if paid <= 0.005 { continue }
                 let from = try partner(p, "from_partner_id", "from_partner_name")
@@ -325,6 +366,8 @@ enum TXFundDataAdapter {
                     standaloneSent: f.sent, standaloneReceived: f.received, cutoffCleared: f.cutoff))
             }
         }
+        // A center boundary may fall after the last business record.
+        for boundary in boundaries { try cross(boundary.1) }
         var balances: [Int64: Double] = [:]
         for id in active {
             balances[id] = try TXFundAccumulator.ledger(ledger[id] ?? []).last?.endBalance ?? 0
