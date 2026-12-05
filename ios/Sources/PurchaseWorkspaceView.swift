@@ -193,7 +193,11 @@ struct PurchaseWorkspaceView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 7) {
                 dateHeader.disabled(inlineEntry)
-                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
+                // Normal purchase pull/readback stays silent; errors and login/cache
+                // states still surface. isBusy remains the real concurrency guard.
+                if (model.isBusy && !model.purchaseBackgroundRefresh) || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
+                    TXCloudSyncStatusBar(showRefresh: false)
+                }
                 metrics
                 if submittingID != nil {
                     Label("正在核对原采购操作…", systemImage: "arrow.triangle.2.circlepath")
