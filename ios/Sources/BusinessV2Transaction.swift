@@ -327,7 +327,7 @@ final class TXBusinessV2Outbox {
     func reserveQueued(_ request: TXBusinessV2Immutable, intent: TXBusinessV2QueuedIntent) throws {
         try transaction {
             guard request.scope == intent.scope,
-                  request.prepared.proposal.draftID.lowercased() == intent.draft.operationID.lowercased(),
+                  request.prepared.proposal.operationID.lowercased() == intent.draft.operationID.lowercased(),
                   try queued(intent.scope) == intent, try load(intent.scope) == nil else { throw BusinessAtomicError.locked }
             try insertReservation(request)
         }
