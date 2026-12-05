@@ -1563,7 +1563,7 @@ vm146 = swift['LedgerViewModel.swift']
 queued146 = vm146.split('private func syncQueuedBusiness(', 1)[1].split('/// Only the original confirmed-by-user', 1)[0]
 checked146 = vm146.split('private func submitBusinessV2Checked(', 1)[1].split('func recoverBusinessV2(', 1)[0]
 assert 'try await freshBusinessV2(scope, token: token, forceFull: false)' in queued146
-assert 'try await submitBusinessV2Checked(request, draft: draft, forceFull: false)' in queued146
+assert 'try await submitBusinessV2Checked(request, draft: draft, forceFull: false, queuedIntent: intent)' in queued146
 assert 'try await recoverBusinessV2(original)' in queued146
 assert 'try await freshBusinessV2(scope, token: token, forceFull: forceFull)' in checked146
 assert 'api.businessV2Capabilities' in checked146 and 'guard rebuilt == immutable.prepared' in checked146
@@ -1628,3 +1628,16 @@ assert 'priorPurchaseAttempt == nil' in swift["LedgerViewModel.swift"]
 assert 'model.isBusy && !model.purchaseBackgroundRefresh' in swift["PurchaseWorkspaceView.swift"]
 assert '|| model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil' in swift["PurchaseWorkspaceView.swift"]
 print("Shared core phase 7 bounded incremental purchase preflight and silent presentation PASS")
+
+# Shared core phase 8: queued business cannot dispatch after cancellation.
+assert 'var automaticReferenceRebind: Bool? = nil' in swift["BusinessV2Transaction.swift"]
+assert 'guard usesAutomaticOvernightReference' in v2editor
+assert 'previous >= oldPrevious, following >= oldFollowing' in v2editor
+assert 'intent.automaticReferenceRebind == true && !v69DedicatedTestBook' in queued146
+assert 'try outbox.reserveQueued(immutable, intent: queuedIntent)' in checked146
+assert checked146.index('try outbox.reserveQueued(') < checked146.index('api.businessV2Commit')
+assert 'currentCursor == verifiedLedgerCursor, customerCursor == verifiedCustomerCursor' in checked146
+assert 'try queued(intent.scope) == intent, try load(intent.scope) == nil' in swift["BusinessV2Transaction.swift"]
+assert 'try transaction { try insertIntent(intent) }' in swift["BusinessV2Transaction.swift"]
+assert 'try transaction { try deleteIntent(intent, verified: verified) }' in swift["BusinessV2Transaction.swift"]
+print("Shared core phase 8 durable business queue and automatic source protection PASS")
