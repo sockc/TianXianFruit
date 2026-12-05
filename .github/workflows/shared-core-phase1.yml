@@ -1,0 +1,47 @@
+name: Shared Core Phase 1
+on:
+  push:
+    branches: ['dev/shared-core-phase1']
+    paths: ['shared-core/**', '.github/workflows/shared-core-phase1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  jvm:
+    if: github.ref == 'refs/heads/dev/shared-core-phase1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - run: python3 shared-core/scripts/verify_android_parity.py
+      - run: python3 -m unittest discover -s shared-core/tests -v
+      - run: gradle -p shared-core jvmTest --no-daemon
+  ios:
+    if: github.ref == 'refs/heads/dev/shared-core-phase1'
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - run: gradle -p shared-core linkDebugFrameworkIosArm64 --no-daemon
+      - name: Run native common tests
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            arm64) gradle -p shared-core iosSimulatorArm64Test --no-daemon ;;
+            x86_64) gradle -p shared-core iosX64Test --no-daemon ;;
+            *) exit 1 ;;
+          esac
