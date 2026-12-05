@@ -365,3 +365,6 @@ Fix RC9 Swift type-check timeout in fund overview calculation key. Dedicated tes
 
 ## V69 RC11 Android 1.4.7.145 / iOS unchanged Build 145
 Android dedicated iOS_TEST_V69_ cloud test books now enter a read-only screen, without opening the legacy DB or starting legacy sync. Online OWNER scope + registered device, strict date rule versions and exact string partner IDs, RC10 daily amount preview, legacy read-only dated server fund report, source fence checked before/after separate queries. No V69 financial commit or local Android calculation parity yet; existing normal ledger UI and daily algorithm remain unchanged. Candidate APK only. iOS Build 145 CI passed; no iOS rebuild requested.
+
+## Build 146 采购历史交互修复候选
+原卡片点击直接单层编辑器，普通保存不再二次确认，长按在原列表确认一次删除；计划采购复用原恢复待采购协议。权限、库存及财务预检/身份保护仍保留。营业历史按现有正式权限展示可操作提示；尚未变更线上授权。仅 iOS 构建，Android V1.4.7.147 与服务端 V1.0.69 保持。

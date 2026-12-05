@@ -212,7 +212,7 @@ struct TXPurchaseItemsPanel: View {
     }
 }
 
-private struct TXPurchaseItemsForm: View {
+struct TXPurchaseItemsForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var target: TXPurchaseItemsTarget
     @State private var fruitID = ""
@@ -220,9 +220,10 @@ private struct TXPurchaseItemsForm: View {
     let snapshot: ReadOnlySnapshot
     let preservingStock: Bool
     let financeLinked: Bool
+    let directSave: Bool
     let onSave: (TXPurchaseItemsTarget) -> Void
-    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,preservingStock:Bool = false,financeLinked:Bool = false,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
-        _target = State(initialValue:target); self.snapshot = snapshot; self.preservingStock = preservingStock; self.financeLinked = financeLinked; self.onSave = onSave
+    init(target: TXPurchaseItemsTarget,snapshot: ReadOnlySnapshot,preservingStock:Bool = false,financeLinked:Bool = false,directSave:Bool = false,onSave: @escaping (TXPurchaseItemsTarget) -> Void) {
+        _target = State(initialValue:target); self.snapshot = snapshot; self.preservingStock = preservingStock; self.financeLinked = financeLinked; self.directSave = directSave; self.onSave = onSave
     }
     private var fruits: [SyncEvent] {
         snapshot.records.values.filter { $0.tableName == "fruit" && TXFundDataAdapter.number($0.payload["enabled"]) == 1 }
@@ -273,7 +274,7 @@ private struct TXPurchaseItemsForm: View {
                     Text("剩余库存、损耗、手工成本和零售价不修改；若盘点超过修改后的可售数量，服务器将拒绝保存。")
                         .font(.caption).foregroundColor(.secondary)
                 }
-                Button("保存修改") { confirm = true }.disabled(!target.valid)
+                Button("保存修改") { if directSave { onSave(target) } else { confirm = true } }.disabled(!target.valid)
             }
             .navigationTitle("编辑采购商品")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }

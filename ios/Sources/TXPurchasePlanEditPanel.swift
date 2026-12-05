@@ -151,15 +151,16 @@ struct TXPurchasePlanEditPanel: View {
     }
 }
 
-private struct TXPurchasePlanEditForm: View {
+struct TXPurchasePlanEditForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var target: TXPurchasePlanEditTarget
     @State private var confirm = false
     let snapshot: ReadOnlySnapshot
     let financeLinked: Bool
+    let directSave: Bool
     let onSave: (TXPurchasePlanEditTarget) -> Void
-    init(target: TXPurchasePlanEditTarget,snapshot: ReadOnlySnapshot,financeLinked: Bool = false,onSave: @escaping (TXPurchasePlanEditTarget) -> Void) {
-        _target = State(initialValue:target); self.snapshot = snapshot; self.financeLinked = financeLinked; self.onSave = onSave
+    init(target: TXPurchasePlanEditTarget,snapshot: ReadOnlySnapshot,financeLinked: Bool = false,directSave: Bool = false,onSave: @escaping (TXPurchasePlanEditTarget) -> Void) {
+        _target = State(initialValue:target); self.snapshot = snapshot; self.financeLinked = financeLinked; self.directSave = directSave; self.onSave = onSave
     }
     var body: some View {
         NavigationView {
@@ -184,7 +185,7 @@ private struct TXPurchasePlanEditForm: View {
                 TextField("备注",text:$target.remark)
                 Text("采购合计 " + (target.valid ? NSDecimalNumber(decimal:target.total).stringValue : "待核对")).bold()
                 Text(financeLinked ? "系统自动核验库存与账务；金额变化使当日未转账的旧分配和方案失效。原盘点、营业和真实转账不改动；已转账或后续财务关联仍限制修改。" : "保留商品、单位、采购人、原计划状态及分配；存在下游库存、营业或结算关联时不可修改。").font(.caption)
-                Button("保存修改") { confirm = true }.disabled(!target.valid)
+                Button("保存修改") { if directSave { onSave(target) } else { confirm = true } }.disabled(!target.valid)
             }
             .navigationTitle("计划采购历史修改")
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }

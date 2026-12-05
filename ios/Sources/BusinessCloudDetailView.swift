@@ -462,7 +462,7 @@ struct TXInlineBusinessHistory: View {
                     Button("确认删除此营业记录", role: .destructive) { confirmDelete = true }
                         .buttonStyle(.bordered).disabled(saving)
                 } else {
-                    Text("此记录未获得独立删除权限，不能删除。").font(.caption).foregroundColor(.orange)
+                    Text("此记录未获得营业删除授权；正式历史及关联账单仍受保护。").font(.caption).foregroundColor(.orange)
                 }
             } else if let target {
                 TXInlineBusinessHistoryForm(target: target,
@@ -1253,7 +1253,7 @@ private struct TXFormalBusinessWorkspace: View {
                     Text("有未完成的原操作，请先在下方查询核对。").font(.caption).foregroundColor(.orange)
                 } else if !checking {
                     if modes.isEmpty {
-                        Text("当前记录没有已授权的修改操作。").font(.caption).foregroundColor(.secondary)
+                        Text("当前记录没有已授权的修改操作；可查看营业明细，不能绕过服务器权限。").font(.caption).foregroundColor(.secondary)
                     } else {
                         ForEach(modes) { mode in
                             Button {

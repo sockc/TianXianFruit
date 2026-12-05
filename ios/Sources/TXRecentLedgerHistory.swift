@@ -190,7 +190,8 @@ struct TXRecentBusinessDaysView: View {
                                 in: RoundedRectangle(cornerRadius: 8))
                 }
             }
-            Text("点击记录编辑 · 长按删除")
+            Text(days.contains(where: { $0.rows.contains(where: canDelete) }) ?
+                 "点击记录编辑 · 长按删除" : "点击查看或编辑 · 当前无删除权限")
                 .font(.caption2).foregroundColor(.secondary)
         }
     }
@@ -199,7 +200,8 @@ struct TXRecentBusinessDaysView: View {
         onRequestDelete != nil && !model.inlineLedgerEditing &&
         !model.isUsingCachedAuthorization &&
         (model.cachedV33Allows("business_linked_delete_v62") ||
-         model.selectedBook?.name.hasPrefix("iOS_TEST_") == true)
+         (model.selectedBook?.name.hasPrefix("iOS_TEST_") == true &&
+          model.cachedV33Allows("business_history")))
     }
 
     private func businessContent(_ record: StoreDailyRow) -> some View {
@@ -295,7 +297,7 @@ struct TXRecentPurchaseDaysView: View {
                     .padding(.vertical, 2)
                 }
             }
-            Text("点击记录编辑 · 长按删除").font(.caption2).foregroundColor(.secondary)
+            Text("点击记录编辑 · 已授权记录可长按删除").font(.caption2).foregroundColor(.secondary)
         }
     }
 
@@ -309,49 +311,126 @@ struct TXCompactPurchaseOrderCard: View {
     let order: PurchaseOrderRow
     let detail: CloudPurchaseDetail
     @State private var request: TXPurchaseHistoryRequest?
+    @State private var deletion: TXDirectPurchaseDeletion?
+    @State private var deleteToken: UUID?
+    @State private var working = false
+    @State private var message = ""
 
     private var remark: String {
         model.snapshot.records["purchase_order|" + order.id]?.payload["remark"]?.text ?? ""
     }
 
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
-
+    private var ready: Bool {
+        TXBasicDirectoryPolicy.canEdit(scope: scope, authorizedScope: scope,
+            localCandidate: model.v34LocalCandidate, synced: model.lastSyncAt != nil,
+            cached: model.isUsingCachedAuthorization, syncFailed: model.errorMessage != nil,
+            busy: model.isBusy || model.isLedgerV33Busy || model.inlineLedgerEditing,
+            pending: model.v33HasPending)
+    }
+    private var kind: TXDirectPurchaseRoute.Kind? {
+        TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot)
+    }
     private var canDelete: Bool {
-        !model.inlineLedgerEditing && (model.cachedV33Allows("purchase_history_delete") ||
-            model.cachedV33Allows("purchase_plan_delete"))
+        ready && !working && request == nil && deletion == nil && kind.map {
+            model.cachedV33Allows($0 == .planned ? "purchase_plan_delete" : "purchase_history_delete")
+        } == true
     }
 
-    private func open(_ action: TXPurchaseHistoryEntry) {
-        guard !model.inlineLedgerEditing, !model.isBusy, request == nil,
+    private func openEdit() {
+        guard !working, !model.inlineLedgerEditing, !model.isBusy, request == nil, deletion == nil,
               let account = model.account?.username, let bookID = model.selectedBookID,
               let current = model.snapshot.records["purchase_order|" + order.id],
-              PurchaseOrderRow(current)?.date == order.date
-        else { return }
-        guard action != .delete || canDelete else { return }
-        request = TXPurchaseHistoryRequest(entry: action, account: account, bookID: bookID)
+              PurchaseOrderRow(current)?.date == order.date else { return }
+        request = TXPurchaseHistoryRequest(entry: .edit, account: account, bookID: bookID)
+    }
+
+    private func prepareDelete() {
+        guard canDelete, let account = model.account?.username, let book = model.selectedBookID,
+              let kind, let row = model.snapshot.records["purchase_order|" + order.id],
+              row.payload["date"]?.text == order.date else { return }
+        let original = scope, version = row.rowVersion, token = UUID()
+        working = true; message = ""; deleteToken = token
+        Task {
+            defer { if deleteToken == token { working = false } }
+            do {
+                let value: TXDirectPurchaseDeletion.Value
+                if kind == .planned {
+                    let target = try await model.v47PurchasePlanDeletePreview(date: order.date, orderID: order.id, expectedScope: original)
+                    guard target.matches(model.snapshot) else { throw TXSettlementAtomicError.stale }
+                    value = .planned(target)
+                } else {
+                    guard let target = TXPurchaseHistoryEditor.target(order: order, snapshot: model.snapshot) else {
+                        throw TXSettlementAtomicError.stale
+                    }
+                    value = .temporary(target)
+                }
+                guard deleteToken == token, scope == original, ready,
+                      model.snapshot.records["purchase_order|" + order.id]?.rowVersion == version,
+                      TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot) == kind else { return }
+                deletion = TXDirectPurchaseDeletion(account: account, bookID: book, version: version, value: value)
+            } catch {
+                if deleteToken == token && scope == original { message = error.localizedDescription }
+            }
+        }
+    }
+
+    private func confirmDelete(_ target: TXDirectPurchaseDeletion) {
+        guard !working, ready, target.account == model.account?.username,
+              target.bookID == model.selectedBookID,
+              model.snapshot.records["purchase_order|" + order.id]?.rowVersion == target.version,
+              target.matches(orderID: order.id, date: order.date, snapshot: model.snapshot) else {
+            deletion = nil; message = "原采购记录或权限已变化，请重新长按核对"; return
+        }
+        let original = scope, token = UUID()
+        working = true; deletion = nil; message = ""; deleteToken = token
+        Task {
+            let result: String
+            switch target.value {
+            case .temporary(var value):
+                guard model.cachedV33Allows("purchase_history_delete") else {
+                    if deleteToken == token { working = false; message = "当前采购记录没有删除权限" }; return
+                }
+                value.action = "delete"
+                result = await model.v43SubmitPurchaseHistory(value, date: order.date, expectedScope: original)
+            case .planned(let value):
+                guard model.cachedV33Allows("purchase_plan_delete") else {
+                    if deleteToken == token { working = false; message = "当前计划采购没有删除权限" }; return
+                }
+                result = await model.v47SubmitPurchasePlanDelete(value, date: order.date, expectedScope: original)
+            }
+            if deleteToken == token && scope == original { working = false; message = result }
+        }
     }
 
     var body: some View {
-        TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
-            .txHistoryPress(canDelete: canDelete, edit: { open(.edit) }, delete: { open(.delete) })
-            .disabled(model.inlineLedgerEditing)
-            .accessibilityHint("点击编辑，长按删除")
-            .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
-                if let request {
-                    NavigationView {
-                        PurchaseCloudDetailView(order: order, bookID: request.bookID,
-                            showRecordActions: true, historyRequest: request)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("关闭") { self.request = nil }
-                                        .disabled(model.isLedgerV33Busy || model.isBusy || model.inlineLedgerEditing)
-                                }
-                            }
-                    }.navigationViewStyle(.stack)
-                    .interactiveDismissDisabled(model.isLedgerV33Busy || model.isBusy || model.inlineLedgerEditing)
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            TXCompactPurchaseOrderContent(order: order, detail: detail, remark: remark)
+                .txHistoryPress(canDelete: canDelete, edit: openEdit, delete: prepareDelete)
+                .disabled(model.inlineLedgerEditing || working)
+                .accessibilityHint(canDelete ? "点击编辑，长按删除" : "点击查看或编辑")
+            if working { ProgressView().controlSize(.small) }
+            if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
+        }
+        .sheet(isPresented: Binding(get: { request != nil }, set: { if !$0 { request = nil } })) {
+            if let request {
+                TXDirectPurchaseHistoryEditor(order: order, request: request, onClose: { self.request = nil })
             }
-            .onChange(of: scope) { _ in request = nil }
+        }
+        // Long press never presents a detail sheet; exactly one destructive confirmation.
+        .alert(deletion?.title ?? "删除采购？",
+               isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
+               presenting: deletion) { value in
+            Button("确认删除", role: .destructive) { confirmDelete(value) }
+            Button("取消", role: .cancel) { deletion = nil }
+        } message: { value in
+            Text(order.date + " · " + order.buyer + " · " +
+                 order.totalCost.formatted(.number.precision(.fractionLength(2))) + "\n" +
+                 value.warning + " 系统仍将核对库存、结算及关联记录；真实转账不改动。")
+        }
+        .onChange(of: scope) { _ in
+            request = nil; deletion = nil; deleteToken = nil; working = false; message = ""
+        }
     }
 }
 
