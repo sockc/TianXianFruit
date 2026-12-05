@@ -179,8 +179,9 @@ struct SettlementTableView: View {
     // transfers or a historical filter result. The existing per-row
     // authorization, registration and atomic submission path are reused.
     private var currentDailyTransfers: [FinanceTransferRow] {
-        model.snapshot.financeTransfers.filter {
-            $0.date == endDate && $0.kind.uppercased() == "DAILY"
+        let linked = TXSavedDailyReadPolicy.inspect(model.snapshot, date: endDate).linkedTransferIDs
+        return model.snapshot.financeTransfers.filter {
+            $0.date == endDate && $0.kind.uppercased() == "DAILY" && linked.contains($0.id)
         }.sorted { $0.id < $1.id }
     }
 
@@ -236,7 +237,8 @@ struct SettlementTableView: View {
                 }
                 }
                 if settlementSection == "当日计算" {
-                TXDailySettlement092Panel(date: BusinessDates.key(selectedDate))
+                TXSavedDailyReadRouter(date: BusinessDates.key(selectedDate))
+                    .id([model.account?.username ?? "", model.selectedBookID ?? "", BusinessDates.key(selectedDate)].joined(separator: "|"))
                 if !currentDailyTransfers.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("已保存当日转账 · 办理").font(.subheadline.bold())
