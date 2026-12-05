@@ -635,10 +635,9 @@ final class LedgerViewModel: ObservableObject {
 
     /// Never infer production-write capability from an Android/older server.
     /// Missing routes, offline access, or cached authorization all mean off.
-    func refreshPurchaseCommitCapabilities() async {
+    func refreshPurchaseCommitCapabilities(preservePresentation: Bool = false) async {
         let epoch = permissionEpoch
-        purchaseCommitCapabilities = nil
-        purchaseCommitError = nil
+        if !preservePresentation { purchaseCommitCapabilities = nil; purchaseCommitError = nil }
         guard let account, let token = accessToken,
               let book = selectedBookID,
               !isUsingCachedAuthorization else { return }
@@ -647,14 +646,17 @@ final class LedgerViewModel: ObservableObject {
             guard self.permissionEpoch == epoch, self.account?.username == account.username,
                   self.accessToken == token,
                   self.selectedBookID == book else { return }
-            guard let selected = selectedBook else { return }
+            guard let selected = selectedBook, !isUsingCachedAuthorization else { return }
+            purchaseCommitError = nil
             if caps.eligible(book: selected) {
                 purchaseCommitCapabilities = caps
             } else {
+                purchaseCommitCapabilities = nil
                 purchaseCommitError = "此账本尚未获得服务端采购写入授权；本机草稿不受影响"
             }
         } catch {
             guard self.permissionEpoch == epoch, self.account?.username == account.username, self.accessToken == token, self.selectedBookID == book else { return }
+            purchaseCommitCapabilities = nil
             purchaseCommitError = "采购云端写入未启用；本机录入仍可使用"
         }
     }
@@ -1347,7 +1349,7 @@ final class LedgerViewModel: ObservableObject {
                   PurchaseCloudReconcilePolicy.allowsAdditionalOrder(draft, events: events) else {
                 throw CloudAPIError(status: 409, message: review.message)
             }
-            await refreshPurchaseCommitCapabilities()
+            await refreshPurchaseCommitCapabilities(preservePresentation: ordinary)
             try requireScope()
             guard let caps = purchaseCommitCapabilities, caps.eligible(book: book),
                   currentCursor == verifiedCursor, ledgerContentRevision == verifiedRevision,
@@ -1377,12 +1379,12 @@ final class LedgerViewModel: ObservableObject {
         let ordinaryReadback = attempt.proposal.operation == "create_purchase" && !v69DedicatedTestBook
         await refresh(backgroundPurchase: ordinaryReadback)
         try requireScope()
-        if errorMessage == nil, (currentCursor < receipt.syncCursor || !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+        if errorMessage == nil, ((ordinaryReadback && currentCursor < receipt.syncCursor) || !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
             records: Array(snapshot.records.values))) {
             await refresh(forceFull: true, backgroundPurchase: ordinaryReadback)
             try requireScope()
         }
-        guard errorMessage == nil, currentCursor >= receipt.syncCursor, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+        guard errorMessage == nil, (!ordinaryReadback || currentCursor >= receipt.syncCursor), PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
             records: Array(snapshot.records.values)) else {
             throw CloudAPIError(status: 0, message: "原采购回执已保存，云端明细等待核对")
         }
