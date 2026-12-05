@@ -138,6 +138,56 @@ final class PurchaseAtomicWriteTests: XCTestCase {
             account: "seller", bookID: proposed.bookID))
     }
 
+    func testFreshReservationCannotAuthorizeSecondDispatchOrOverwriteDraft() throws {
+        let (db, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let p = proposal()
+        var draft = PurchaseWorkspaceDraft(
+            id: p.draftID, account: p.account, bookID: p.bookID,
+            date: p.date, buyerSyncID: p.buyerSyncID, buyerName: "张",
+            purchaseType: p.purchaseType, remark: p.remark,
+            lines: [PurchaseDraftLine(
+                id: UUID().uuidString, fruitSyncID: "fruit-1",
+                fruitName: "苹果", quantity: "2", unit: "件",
+                unitPrice: "15", unitWeightJin: "20")],
+            createdAt: Date(), updatedAt: Date())
+        draft.autoSyncRequested = true
+        try db.saveUnreserved(draft, account: p.account, bookID: p.bookID)
+        let reopened = try PurchaseWorkspaceStore(url: folder.appendingPathComponent("test.sqlite"))
+        let saved = try XCTUnwrap(reopened.load(account: p.account, bookID: p.bookID).first)
+        let claimed = try db.reserveFresh(p, draft: saved, account: p.account, bookID: p.bookID)
+        XCTAssertEqual(claimed.phase, .prepared)
+        XCTAssertThrowsError(try reopened.reserveFresh(p, draft: saved, account: p.account, bookID: p.bookID))
+        XCTAssertThrowsError(try reopened.saveUnreserved(saved, account: p.account, bookID: p.bookID))
+        XCTAssertEqual(try reopened.attempt(id: p.draftID, account: p.account, bookID: p.bookID)?.proposal, p)
+        XCTAssertEqual(try reopened.load(account: p.account, bookID: p.bookID), [saved])
+    }
+
+    func testFreshReservationRequiresDurableMatchingDraft() throws {
+        let (db, folder) = try store()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let p = proposal()
+        var draft = PurchaseWorkspaceDraft(
+            id: p.draftID, account: p.account, bookID: p.bookID,
+            date: p.date, buyerSyncID: p.buyerSyncID, buyerName: "张",
+            purchaseType: p.purchaseType, remark: p.remark,
+            lines: [PurchaseDraftLine(
+                id: UUID().uuidString, fruitSyncID: "fruit-1",
+                fruitName: "苹果", quantity: "2", unit: "件",
+                unitPrice: "15", unitWeightJin: "20")],
+            createdAt: Date(), updatedAt: Date())
+        draft.autoSyncRequested = true
+        XCTAssertThrowsError(try db.reserveFresh(p, draft: draft, account: p.account, bookID: p.bookID))
+        XCTAssertNil(try db.attempt(id: p.draftID, account: p.account, bookID: p.bookID))
+        try db.saveUnreserved(draft, account: p.account, bookID: p.bookID)
+        let saved = try XCTUnwrap(db.load(account: p.account, bookID: p.bookID).first)
+        draft.autoSyncRequested = false
+        try db.saveUnreserved(draft, account: p.account, bookID: p.bookID)
+        XCTAssertThrowsError(try db.reserveFresh(p, draft: saved, account: p.account, bookID: p.bookID))
+        XCTAssertNil(try db.attempt(id: p.draftID, account: p.account, bookID: p.bookID))
+        XCTAssertEqual(try db.load(account: p.account, bookID: p.bookID).first?.autoSyncRequested, false)
+    }
+
     func testNoSecondProposalWithSameOperationUUID() throws {
         let (db, folder) = try store()
         defer { try? FileManager.default.removeItem(at: folder) }
