@@ -428,7 +428,7 @@ struct TXInventory094Page: View {
             if storedStocks != drafts || storedPrices != prices { reload() }
         } catch {
             storageOK = false
-            error = "本地库存或价格草稿读取失败，原文件未覆盖"
+            self.error = "本地库存或价格草稿读取失败，原文件未覆盖"
         }
     }
 
