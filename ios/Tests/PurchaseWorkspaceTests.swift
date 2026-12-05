@@ -2,6 +2,18 @@ import XCTest
 @testable import TianXianFruit
 
 final class PurchaseWorkspaceTests: XCTestCase {
+    func testLocalPurchaseProjectionUsesExactServerIdentityNotAmount() throws {
+        var d = draft(account: "SellerA", book: "formal-1", id: UUID().uuidString)
+        XCTAssertFalse(TXLocalPurchaseDisplayPolicy.includes(d, attempt: nil, knownVersions: [:]))
+        d.autoSyncRequested = true
+        let key = "purchase_order|" + (try XCTUnwrap(TXLocalPurchaseDisplayPolicy.orderIdentity(d)))
+        XCTAssertTrue(TXLocalPurchaseDisplayPolicy.includes(d, attempt: nil, knownVersions: ["purchase_order|other": 1]))
+        XCTAssertFalse(TXLocalPurchaseDisplayPolicy.includes(d, attempt: nil, knownVersions: [key: 1]))
+        XCTAssertFalse(TXLocalPurchaseDisplayPolicy.includes(d, attempt: nil, knownVersions: [key: 2]))
+        d.localPlanOnly = true
+        XCTAssertFalse(TXLocalPurchaseDisplayPolicy.includes(d, attempt: nil, knownVersions: [:]))
+    }
+
     private func event(_ table: String, _ syncID: String,
                        _ fields: [String: JSONValue],
                        operation: String = "UPSERT") -> SyncEvent {

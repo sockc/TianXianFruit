@@ -52,7 +52,11 @@ final class PurchaseWorkspaceModel: ObservableObject {
             var queued = item
             queued.autoSyncRequested = true
             try store.save(queued, account: account, bookID: bookID)
-            reload(account: account, bookID: bookID)
+            // The save is durable before returning. Avoid re-reading all old
+            // drafts and their attempt files on the foreground save path.
+            drafts.removeAll { $0.id == queued.id }
+            drafts.insert(queued, at: 0)
+            attempts.removeValue(forKey: queued.id)
             message = nil
             return true
         } catch {
@@ -143,6 +147,7 @@ struct PurchaseWorkspaceView: View {
     @State private var showPlanBuyerChooser = false
     @State private var showBatchBuyerChooser = false
     @State private var pendingEdit: TXPendingPlanEditSourceV63?
+    @State private var localDelete: PurchaseWorkspaceDraft?
 
     private var day: String { BusinessDates.key(date) }
     private var planning: PurchasePlanningDay {
@@ -152,17 +157,23 @@ struct PurchaseWorkspaceView: View {
     private var dailyOrders: [PurchaseOrderRow] {
         model.snapshot.purchases.filter { $0.date == day }
     }
-    // Only synced purchase_order amounts: plan estimates never enter this total.
-    private var syncedPurchaseAmount: String {
-        guard model.lastSyncAt != nil else { return "未同步" }
-        guard !dailyOrders.isEmpty else { return "无订单" }
-        return money(dailyOrders.reduce(0) { $0 + $1.totalCost })
+    private var operationalLocalDrafts: [PurchaseWorkspaceDraft] {
+        localDrafts.filter { TXLocalPurchaseDisplayPolicy.includes($0,
+            attempt: workspace.attempt(for: $0), knownVersions: model.snapshot.versions) }
+    }
+    private var operationalPurchaseAmount: String {
+        let local = operationalLocalDrafts.compactMap(\.total).reduce(Decimal(0), +)
+        guard model.lastSyncAt != nil || !operationalLocalDrafts.isEmpty else { return "未同步" }
+        let cloud = dailyOrders.reduce(0) { $0 + $1.totalCost }
+        return money(cloud + NSDecimalNumber(decimal: local).doubleValue)
     }
     private var localDrafts: [PurchaseWorkspaceDraft] {
         workspace.drafts.filter { $0.date == day && $0.localPlanOnly != true }
     }
     private var visibleDrafts: [PurchaseWorkspaceDraft] {
-        localDrafts.filter { draft in
+        let routineIDs = Set(operationalLocalDrafts.map(\.id))
+        return localDrafts.filter { draft in
+            if routineIDs.contains(draft.id), model.localWriteSyncIssue == nil, canCommitCloud { return false }
             guard let attempt = workspace.attempt(for: draft) else { return true }
             return showConfirmedDrafts || attempt.phase != .confirmed || confirmedPurchaseChanged(attempt) || model.lastSyncAt == nil || model.isUsingCachedAuthorization
         }
@@ -205,7 +216,8 @@ struct PurchaseWorkspaceView: View {
                     inlineEditor
                 } else {
                     purchaseActions
-                    if model.v33HasPending {
+                    routineLocalOrders
+                    if model.v33HasPending && (model.localWriteSyncIssue != nil || model.localPendingCount == 0) {
                         Button("核对未完成的计划或管理操作") {
                             Task { workspace.message = await model.v33Recover() }
                         }.disabled(model.isBusy || model.isLedgerV33Busy)
@@ -319,6 +331,18 @@ struct PurchaseWorkspaceView: View {
         } message: {
             Text("提交成功后服务器一次性保存采购订单和商品明细，关联的待采购计划同步变为已完成。网络异常仅查询原操作，不重复新增。")
         }
+        .alert("删除这笔本机采购？", isPresented: Binding(
+            get: { localDelete != nil }, set: { if !$0 { localDelete = nil } })) {
+            Button("取消", role: .cancel) { localDelete = nil }
+            Button("删除", role: .destructive) {
+                guard let draft = localDelete, let account = model.account?.username,
+                      let book = model.selectedBookID, canEdit,
+                      draft.account.lowercased() == account.lowercased(), draft.bookID == book else { return }
+                workspace.delete(draft, account: account, bookID: book)
+                localDelete = nil
+                model.refreshLocalWriteStatus()
+            }
+        } message: { Text("仅可删除尚未提交的本机采购；已保留原请求的采购不会被删除。") }
         .onAppear {
             reload()
         }
@@ -426,21 +450,51 @@ struct PurchaseWorkspaceView: View {
         }
     }
 
+    @ViewBuilder private var routineLocalOrders: some View {
+        if model.localWriteSyncIssue == nil && canCommitCloud && !operationalLocalDrafts.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("当天采购记录").font(.headline)
+                ForEach(operationalLocalDrafts) { draft in
+                    Button {
+                        clearReview()
+                        request = PurchaseWorkspaceEditorRequest(original: draft)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(draft.buyerName).font(.subheadline.bold())
+                                Spacer()
+                                Text(draft.total.map { PurchaseDraftPolicy.display($0) } ?? "待核对")
+                                    .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                            }
+                            Text(draft.lines.map(\.fruitName).joined(separator: "、"))
+                                .font(.caption).foregroundColor(.secondary).lineLimit(2)
+                        }.padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain)
+                        .disabled(!canEdit || workspace.attempt(for: draft) != nil)
+                        .contextMenu {
+                            Button("删除", role: .destructive) { localDelete = draft }
+                                .disabled(!canEdit || workspace.attempt(for: draft) != nil)
+                        }
+                }
+            }
+        }
+    }
+
     private var metrics: some View {
         VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
             Text("计划金额：" + money(planning.plannedAmount))
                 .foregroundColor(.secondary)
             Spacer(minLength: 3)
-            Text("已采购金额：" + syncedPurchaseAmount)
+            Text("已采购金额：" + operationalPurchaseAmount)
                 .foregroundColor(TXTheme.primary)
         }
         .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
         .accessibilityElement(children: .contain)
-        let unsent = localDrafts.filter { $0.autoSyncRequested == true && workspace.attempt(for: $0) == nil }
-        if !unsent.isEmpty {
-            Text("本机新增采购（待同步）：" + PurchaseDraftPolicy.display(unsent.compactMap(\.total).reduce(Decimal(0), +)))
-                .font(.caption2).foregroundColor(.secondary)
+        if !operationalLocalDrafts.isEmpty && model.localWriteSyncIssue != nil {
+            Text("采购金额包含本机已保存记录；正式结算仍以核对后的数据为准。")
+                .font(.caption2).foregroundColor(.orange)
         }
         let plans = localPlanDrafts.filter { $0.localPlanStarted != true }
         if !plans.isEmpty {

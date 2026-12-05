@@ -1603,3 +1603,11 @@ assert 'rejected.localRejectionReason = error.localizedDescription' in swift['Le
 assert 'localDispatchState == "rejected" && localHistoryEligible && !localMasterEligible' in swift['TXLedgerV33.swift']
 assert 'saved.prefersSavedSettlement' in swift['SettlementTableView.swift']
 print('Build 147 rejected history archive and saved settlement precedence PASS')
+
+# Build 147: UI-only purchase projection; server-known identity (including tombstones) prevents duplicate sums.
+assert 'knownVersions["purchase_order|" + identity] == nil' in swift['PurchaseWorkspaceModels.swift']
+assert 'attempt?.phase != .confirmed' in swift['PurchaseWorkspaceModels.swift']
+assert 'knownVersions: model.snapshot.versions' in swift['PurchaseWorkspaceView.swift']
+assert 'operationalPurchaseAmount' in swift['PurchaseWorkspaceView.swift']
+assert 'drafts.insert(queued, at: 0)' in swift['PurchaseWorkspaceView.swift']
+print('Build 147 exact purchase identity and immediate local display PASS')

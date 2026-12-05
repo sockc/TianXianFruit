@@ -181,6 +181,27 @@ struct PurchaseWorkspaceDraft: Codable, Equatable, Identifiable {
     var total: Decimal? { try? PurchaseDraftPolicy.total(lines) }
 }
 
+// UI-only projection. Never use these provisional values in settlement,
+// inventory costing, or the authoritative cloud snapshot.
+enum TXLocalPurchaseDisplayPolicy {
+    static func orderIdentity(_ draft: PurchaseWorkspaceDraft) -> String? {
+        guard let id = UUID(uuidString: draft.id) else { return nil }
+        // V1.0.69 purchases.py uses str(body.draft_id), not amount/name matching.
+        return "ios-order-" + id.uuidString.lowercased()
+    }
+    static func includes(_ draft: PurchaseWorkspaceDraft, attempt: PurchaseCommitAttempt?,
+                         knownVersions: [String: Int64]) -> Bool {
+        guard draft.autoSyncRequested == true, draft.localPlanOnly != true,
+              attempt?.phase != .confirmed, draft.total != nil,
+              let identity = orderIdentity(draft),
+              knownVersions["purchase_order|" + identity] == nil else { return false }
+        if let receipt = attempt?.receipt {
+            guard let attempt, receipt.isFor(attempt.proposal), receipt.orderSyncID == identity else { return false }
+        }
+        return true
+    }
+}
+
 enum PurchaseWorkspaceDraftPolicy {
     static func authorized(book: CloudBook, account: Account?) -> Bool {
         book.isAvailable && account != nil &&
