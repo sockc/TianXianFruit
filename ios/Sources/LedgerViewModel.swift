@@ -890,7 +890,10 @@ final class LedgerViewModel: ObservableObject {
                rejected.canArchiveRejectedHistory {
                 try TXRejectedHistoryArchive.append(rejected)
                 try TXLedgerV33Store.clear(rejected)
-                localWriteSyncIssue = nil
+                // Do not erase another queued purchase/business failure.
+                if localWriteSyncIssue?.hasPrefix("历史记录 " + rejected.body.date + "：") == true {
+                    localWriteSyncIssue = nil
+                }
             }
             let failures = try TXRejectedHistoryArchive.load(user.username, book).filter { !$0.acknowledged }
             if let recent = failures.last {

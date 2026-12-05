@@ -12,6 +12,8 @@ final class TXLedgerV33Tests: XCTestCase {
         var p = TXLedgerV33Proposal(feature: "business_counts_v57", body: body, stockDrafts: [], priceDrafts: [])
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: file) }
+        p.localDispatchState = "ready"
+        XCTAssertThrowsError(try TXRejectedHistoryArchive.append(p, file: file))
         p.localDispatchState = "sending"
         XCTAssertThrowsError(try TXRejectedHistoryArchive.append(p, file: file))
         p.localDispatchState = "rejected"; p.localRejectionReason = "409: original reason"
@@ -24,6 +26,9 @@ final class TXLedgerV33Tests: XCTestCase {
         XCTAssertFalse(rows[0].acknowledged)
         XCTAssertThrowsError(try TXRejectedHistoryArchive.load("other", book, file: file))
         try TXRejectedHistoryArchive.acknowledge(account, book, file: file)
+        XCTAssertTrue(try TXRejectedHistoryArchive.load(account, book, file: file)[0].acknowledged)
+        // Replaying an interrupted archive does not overwrite acknowledgement.
+        try TXRejectedHistoryArchive.append(p, file: file)
         XCTAssertTrue(try TXRejectedHistoryArchive.load(account, book, file: file)[0].acknowledged)
     }
 

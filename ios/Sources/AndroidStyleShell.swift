@@ -228,7 +228,7 @@ struct TXCoreSyncControl: View {
     var body: some View {
         Button { showSync = true } label: {
             Text(status).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                .foregroundColor(model.errorMessage != nil || model.customerError != nil || model.localWriteSyncIssue != nil || model.isUsingCachedAuthorization ? .orange : TXTheme.primary)
+                .foregroundColor(model.errorMessage != nil || model.customerError != nil || model.localWriteSyncIssue != nil || model.rejectedHistoryNotice != nil || model.isUsingCachedAuthorization ? .orange : TXTheme.primary)
                 .padding(.horizontal, 8).padding(.vertical, 7)
                 .background(TXTheme.primary.opacity(0.09), in: Capsule())
         }.buttonStyle(.plain)
