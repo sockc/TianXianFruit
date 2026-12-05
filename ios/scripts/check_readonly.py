@@ -1641,3 +1641,18 @@ assert 'try queued(intent.scope) == intent, try load(intent.scope) == nil' in sw
 assert 'try transaction { try insertIntent(intent) }' in swift["BusinessV2Transaction.swift"]
 assert 'try transaction { try deleteIntent(intent, verified: verified) }' in swift["BusinessV2Transaction.swift"]
 print("Shared core phase 8 durable business queue and automatic source protection PASS")
+
+# Phase 9 historical settlement presentation routing, not write authorization.
+saved9 = swift["TXSavedDailyReadRouter.swift"]
+assert 'if saved.mode == .preview' in saved9
+assert 'if showCalculation' in saved9
+assert '未同步独立利润分配明细' in saved9
+assert 'AndroidNumericIdentity.exact($0.payload["settlement_id"])' in saved9
+assert 'allParents.filter' in saved9 and 'funds.allSatisfy(linked), transfers.allSatisfy(linked)' in saved9
+assert 'mode == .saved ? Set(transfers.map' in saved9
+assert 'TXSavedDailyReadRouter(date: BusinessDates.key(selectedDate))' in swift["SettlementTableView.swift"]
+assert 'linked.contains($0.id)' in swift["SettlementTableView.swift"]
+assert 'TXDailySettlement092Policy.evaluate' not in saved9
+assert 'v33SubmitDaily' not in saved9
+assert (root.parent / "Tests" / "TXSavedDailyReadTests.swift").exists()
+print("Shared core phase 9 saved daily routing and original transfer linkage PASS")
