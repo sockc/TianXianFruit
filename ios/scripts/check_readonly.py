@@ -1611,3 +1611,20 @@ assert worker6.index('try store.reserveFresh(') < worker6.index('receipt = try a
 assert 'try await findPurchaseCommit(existing.proposal)' in worker6
 assert 'PurchaseAtomicReadbackPolicy.confirmed' in worker6
 print("Shared core phase 6 ordinary purchase single-dispatch guard PASS")
+
+
+# Shared core phase 7: ordinary purchase incremental preflight and quiet refresh.
+worker7 = swift["LedgerViewModel.swift"].split("private func syncLocalPurchase(", 1)[1].split("func signIn(", 1)[0]
+assert 'let ordinary = draft.lines.allSatisfy { $0.sourcePlanItemSyncID == nil } && !v69DedicatedTestBook' in worker7
+assert 'ordinary && allowIncrementalPreflight && cacheAvailable && currentCursor > 0 && before != nil' in worker7
+assert 'await refresh(forceFull: !incremental, backgroundPurchase: ordinary)' in worker7
+assert 'currentCursor == verifiedCursor, ledgerContentRevision == verifiedRevision' in worker7
+assert 'await refreshPurchaseCommitCapabilities(preservePresentation: ordinary)' in worker7
+assert worker7.index('try store.reserveFresh(') < worker7.index('receipt = try await commitPurchase(proposal)')
+assert '(!ordinaryReadback || currentCursor >= receipt.syncCursor)' in worker7
+assert 'await refresh(forceFull: true, backgroundPurchase: ordinaryReadback)' in worker7
+assert 'var ordinaryPurchaseBaselineVerified = false' in swift["LedgerViewModel.swift"]
+assert 'priorPurchaseAttempt == nil' in swift["LedgerViewModel.swift"]
+assert 'model.isBusy && !model.purchaseBackgroundRefresh' in swift["PurchaseWorkspaceView.swift"]
+assert '|| model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil' in swift["PurchaseWorkspaceView.swift"]
+print("Shared core phase 7 bounded incremental purchase preflight and silent presentation PASS")
