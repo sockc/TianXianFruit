@@ -28,6 +28,33 @@ final class BusinessV2DraftTests: XCTestCase {
         XCTAssertNil(try reopened.queued(scope))
     }
 
+    func testQueuedAutomaticReferenceOnlyRebindsDefaultChoices() throws {
+        var line = TXBusinessV2CollectorInput()
+        line.partner = partner
+        XCTAssertTrue(line.bindQueuedAutomaticSources(previous: 4, following: 2))
+        XCTAssertTrue(line.bindQueuedAutomaticSources(previous: 5, following: 3))
+        XCTAssertFalse(line.bindQueuedAutomaticSources(previous: 4, following: 3))
+        XCTAssertTrue(line.matchesSources(previous: 5, following: 3))
+        line.wechat.deduct = false
+        XCTAssertFalse(line.bindQueuedAutomaticSources(previous: 6, following: 3))
+        XCTAssertTrue(line.matchesSources(previous: 5, following: 3))
+        line.wechat.deduct = true
+        line.replaceFollowing = true
+        line.wechat.morning = "0"
+        XCTAssertFalse(line.bindQueuedAutomaticSources(previous: 6, following: 4))
+        XCTAssertEqual(line.wechat.morning, "0")
+        XCTAssertTrue(line.matchesSources(previous: 5, following: 3))
+    }
+
+    func testLegacyIntentDoesNotOptIntoAutomaticRebinding() throws {
+        let old = TXBusinessV2QueuedIntent(scope: scope, draft: TXBusinessV2LocalDraft())
+        let decoded = try JSONDecoder().decode(TXBusinessV2QueuedIntent.self, from: JSONEncoder().encode(old))
+        XCTAssertNil(decoded.automaticReferenceRebind)
+        var new = old
+        new.automaticReferenceRebind = true
+        XCTAssertEqual(try JSONDecoder().decode(TXBusinessV2QueuedIntent.self, from: JSONEncoder().encode(new)), new)
+    }
+
     func testBlankAndZeroAreDifferent() throws {
         var input = TXBusinessV2CollectorInput()
         input.partner = partner
