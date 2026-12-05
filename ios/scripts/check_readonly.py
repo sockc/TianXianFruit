@@ -1595,3 +1595,19 @@ assert 'original == scope else { return }' in inv146
 assert 'if contentChanged { ledgerContentRevision &+= 1 }' in swift['LedgerViewModel.swift']
 assert 'if model.v33HasPending { return "待核对" }' in swift['AndroidStyleShell.swift']
 print('Build 146 inventory stable revision and honest pending sync indicator PASS')
+
+
+# Shared-core phase 6: existing workspace is the single real dispatch owner.
+store6 = swift["PurchaseWorkspaceStore.swift"]
+claim6 = store6.split("func reserveFresh(", 1)[1].split("func saveUnreserved(", 1)[0]
+assert claim6.index('try execute("BEGIN IMMEDIATE")') < claim6.index('guard try attempt(') < claim6.index('let result = try reserve(') < claim6.index('try execute("COMMIT")')
+assert '== draft' in claim6 and 'try? execute("ROLLBACK")' in claim6
+save6 = store6.split("func saveUnreserved(", 1)[1].split("func reserve(", 1)[0]
+assert save6.index('try execute("BEGIN IMMEDIATE")') < save6.index('try assertEditable(') < save6.index('try save(draft') < save6.index('try execute("COMMIT")')
+assert 'try store.saveUnreserved(queued, account: account, bookID: bookID)' in swift["PurchaseWorkspaceView.swift"]
+worker6 = swift["LedgerViewModel.swift"].split("private func syncLocalPurchase(", 1)[1].split("func signIn(", 1)[0]
+assert 'if proposal.operation == "create_purchase"' in worker6
+assert worker6.index('try store.reserveFresh(') < worker6.index('receipt = try await commitPurchase(proposal)')
+assert 'try await findPurchaseCommit(existing.proposal)' in worker6
+assert 'PurchaseAtomicReadbackPolicy.confirmed' in worker6
+print("Shared core phase 6 ordinary purchase single-dispatch guard PASS")
