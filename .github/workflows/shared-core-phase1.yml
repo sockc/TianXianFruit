@@ -44,6 +44,11 @@ jobs:
         run: |
           swiftc -swift-version 5 shared-core/platform/ios/PurchaseSQLiteStore.swift shared-core/platform/ios/PurchaseSQLiteStoreTests.swift -lsqlite3 -o "$RUNNER_TEMP/purchase-store-tests"
           "$RUNNER_TEMP/purchase-store-tests"
+      - name: Verify asynchronous purchase worker
+        shell: bash
+        run: |
+          swiftc -swift-version 5 shared-core/platform/ios/PurchaseSQLiteStore.swift shared-core/platform/ios/PurchaseSyncWorker.swift shared-core/platform/ios/PurchaseSyncWorkerTests.swift -lsqlite3 -o "$RUNNER_TEMP/purchase-worker-tests"
+          "$RUNNER_TEMP/purchase-worker-tests"
       - run: gradle -p shared-core linkDebugFrameworkIosArm64 --no-daemon
       - name: Run native common tests
         shell: bash
