@@ -64,6 +64,7 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var sessionVerificationPending = false
     @Published private(set) var startupLoading = false
     @Published private(set) var localWriteSyncBusy = false
+    @Published private(set) var purchaseBackgroundRefresh = false
     @Published private(set) var localWriteSyncIssue: String?
     @Published private(set) var localWriteSyncRevision = 0
     @Published private(set) var localInventorySyncRevision = 0
@@ -941,6 +942,9 @@ final class LedgerViewModel: ObservableObject {
                 var visitedInventory = Set<String>()
                 var visitedHistory = Set<String>()
                 var visitedSettlement = Set<String>()
+                // Only reuse a complete pull obtained by a successful ordinary
+                // purchase in this exact worker scope. Never trust an arbitrary cache.
+                var ordinaryPurchaseBaselineVerified = false
                 while sameScope() {
                     if let transfer = try TXSettlementCommitStore().load(account: user.username, book: book.id),
                        transfer.localDispatchState != nil, transfer.phase != .confirmed,
@@ -1012,12 +1016,18 @@ final class LedgerViewModel: ObservableObject {
                         continue
                     }
                     visited.insert(draft.id)
-                    if try store.attempt(id: draft.id, account: user.username, bookID: book.id)?.phase == .confirmed { continue }
+                    let priorPurchaseAttempt = try store.attempt(id: draft.id, account: user.username, bookID: book.id)
+                    if priorPurchaseAttempt?.phase == .confirmed { continue }
                     do {
                         if draft.localPlanOnly == true {
                             try await self.syncLocalPlan(draft, store: store, account: user, book: book, token: token)
                         } else {
-                            try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token)
+                            try await self.syncLocalPurchase(draft, store: store, account: user, book: book, token: token,
+                                allowIncrementalPreflight: ordinaryPurchaseBaselineVerified)
+                            if sameScope(), priorPurchaseAttempt == nil, draft.lines.allSatisfy({ $0.sourcePlanItemSyncID == nil }),
+                               !self.v69DedicatedTestBook, self.cacheAvailable, self.currentCursor > 0 {
+                                ordinaryPurchaseBaselineVerified = true
+                            }
                         }
                     } catch {
                         if sameScope() { self.localWriteSyncIssue = "采购 " + draft.date + " " + draft.buyerName + "：已保存本机，" + error.localizedDescription }
@@ -1292,7 +1302,8 @@ final class LedgerViewModel: ObservableObject {
     }
 
     private func syncLocalPurchase(_ draft: PurchaseWorkspaceDraft, store: PurchaseWorkspaceStore,
-                                   account user: Account, book: CloudBook, token: String) async throws {
+                                   account user: Account, book: CloudBook, token: String,
+                                   allowIncrementalPreflight: Bool = false) async throws {
         @MainActor func requireScope() throws {
             guard accessToken == token, account?.username == user.username,
                   selectedBookID == book.id, !isUsingCachedAuthorization else { throw PurchaseAtomicError.scopeChanged }
@@ -1315,7 +1326,9 @@ final class LedgerViewModel: ObservableObject {
             }
         } else {
             let before = lastSyncAt
-            await refresh(forceFull: true)
+            let ordinary = draft.lines.allSatisfy { $0.sourcePlanItemSyncID == nil } && !v69DedicatedTestBook
+            let incremental = ordinary && allowIncrementalPreflight && cacheAvailable && currentCursor > 0 && before != nil
+            await refresh(forceFull: !incremental, backgroundPurchase: ordinary)
             try requireScope()
             guard errorMessage == nil, let after = lastSyncAt, before == nil || after > before! else { throw PurchaseAtomicError.scopeChanged }
             guard snapshot.testPartners.contains(where: { $0.id == draft.buyerSyncID && $0.name == draft.buyerName }),
@@ -1324,6 +1337,8 @@ final class LedgerViewModel: ObservableObject {
                   }) }) else {
                 throw CloudAPIError(status: 409, message: "依赖的商品或采购人尚未同步，或已变更；本机采购保留")
             }
+            let verifiedCursor = currentCursor
+            let verifiedRevision = ledgerContentRevision
             let events = Array(snapshot.records.values)
             let review = PurchaseCloudReconcilePolicy.inspect(draft, events: events)
             let additional = review.status == .potentialDuplicate &&
@@ -1335,6 +1350,7 @@ final class LedgerViewModel: ObservableObject {
             await refreshPurchaseCommitCapabilities()
             try requireScope()
             guard let caps = purchaseCommitCapabilities, caps.eligible(book: book),
+                  currentCursor == verifiedCursor, ledgerContentRevision == verifiedRevision,
                   try store.load(account: user.username, bookID: book.id).first(where: { $0.id == draft.id }) == draft,
                   try store.attempt(id: draft.id, account: user.username, bookID: book.id) == nil else { throw PurchaseAtomicError.staleDraft }
             let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)
@@ -1358,14 +1374,15 @@ final class LedgerViewModel: ObservableObject {
         attempt.phase = .accepted; attempt.receipt = receipt; attempt.updatedAt = Date()
         try store.updateAttempt(attempt, account: user.username, bookID: book.id)
         try requireScope()
-        await refresh()
+        let ordinaryReadback = attempt.proposal.operation == "create_purchase" && !v69DedicatedTestBook
+        await refresh(backgroundPurchase: ordinaryReadback)
         try requireScope()
-        if errorMessage == nil, !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
-            records: Array(snapshot.records.values)) {
-            await refresh(forceFull: true)
+        if errorMessage == nil, (currentCursor < receipt.syncCursor || !PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+            records: Array(snapshot.records.values))) {
+            await refresh(forceFull: true, backgroundPurchase: ordinaryReadback)
             try requireScope()
         }
-        guard errorMessage == nil, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
+        guard errorMessage == nil, currentCursor >= receipt.syncCursor, PurchaseAtomicReadbackPolicy.confirmed(attempt.proposal, receipt: receipt,
             records: Array(snapshot.records.values)) else {
             throw CloudAPIError(status: 0, message: "原采购回执已保存，云端明细等待核对")
         }
@@ -1413,7 +1430,7 @@ final class LedgerViewModel: ObservableObject {
             }
     }
 
-    func refresh(forceFull: Bool = false) async {
+    func refresh(forceFull: Bool = false, backgroundPurchase: Bool = false) async {
         if sessionVerificationPending {
             await restoreSession()
             return
@@ -1421,8 +1438,9 @@ final class LedgerViewModel: ObservableObject {
         guard !isBusy, let token = accessToken,
               let book = selectedBookID, let username = account?.username else { return }
         isBusy = true
+        purchaseBackgroundRefresh = backgroundPurchase
         errorMessage = nil
-        defer { isBusy = false }
+        defer { purchaseBackgroundRefresh = false; isBusy = false }
         do {
             // Use last successfully COMMITTED cursor. The initial download
             // or explicit recheck starts at zero, but never clears existing
@@ -1473,7 +1491,7 @@ final class LedgerViewModel: ObservableObject {
             isUsingCachedAuthorization = false
             v69ReadFresh = false
             if v69DedicatedTestBook { Task { await self.refreshV69ReadRules() } }
-            Task { await self.refreshWeather() }
+            if !backgroundPurchase { Task { await self.refreshWeather() } }
         } catch {
             // Never advance in-memory cursor or replace the prior snapshot on
             // partial download, invalid event, failed SQL transaction or 401.
