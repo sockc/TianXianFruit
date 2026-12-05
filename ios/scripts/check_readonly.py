@@ -1483,7 +1483,7 @@ assert "intent.localPlanConfirmed = true" in swift["LedgerViewModel.swift"]
 assert "queryOnly || storedPlan != nil || p.body.finance_proof != nil" in swift["LedgerViewModel.swift"]
 
 assert "queryOnly: true" in swift["LedgerViewModel.swift"]
-assert "localPendingCount" in swift["Views.swift"]
+assert "rejectedHistoryNotice" in swift["Views.swift"]
 assert "if count == 0 && !localWriteSyncBusy" in swift["LedgerViewModel.swift"]
 
 # Build 137: exact authenticated history intent, no financial-proof deferral.
@@ -1595,3 +1595,11 @@ assert 'original == scope else { return }' in inv146
 assert 'if contentChanged { ledgerContentRevision &+= 1 }' in swift['LedgerViewModel.swift']
 assert 'if model.v33HasPending { return "待核对" }' in swift['AndroidStyleShell.swift']
 print('Build 146 inventory stable revision and honest pending sync indicator PASS')
+
+# Build 147 rejected requests: preserve original before releasing lock.
+assert 'rejected.canArchiveRejectedHistory' in swift['LedgerViewModel.swift']
+assert swift['LedgerViewModel.swift'].index('try TXRejectedHistoryArchive.append(rejected)') < swift['LedgerViewModel.swift'].index('try TXLedgerV33Store.clear(rejected)')
+assert 'rejected.localRejectionReason = error.localizedDescription' in swift['LedgerViewModel.swift']
+assert 'localDispatchState == "rejected" && localHistoryEligible && !localMasterEligible' in swift['TXLedgerV33.swift']
+assert 'saved.prefersSavedSettlement' in swift['SettlementTableView.swift']
+print('Build 147 rejected history archive and saved settlement precedence PASS')

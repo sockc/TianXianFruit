@@ -2,6 +2,31 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXLedgerV33Tests: XCTestCase {
+    func testRejectedHistoryArchivePreservesRequestAndNeverArchivesUncertain() throws {
+        let account = "test", book = UUID().uuidString
+        var body = TXLedgerV33Body(protocol_version: 1, book_id: book, account: account,
+            operation_id: UUID().uuidString, device_id: "device-test-01", date: "2026-11-25",
+            expected_cursor: 1, lines: nil, allocations: nil)
+        body.business_counts_v57 = .init(record_sync_id: "record", expected_row_version: 1,
+            new_customer: 1, old_customer: 2)
+        var p = TXLedgerV33Proposal(feature: "business_counts_v57", body: body, stockDrafts: [], priceDrafts: [])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        p.localDispatchState = "sending"
+        XCTAssertThrowsError(try TXRejectedHistoryArchive.append(p, file: file))
+        p.localDispatchState = "rejected"; p.localRejectionReason = "409: original reason"
+        XCTAssertTrue(p.canArchiveRejectedHistory)
+        try TXRejectedHistoryArchive.append(p, file: file)
+        try TXRejectedHistoryArchive.append(p, file: file)
+        let rows = try TXRejectedHistoryArchive.load(account, book, file: file)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.proposal.localRejectionReason, p.localRejectionReason)
+        XCTAssertFalse(rows[0].acknowledged)
+        XCTAssertThrowsError(try TXRejectedHistoryArchive.load("other", book, file: file))
+        try TXRejectedHistoryArchive.acknowledge(account, book, file: file)
+        XCTAssertTrue(try TXRejectedHistoryArchive.load(account, book, file: file)[0].acknowledged)
+    }
+
     func testV65CreationQueueFIFOAndCrashPromotion() throws {
         let book = UUID().uuidString, account = "tester"
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

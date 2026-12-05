@@ -15,6 +15,9 @@ struct SettlementTableDay: Identifiable {
     let coveringCutoffs: [FinanceTransferRow]
 
     var hasPotentialPeriodCoverage: Bool { !coveringCutoffs.isEmpty }
+    var prefersSavedSettlement: Bool {
+        !savedDaily.isEmpty || !funds.isEmpty || transfers.contains { $0.kind.uppercased() == "DAILY" }
+    }
     var id: String { date }
     var savedSalesTotal: Double? {
         sales.isEmpty ? nil : sales.reduce(0) { $0 + $1.revenue }
@@ -184,6 +187,16 @@ struct SettlementTableView: View {
         }.sorted { $0.id < $1.id }
     }
 
+    @ViewBuilder private var currentSettlementContent: some View {
+        let saved = SettlementTablePolicy.rows(model.snapshot, since: endDate, until: endDate).first
+        if let saved, saved.prefersSavedSettlement {
+            Text("原保存结算方案").font(.subheadline.bold())
+            SettlementDateCard(day: saved, initiallyExpanded: true).id("saved|" + endDate)
+        } else {
+            TXDailySettlement092Panel(date: endDate)
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
@@ -236,7 +249,7 @@ struct SettlementTableView: View {
                 }
                 }
                 if settlementSection == "当日计算" {
-                TXDailySettlement092Panel(date: BusinessDates.key(selectedDate))
+                currentSettlementContent
                 if !currentDailyTransfers.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("已保存当日转账 · 办理").font(.subheadline.bold())

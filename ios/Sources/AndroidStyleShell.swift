@@ -217,12 +217,10 @@ struct TXCoreSyncControl: View {
     @EnvironmentObject private var model: LedgerViewModel
     @State private var showSync = false
     private var status: String {
-        if model.localWriteSyncIssue != nil || model.errorMessage != nil || model.customerError != nil { return "同步异常" }
+        if model.rejectedHistoryNotice != nil || model.localWriteSyncIssue != nil || model.errorMessage != nil || model.customerError != nil { return "同步异常" }
         if model.isUsingCachedAuthorization { return "离线" }
-        if model.localPendingCount > 0 {
-            return (model.localWriteSyncBusy ? "同步中 " : "待同步 ") + String(model.localPendingCount)
-        }
-        if model.isBusy || model.isCustomerBusy || model.localWriteSyncBusy || model.isLedgerV33Busy { return "同步中" }
+        if model.localPendingCount > 0 || model.localWriteSyncBusy { return "同步" }
+        if model.isBusy || model.isCustomerBusy || model.isLedgerV33Busy { return "同步" }
         if model.v33HasPending { return "待核对" }
         guard let time = model.lastSyncAt else { return "待同步" }
         return "✓ 已同步 " + time.formatted(date: .omitted, time: .shortened)
@@ -244,6 +242,10 @@ struct TXCoreSyncControl: View {
                 }
                 if model.localPendingCount > 0 {
                     Text("本机已保存 · " + String(model.localPendingCount) + " 项待同步").font(.caption2)
+                }
+                if let issue = model.rejectedHistoryNotice {
+                    Text(issue).font(.caption2).foregroundColor(.orange)
+                    Button("确认已知晓") { model.acknowledgeRejectedHistoryNotice() }
                 }
                 if let issue = model.localWriteSyncIssue {
                     Text(issue).font(.caption2).foregroundColor(.orange)

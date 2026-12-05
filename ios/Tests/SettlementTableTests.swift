@@ -53,6 +53,7 @@ final class SettlementTableTests: XCTestCase {
                                              until: "2026-11-19")[0]
         XCTAssertNil(day.savedSalesTotal)
         XCTAssertNil(day.savedPurchaseTotal)
+        XCTAssertTrue(day.prefersSavedSettlement)
         XCTAssertEqual(day.savedDaily[0].profit, -28)
         XCTAssertEqual(day.shares[0].allocated, -15)
         XCTAssertEqual(day.transfers[0].recordedSettled, 15)

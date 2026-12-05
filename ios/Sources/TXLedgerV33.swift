@@ -816,6 +816,10 @@ struct TXLedgerV33Proposal: Codable {
     var financeInvalidates: Bool? = nil
     // Local-only dispatch state. Never serialized into the HTTP body.
     var localDispatchState: String? = nil
+    var localRejectionReason: String? = nil
+    var canArchiveRejectedHistory: Bool {
+        localDispatchState == "rejected" && localHistoryEligible && !localMasterEligible && matchesFeature
+    }
     static let localHistoryFeatures: Set<String> = [
         "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
         "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
@@ -1747,6 +1751,53 @@ enum TXMasterCreationQueue {
     }
 }
 
+// Preserve definitively rejected history requests before releasing the active lock.
+// Uncertain submissions and master-data dependencies remain in their original queue.
+enum TXRejectedHistoryArchive {
+    struct Entry: Codable {
+        let proposal: TXLedgerV33Proposal
+        var acknowledged: Bool
+    }
+    private static func url(_ account: String, _ book: String) throws -> URL {
+        try TXInventory094DraftStore.url(scope: "ledger-rejected-history|" + account.lowercased() + "|" + book.lowercased())
+    }
+    static func load(_ account: String, _ book: String, file: URL? = nil) throws -> [Entry] {
+        let target = try file ?? url(account, book)
+        guard FileManager.default.fileExists(atPath: target.path) else { return [] }
+        let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: target))
+        guard Set(entries.map { $0.proposal.body.operation_id }).count == entries.count,
+              entries.allSatisfy({ entry in
+                  entry.proposal.canArchiveRejectedHistory &&
+                  entry.proposal.body.account.lowercased() == account.lowercased() &&
+                  entry.proposal.body.book_id.lowercased() == book.lowercased()
+              }) else { throw TXSettlementAtomicError.storage }
+        return entries
+    }
+    private static func write(_ rows: [Entry], _ account: String, _ book: String, file: URL?) throws {
+        let target = try file ?? url(account, book)
+        try JSONEncoder().encode(rows).write(to: target,
+            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    static func append(_ proposal: TXLedgerV33Proposal, file: URL? = nil) throws {
+        guard proposal.canArchiveRejectedHistory else { throw TXSettlementAtomicError.locked }
+        let account = proposal.body.account, book = proposal.body.book_id
+        var rows = try load(account, book, file: file)
+        if let prior = rows.first(where: { $0.proposal.body.operation_id == proposal.body.operation_id }) {
+            guard try TXLedgerV33Store.sameRequest(prior.proposal, proposal) else { throw TXSettlementAtomicError.locked }
+            return
+        }
+        rows.append(Entry(proposal: proposal, acknowledged: false))
+        try write(rows, account, book, file: file)
+        guard let saved = try load(account, book, file: file).last,
+              try TXLedgerV33Store.sameRequest(saved.proposal, proposal) else { throw TXSettlementAtomicError.storage }
+    }
+    static func acknowledge(_ account: String, _ book: String, file: URL? = nil) throws {
+        var rows = try load(account, book, file: file)
+        for i in rows.indices { rows[i].acknowledged = true }
+        try write(rows, account, book, file: file)
+    }
+}
+
 enum TXLedgerV33Store {
     private static func url(_ account: String, _ book: String) throws -> URL {
         try TXInventory094DraftStore.url(scope: "ledger-v33|" + account.lowercased() + "|" + book.lowercased())
@@ -1777,6 +1828,7 @@ enum TXLedgerV33Store {
     static func sameRequest(_ a: TXLedgerV33Proposal, _ b: TXLedgerV33Proposal) throws -> Bool {
         var a = a, b = b
         a.localDispatchState = nil; b.localDispatchState = nil
+        a.localRejectionReason = nil; b.localRejectionReason = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(a) == encoder.encode(b)

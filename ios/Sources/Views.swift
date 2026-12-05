@@ -95,18 +95,16 @@ private struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !keyboardVisible {
-                    if model.localPendingCount > 0 || model.localWriteSyncIssue != nil {
+                    if model.rejectedHistoryNotice != nil || model.localWriteSyncIssue != nil {
                         HStack(spacing: 6) {
-                            if let issue = model.localWriteSyncIssue {
+                            if let issue = model.rejectedHistoryNotice ?? model.localWriteSyncIssue {
                                 Label(issue, systemImage: "exclamationmark.icloud")
-                                    .font(.caption2).foregroundColor(.orange).lineLimit(2)
-                            } else {
-                                Label("本机已保存 · \(model.localPendingCount) 项待同步",
-                                      systemImage: "icloud.and.arrow.up")
-                                    .font(.caption2).foregroundColor(.secondary)
+                                    .font(.caption2).foregroundColor(.orange).lineLimit(3)
                             }
                             Spacer(minLength: 4)
-                            if model.localWriteSyncIssue != nil {
+                            if model.rejectedHistoryNotice != nil {
+                                Button("知道了") { model.acknowledgeRejectedHistoryNotice() }.font(.caption.bold())
+                            } else {
                                 Button("重试") { model.requestLocalWriteSync() }
                                     .font(.caption.bold()).disabled(model.localWriteSyncBusy)
                             }
@@ -964,7 +962,8 @@ private struct BusinessPage: View {
               let intents = try? outbox.queued(account: account, book: book) else { return [] }
         return intents.filter { intent in
             intent.scope.date == selectedKey &&
-            (position.isEmpty || intent.scope.storeName == position)
+            (position.isEmpty || intent.scope.storeName == position) &&
+            !model.snapshot.business.contains { $0.date == intent.scope.date && $0.storeName == intent.scope.storeName }
         }
     }
 
@@ -986,7 +985,9 @@ private struct BusinessPage: View {
                         }
                     }
                     Spacer()
-                    Text("本机已保存 · 待同步").font(.caption2).foregroundColor(.orange)
+                    if model.localWriteSyncIssue != nil {
+                        Text("待核对").font(.caption2).foregroundColor(.orange)
+                    }
                     Image(systemName: "chevron.right").font(.caption2)
                 }.padding(7)
             }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
@@ -1080,7 +1081,7 @@ private struct BusinessPage: View {
             LazyVStack(alignment: .leading, spacing: 7) {
                 TXCoreOperatingHeader(title: "营业", date: $model.workDate)
                     .disabled(showLocalEntry || v2EditorScope != nil || existingRecordID != nil)
-                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
+                if model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil {
                     TXCloudSyncStatusBar(showRefresh: false)
                 }
                 if !showLocalEntry && v2EditorScope == nil { businessWeatherStrip }

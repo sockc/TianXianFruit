@@ -53,7 +53,7 @@ final class PurchaseWorkspaceModel: ObservableObject {
             queued.autoSyncRequested = true
             try store.save(queued, account: account, bookID: bookID)
             reload(account: account, bookID: bookID)
-            message = "已保存本机，等待后台同步"
+            message = nil
             return true
         } catch {
             message = error.localizedDescription
@@ -195,7 +195,7 @@ struct PurchaseWorkspaceView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 7) {
                 dateHeader.disabled(inlineEntry)
-                if model.isBusy || model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
+                if model.errorMessage != nil || model.isUsingCachedAuthorization || model.lastSyncAt == nil { TXCloudSyncStatusBar(showRefresh: false) }
                 metrics
                 if submittingID != nil {
                     Label("正在核对原采购操作…", systemImage: "arrow.triangle.2.circlepath")

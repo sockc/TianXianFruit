@@ -65,6 +65,7 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var startupLoading = false
     @Published private(set) var localWriteSyncBusy = false
     @Published private(set) var localWriteSyncIssue: String?
+    @Published private(set) var rejectedHistoryNotice: String?
     @Published private(set) var localWriteSyncRevision = 0
     @Published private(set) var localInventorySyncRevision = 0
     @Published private(set) var localPendingCount = 0
@@ -744,6 +745,7 @@ final class LedgerViewModel: ObservableObject {
         guard books.contains(where: { $0.id == bookID && $0.isAvailable }), let account else { return }
         TXLastBookPreference.save(bookID, account: account.username)
         localWriteSyncIssue = nil
+        rejectedHistoryNotice = nil
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         v69ReadRequest = nil
@@ -868,12 +870,35 @@ final class LedgerViewModel: ObservableObject {
     /// The worker belongs to the account-scoped model, not to a page.
     /// Only explicitly saved new drafts are eligible; older drafts do not
     /// become new orders on upgrade. All writes use the existing atomic API.
+    func acknowledgeRejectedHistoryNotice() {
+        guard let user = account, let book = selectedBookID else { return }
+        do {
+            try TXRejectedHistoryArchive.acknowledge(user.username, book)
+            rejectedHistoryNotice = nil
+        } catch { localWriteSyncIssue = error.localizedDescription }
+    }
+
     func refreshLocalWriteStatus() {
         guard let user = account, let book = selectedBookID else {
             localPendingCount = 0
+            rejectedHistoryNotice = nil
             return
         }
         do {
+            if !localWriteSyncBusy, !isLedgerV33Busy,
+               let rejected = try TXLedgerV33Store.load(user.username, book),
+               rejected.canArchiveRejectedHistory {
+                try TXRejectedHistoryArchive.append(rejected)
+                try TXLedgerV33Store.clear(rejected)
+                localWriteSyncIssue = nil
+            }
+            let failures = try TXRejectedHistoryArchive.load(user.username, book).filter { !$0.acknowledged }
+            if let recent = failures.last {
+                let p = recent.proposal
+                rejectedHistoryNotice = "历史修改未生效（" + p.body.date + "，" + String(failures.count) + "项）："
+                    + (p.localRejectionReason ?? "服务器已明确拒绝；旧版未记录具体原因")
+                    + "。原请求已保留，未重复提交，可重新核对原记录。"
+            } else { rejectedHistoryNotice = nil }
             let store = try PurchaseWorkspaceStore()
             let drafts = try store.load(account: user.username, bookID: book)
             // Confirmed is persisted only after exact server receipt/readback.
@@ -1494,6 +1519,7 @@ final class LedgerViewModel: ObservableObject {
         localWriteWorkerID = nil
         localWriteSyncBusy = false
         localWriteSyncIssue = nil
+        rejectedHistoryNotice = nil
         localPendingCount = 0
         clearSessionPermissions()
         purchaseCommitError = nil
@@ -2635,7 +2661,7 @@ extension LedgerViewModel {
         case "sending":
             result = try await v33Run(proposal, recovering: true, queryOnly: true)
         case "rejected":
-            throw CloudAPIError(status: 409, message: "服务器已拒绝原修改，请核对后取消待同步修改")
+            throw CloudAPIError(status: 409, message: proposal.localRejectionReason ?? "服务器已拒绝原修改，请核对后取消待同步修改")
         default: throw TXSettlementAtomicError.scope
         }
         guard result == "服务端提交成功，已同步核对全部变更记录" else {
@@ -2961,6 +2987,7 @@ extension LedgerViewModel {
                         if [400, 403, 409, 422].contains(error.status) {
                             var rejected = p
                             rejected.localDispatchState = "rejected"
+                            rejected.localRejectionReason = error.localizedDescription
                             try TXLedgerV33Store.save(rejected)
                         }
                     } else if storedPlan == nil { try TXLedgerV33Store.clear(p) }
