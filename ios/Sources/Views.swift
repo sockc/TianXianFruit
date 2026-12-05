@@ -1144,9 +1144,21 @@ struct PurchasesHistoryView: View {
             buyer: buyer, search: searchText)
     }
 
+    private func historyCard(_ row: PurchaseOrderRow, index: CloudPurchaseDetail.Index,
+                             presentationPending: Bool) -> some View {
+        let detail = CloudPurchaseDetail(order: row, snapshot: model.snapshot, index: index)
+        let kind = TXDirectPurchaseRoute.classify(index.purchaseActivityTypes(orderID: row.id))
+        return TXCompactPurchaseOrderCard(order: row, detail: detail,
+            presentationKind: kind, presentationPending: presentationPending)
+    }
+
     var body: some View {
+        let visible = rows
+        let grouped = DayRows<PurchaseOrderRow>.grouping(visible, date: { $0.date })
+        let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)
+        let presentationPending = model.v33HasPending
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 TXDayBar(date: $selectedDate, label: "采购历史截止日",
                          allowFuture: false)
                     .onChange(of: selectedDate) { _ in visibleDays = 14 }
@@ -1168,16 +1180,16 @@ struct PurchasesHistoryView: View {
                 SearchField(placeholder: "搜索日期或采购人", text: $searchText)
                     .onChange(of: searchText) { _ in visibleDays = 14 }
                 HStack {
-                    Text("采购订单 · \(rows.count) 条").font(.headline)
+                    Text("采购订单 · \(visible.count) 条").font(.headline)
                     Spacer()
-                    Text(sum(rows, \.totalCost).formatted(.number.precision(.fractionLength(2))))
+                    Text(sum(visible, \.totalCost).formatted(.number.precision(.fractionLength(2))))
                         .font(.subheadline.bold())
                 }
-                if rows.isEmpty {
+                if visible.isEmpty {
                     EmptyStateView(title: "此范围没有采购记录", icon: "cart")
                 }
-                ForEach(Array(DayRows<PurchaseOrderRow>.grouping(rows, date: { $0.date }).prefix(visibleDays)), id: \.date) { day in
-                    VStack(alignment: .leading, spacing: 9) {
+                ForEach(Array(grouped.prefix(visibleDays)), id: \.date) { day in
+                    LazyVStack(alignment: .leading, spacing: 9) {
                         HStack {
                             Text(day.date).font(.subheadline.bold())
                             Spacer()
@@ -1185,28 +1197,16 @@ struct PurchasesHistoryView: View {
                                 .font(.caption.bold())
                         }
                         ForEach(day.rows) { row in
-                            NavigationLink(destination: PurchaseCloudDetailView(
-                                order: row, bookID: model.selectedBookID ?? "")) {
-                                HStack {
-                                    Text(row.buyer).font(.subheadline)
-                                    Spacer()
-                                    Text(row.totalCost.formatted(.number.precision(.fractionLength(2))))
-                                        .font(.subheadline.bold())
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            Divider()
+                            historyCard(row, index: index, presentationPending: presentationPending)
                         }
                     }
                     .padding(12)
                     .background(Color(UIColor.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 12))
                 }
-                Text("点击采购单查看云端商品明细与金额核对；只读已保存采购，不把待采购计划计入成本。")
+                Text("点击编辑或查看明细 · 已授权记录可长按删除。待采购计划不计入成本。")
                     .font(.caption2).foregroundColor(.secondary)
-                if DayRows<PurchaseOrderRow>.grouping(rows, date: { $0.date }).count > visibleDays {
+                if grouped.count > visibleDays {
                     Button("加载更早采购记录") { visibleDays += 14 }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)

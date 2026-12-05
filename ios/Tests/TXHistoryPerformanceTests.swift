@@ -18,6 +18,25 @@ final class TXHistoryPerformanceTests: XCTestCase {
         XCTAssertEqual(TXLastBookPreference.choose(books: [first, deleted], preferred: "b"), "a")
     }
 
+    func testActivityIndexNeverGuessesAnAmbiguousOrder() {
+        func activity(_ id: String, _ order: String, _ kind: String) -> SyncEvent {
+            SyncEvent(tableName: "purchase_activity", syncId: id, rowVersion: 1,
+                operation: "UPSERT", payload: ["order_sync_id": .string(order), "purchase_type": .string(kind)])
+        }
+        var snapshot = ReadOnlySnapshot()
+        snapshot.apply([activity("activity-a", "a", "TEMPORARY"),
+                        activity("activity-b", "b", "PLANNED"),
+                        activity("activity-c", "c", "TEMPORARY"),
+                        activity("activity-d", "c", "PLANNED"),
+                        activity("activity-e", "d", "")])
+        let index = CloudPurchaseDetail.Index(snapshot: snapshot)
+        XCTAssertEqual(TXDirectPurchaseRoute.classify(index.purchaseActivityTypes(orderID: "a")), .temporary)
+        XCTAssertEqual(TXDirectPurchaseRoute.classify(index.purchaseActivityTypes(orderID: "b")), .planned)
+        for id in ["c", "d", "missing"] {
+            XCTAssertNil(TXDirectPurchaseRoute.classify(index.purchaseActivityTypes(orderID: id)))
+        }
+    }
+
     func testSharedPurchaseIndexPreservesIdentityAndAmountChecks() throws {
         let order = SyncEvent(tableName: "purchase_order", syncId: "order-a", rowVersion: 1,
             operation: "UPSERT", payload: ["id": .exactInteger(17), "date": .string("2026-12-03"),

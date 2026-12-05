@@ -261,6 +261,7 @@ struct TXRecentPurchaseDaysView: View {
         let days = groups
         let hasSelectedDayOrders = days.first?.date == selectedDate
         let index = CloudPurchaseDetail.Index(snapshot: model.snapshot)
+        let presentationPending = model.v33HasPending
         LazyVStack(alignment: .leading, spacing: 9) {
             HStack {
                 NavigationLink(destination: PurchasesHistoryView()) {
@@ -291,7 +292,10 @@ struct TXRecentPurchaseDaysView: View {
                                 .lineLimit(1).minimumScaleFactor(0.7)
                         }
                         ForEach(day.rows) { order in
-                            TXCompactPurchaseOrderCard(order: order, detail: CloudPurchaseDetail(order: order, snapshot: model.snapshot, index: index))
+                            TXCompactPurchaseOrderCard(order: order,
+                                detail: CloudPurchaseDetail(order: order, snapshot: model.snapshot, index: index),
+                                presentationKind: TXDirectPurchaseRoute.classify(index.purchaseActivityTypes(orderID: order.id)),
+                                presentationPending: presentationPending)
                         }
                     }
                     .padding(.vertical, 2)
@@ -310,6 +314,8 @@ struct TXCompactPurchaseOrderCard: View {
     @EnvironmentObject private var model: LedgerViewModel
     let order: PurchaseOrderRow
     let detail: CloudPurchaseDetail
+    let presentationKind: TXDirectPurchaseRoute.Kind?
+    let presentationPending: Bool
     @State private var request: TXPurchaseHistoryRequest?
     @State private var deletion: TXDirectPurchaseDeletion?
     @State private var deleteToken: UUID?
@@ -328,11 +334,12 @@ struct TXCompactPurchaseOrderCard: View {
             busy: model.isBusy || model.isLedgerV33Busy || model.inlineLedgerEditing,
             pending: model.v33HasPending)
     }
-    private var kind: TXDirectPurchaseRoute.Kind? {
-        TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot)
-    }
     private var canDelete: Bool {
-        guard ready, !working, request == nil, deletion == nil, let kind else { return false }
+        // No per-row disk access or whole-ledger scan during scrolling.
+        guard !presentationPending, !working, request == nil, deletion == nil,
+              !model.isBusy, !model.isLedgerV33Busy, !model.inlineLedgerEditing,
+              !model.isUsingCachedAuthorization, model.errorMessage == nil,
+              model.lastSyncAt != nil, let kind = presentationKind else { return false }
         let feature = kind == .planned ? "purchase_plan_delete" : "purchase_history_delete"
         return model.cachedV33Allows(feature)
     }
@@ -347,8 +354,14 @@ struct TXCompactPurchaseOrderCard: View {
 
     private func prepareDelete() {
         guard canDelete, let account = model.account?.username, let book = model.selectedBookID,
-              let kind, let row = model.snapshot.records["purchase_order|" + order.id],
-              row.payload["date"]?.text == order.date else { return }
+              ready,
+              let kind = TXDirectPurchaseRoute.kind(orderID: order.id, snapshot: model.snapshot),
+              kind == presentationKind,
+              model.cachedV33Allows(kind == .planned ? "purchase_plan_delete" : "purchase_history_delete"),
+              let row = model.snapshot.records["purchase_order|" + order.id],
+              row.payload["date"]?.text == order.date else {
+            message = "当前采购记录或权限已变化，请同步后重试"; return
+        }
         let original = scope, version = row.rowVersion, token = UUID()
         working = true; message = ""; deleteToken = token
         Task {

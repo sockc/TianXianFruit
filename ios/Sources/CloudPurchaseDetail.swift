@@ -37,11 +37,22 @@ struct CloudPurchaseDetail {
         fileprivate var parents: [Int64: [SyncEvent]] = [:]
         fileprivate var children: [Int64: [SyncEvent]] = [:]
         fileprivate var explicitChildren: [String: [SyncEvent]] = [:]
+        private var activityTypes: [String: [String]] = [:]
+
+        /// Presentation only. Duplicate or malformed activities remain
+        /// ambiguous; the actual edit/delete still checks the live snapshot.
+        func purchaseActivityTypes(orderID: String) -> [String] {
+            activityTypes[orderID] ?? []
+        }
+
         init(snapshot: ReadOnlySnapshot) {
             for event in snapshot.records.values {
                 if event.tableName == "purchase_order",
                    let id = AndroidNumericIdentity.exact(event.payload["id"]) {
                     parents[id, default: []].append(event)
+                } else if event.tableName == "purchase_activity", !event.isDeletion,
+                          let orderID = event.payload["order_sync_id"]?.text {
+                    activityTypes[orderID, default: []].append(event.payload["purchase_type"]?.text ?? "")
                 } else if event.tableName == "purchase_item" {
                     if let parent = TXPurchaseParentIdentity.collaborationParent(event) {
                         explicitChildren[parent, default: []].append(event)

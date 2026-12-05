@@ -1545,3 +1545,15 @@ for first, last in [('func v61LinkedEditPreview(', 'func v61SubmitLinkedEdit('),
     assert 'cursor: customerCursor, date: date)' in body146
 assert 'model.localPendingCount > 0' in swift['AndroidStyleShell.swift']
 print('Build 146 exact close, purchase editor choice, linked preview and pending status PASS')
+
+# Build 146: one activity/lock projection per history list, exact recheck on action.
+assert 'purchaseActivityTypes(orderID:' in swift['CloudPurchaseDetail.swift']
+card_perf146 = recent.split('struct TXCompactPurchaseOrderCard: View', 1)[1].split('private struct TXCompactPurchaseOrderContent: View', 1)[0]
+render_guard146 = card_perf146.split('private var canDelete: Bool', 1)[1].split('private func openEdit()', 1)[0]
+assert 'presentationPending' in render_guard146 and 'presentationKind' in render_guard146
+assert 'v33HasPending' not in render_guard146 and 'TXDirectPurchaseRoute.kind' not in render_guard146
+assert 'kind == presentationKind' in card_perf146 and 'target.matches(orderID:' in card_perf146
+full_history146 = swift['Views.swift'].split('struct PurchasesHistoryView: View', 1)[1].split('private struct InventoryPage: View', 1)[0]
+assert 'TXCompactPurchaseOrderCard' in full_history146 and 'LazyVStack' in full_history146
+assert 'let presentationPending = model.v33HasPending' in full_history146
+print('Build 146 shared activity index and consistent full history entry PASS')
