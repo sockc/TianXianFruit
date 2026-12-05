@@ -1591,7 +1591,8 @@ extension LedgerViewModel {
               expectedScope == account + "|" + book else { throw TXDatedRulesError.scope }
         return .init(book_id: book, account: account, device_id: try CloudAPI.scopedDeviceID(account))
     }
-    private func v69WorkflowContext(token: String, lookup: Bool, daily: TXLedgerV33Proposal? = nil) async throws -> TXV69WorkflowContext? {
+    private func v69WorkflowContext(token: String, lookup: Bool, daily: TXLedgerV33Proposal? = nil,
+                                    consent: TXV69DailyPreview? = nil) async throws -> TXV69WorkflowContext? {
         guard v69DedicatedTestBook else { return nil }
         guard let name = account?.username, let book = selectedBookID, token == accessToken else {
             throw TXDatedRulesError.scope
@@ -1608,12 +1609,42 @@ extension LedgerViewModel {
         if let daily {
             let preview = try await api.datedDailyPreviewV69(token: token, scope: scope, date: daily.body.date)
             guard token == accessToken, try v69Scope(key) == scope,
-                  try TXDatedRulesV69Store.load(scope) == nil, preview.matches(daily, source: source) else {
+                  try TXDatedRulesV69Store.load(scope) == nil, preview.matches(daily, source: source),
+                  let consent, preview.sameConfirmation(consent) else {
                 throw CloudAPIError(status: 409, message: "当前日结预览与营业日期规则不一致，请保留原录入并核对；未提交日结")
             }
             context.dailyPreview = preview
         }
         return context
+    }
+    // A user-visible online confirmation, not a financial write. The
+    // submitted proof must still match this same source/cursor/center.
+    func v69PrepareDailyPreview(date: String) async throws -> TXV69DailyPreview {
+        guard let token = accessToken, !isBusy, !isLedgerV33Busy, !v33HasPending,
+              !localWriteSyncBusy, localPendingCount == 0, errorMessage == nil else {
+            throw TXDatedRulesError.pending
+        }
+        guard let ctx = try await v69WorkflowContext(token: token, lookup: false),
+              let source = ctx.source else { throw TXDatedRulesError.scope }
+        let scope = ctx.scope
+        let key = scope.account + "|" + scope.book_id
+        let preview = try await api.datedDailyPreviewV69(token: token, scope: scope, date: date)
+        guard token == accessToken, try v69Scope(key) == scope,
+              !isBusy, !isLedgerV33Busy, !v33HasPending, !localWriteSyncBusy,
+              localPendingCount == 0, errorMessage == nil,
+              preview.date == date, preview.expected_cursor == currentCursor,
+              try TXDatedRulesV69Store.load(scope) == nil else { throw TXDatedRulesError.pending }
+        let proposal = TXLedgerV33Proposal(feature: "daily",
+            body: try v33Body(date: date, lines: nil, allocations: preview.allocations),
+            stockDrafts: [], priceDrafts: [])
+        guard preview.matches(proposal, source: source),
+              source.people.filter(\.enabled).allSatisfy({ person in
+                  guard let row = snapshot.records["partner|" + person.sync_id],
+                        let id = AndroidNumericIdentity.exact(row.payload["id"]) else { return false }
+                  return String(id) == person.partner_id && TXFundDataAdapter.number(row.payload["enabled"]) == 1
+                      && !(row.payload["name"]?.text ?? "").isEmpty
+              }) else { throw TXDatedRulesError.invalid }
+        return preview
     }
     func v69RuleSource(expectedScope: String) async throws -> TXDatedRulesV69.Source {
         let scope = try v69Scope(expectedScope)
@@ -2350,12 +2381,20 @@ extension LedgerViewModel {
         } catch { return error.localizedDescription }
     }
 
-    func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false) async -> String {
+    func v33SubmitDaily(date: String, allocations: [TXLedgerV33Allocation], profitOnly: Bool = false,
+                       datedConsent: TXV69DailyPreview? = nil) async -> String {
         do {
+            if v69DedicatedTestBook {
+                guard !profitOnly, datedConsent != nil, !localWriteSyncBusy, localPendingCount == 0 else {
+                    throw TXDatedRulesError.pending
+                }
+            } else if datedConsent != nil {
+                throw TXDatedRulesError.scope
+            }
             let p = TXLedgerV33Proposal(feature: profitOnly ? "profit" : "daily",
                 body: try v33Body(date: date, lines: nil, allocations: allocations),
                 stockDrafts: [], priceDrafts: [])
-            return try await v33Run(p, recovering: false)
+            return try await v33Run(p, recovering: false, datedConsent: datedConsent)
         } catch { return error.localizedDescription }
     }
     /// Authenticate at the explicit Save action, not in the background.
@@ -2620,7 +2659,7 @@ extension LedgerViewModel {
     }
     private func v33Run(_ p: TXLedgerV33Proposal, recovering: Bool, automatic: Bool = false,
                         queuedLocalPlan: PurchaseWorkspaceDraft? = nil, queryOnly: Bool = false,
-                        dispatchLocalHistory: Bool = false) async throws -> String {
+                        dispatchLocalHistory: Bool = false, datedConsent: TXV69DailyPreview? = nil) async throws -> String {
         guard !isLedgerV33Busy, !isBusy, !isSettlementCommitBusy,
               !isBusinessCommitBusy, !isPurchaseCommitBusy, v33Authorized,
               let token = accessToken, let name = account?.username, let book = selectedBookID,
@@ -2699,7 +2738,7 @@ extension LedgerViewModel {
             throw CloudAPIError(status: 409, message: "日期规则待采购暂只允许新增，原记录未修改")
         }
         let dated = datedFeature ? try await v69WorkflowContext(token: token, lookup: recovering,
-            daily: !recovering && p.feature == "daily" ? p : nil) : nil
+            daily: !recovering && p.feature == "daily" ? p : nil, consent: datedConsent) : nil
         guard stillScoped() else { throw TXSettlementAtomicError.scope }
         var receipt: TXLedgerV33Receipt?
         if recovering {

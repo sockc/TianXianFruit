@@ -1835,6 +1835,8 @@ struct TXLedgerV33DailyActions: View {
     @State private var profitEnabled = false
     @State private var percents: [String: String] = [:]
     @State private var editorKey = ""
+    @State private var datedPreview: TXV69DailyPreview?
+    @State private var loadingDated = false
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") + "|" + date }
     private var key: String { scope + "|" + String(model.currentCursor) }
     private var partners: [SyncEvent] {
@@ -1863,6 +1865,22 @@ struct TXLedgerV33DailyActions: View {
         VStack(alignment: .leading, spacing: 4) {
             if enabled {
                 Button("生成并保存当日结算") {
+                    if model.v69DedicatedTestBook {
+                        let originalKey = key
+                        datedPreview = nil; loadingDated = true; message = ""
+                        Task {
+                            defer { loadingDated = false }
+                            do {
+                                let preview = try await model.v69PrepareDailyPreview(date: date)
+                                guard key == originalKey else { throw TXDatedRulesError.scope }
+                                editorKey = originalKey
+                                datedPreview = preview
+                                showEditor = true
+                            } catch { if key == originalKey { message = error.localizedDescription } }
+                        }
+                        return
+                    }
+                    datedPreview = nil
                     editorKey = key
                     custom = false; percents = [:]
                     for partner in partners {
@@ -1876,8 +1894,9 @@ struct TXLedgerV33DailyActions: View {
                     }
                     showEditor = true
                 }.buttonStyle(.borderedProminent)
-                 .disabled(pending || model.isLedgerV33Busy || model.isBusy)
+                 .disabled(pending || model.isLedgerV33Busy || model.isBusy || loadingDated)
             }
+            if loadingDated { Text("核对营业日期规则…").font(.caption2).foregroundColor(.secondary) }
             if pending || model.v33HasPending {
                 Button("核对上次库存／结算操作") {
                     Task { message = await model.v33Recover(); pending = model.v33HasPending }
@@ -1889,6 +1908,37 @@ struct TXLedgerV33DailyActions: View {
         .sheet(isPresented: $showEditor) {
             NavigationView {
                 Form {
+                    if let preview = datedPreview {
+                        Section(header: Text("营业日 " + preview.date)) {
+                            ForEach(preview.allocations, id: \.partner_sync_id) { allocation in
+                                let person = partners.first(where: { $0.syncId == allocation.partner_sync_id })
+                                let id = AndroidNumericIdentity.exact(person?.payload["id"])
+                                HStack {
+                                    Text(person?.payload["name"]?.text ?? "未知")
+                                    if id.map({ String($0) }) == preview.center_partner_id {
+                                        Text("资金中心").font(.caption2).foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(allocation.percent + "%").monospacedDigit()
+                                }
+                            }
+                            Text("按此营业日已生效的规则首次生成日结；比例及资金中心不可临时修改。来源或规则版本变化时，必须重新确认。")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Button("确认生成并保存") {
+                            guard editorKey == key, model.v69DedicatedTestBook else {
+                                message = "账本或源数据已变化，请重新打开"; showEditor = false; return
+                            }
+                            showEditor = false
+                            Task {
+                                message = await model.v33SubmitDaily(date: date, allocations: preview.allocations,
+                                    datedConsent: preview)
+                                pending = model.v33HasPending
+                            }
+                        }.disabled(editorKey != key || !model.v69DedicatedTestBook)
+                    } else if model.v69DedicatedTestBook {
+                        Text("日期规则预览已失效，请关闭并重新核对。")
+                    } else {
                     Section(header: Text("营业日 " + date)) {
                         Toggle("重新指定利润分配比例", isOn: $custom)
                         if custom {
@@ -1932,6 +1982,7 @@ struct TXLedgerV33DailyActions: View {
                                 pending = model.v33HasPending
                             }
                         }.disabled(!valid || editorKey != key)
+                    }
                     }
                 }.navigationTitle("生成日结")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showEditor = false } } }

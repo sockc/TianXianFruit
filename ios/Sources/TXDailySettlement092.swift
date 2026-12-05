@@ -442,6 +442,12 @@ struct TXDailySettlement092Panel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if model.v69DedicatedTestBook {
+                Text("当日结算").font(.subheadline.bold())
+                Text("专用日期规则账本：先在线核对营业日比例与资金中心。旧规则轧差预览和分享暂不显示；已保存的日结与实际转账记录仍按原记录查看。")
+                    .font(.caption2).foregroundColor(.secondary)
+                TXLedgerV33DailyActions(date: date)
+            } else {
             HStack(spacing: 5) {
                 Text("当日结算预览").font(.subheadline.bold())
                 Spacer()
@@ -558,6 +564,7 @@ struct TXDailySettlement092Panel: View {
                 Text("采购垫付随当日转账逐笔结算；不会单独推断采购款已结清。")
                     .font(.caption2).foregroundColor(.secondary)
             }.font(.caption2)
+            }
         }
         .padding(8)
         .background(Color(UIColor.secondarySystemGroupedBackground),
@@ -565,7 +572,7 @@ struct TXDailySettlement092Panel: View {
         .task(id: previewKey) {
             showRowDetails = false
             shareError = ""
-            calculatePreview()
+            if !model.v69DedicatedTestBook { calculatePreview() }
         }
         .sheet(item: $sharePayload) { payload in
             TXDailyPreviewActivity(items: payload.items)

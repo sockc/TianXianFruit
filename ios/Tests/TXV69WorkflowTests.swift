@@ -84,5 +84,15 @@ final class TXV69WorkflowTests: XCTestCase {
             source_hash: s.source_hash, expected_cursor: 24, allocations: b.allocations!,
             center_partner_id: s.people[0].partner_id, first_generation_only: true, test_only: true)
         XCTAssertFalse(wrong.matches(proposal, source: s))
+        XCTAssertTrue(preview.sameConfirmation(preview))
+        XCTAssertFalse(preview.sameConfirmation(wrong))
+        let changedCenter = TXV69DailyPreview(book_id: book, date: b.date, schedule_digest: s.digest!,
+            source_hash: s.source_hash, expected_cursor: 23, allocations: b.allocations!,
+            center_partner_id: "43866149000000002", first_generation_only: true, test_only: true)
+        XCTAssertFalse(preview.sameConfirmation(changedCenter))
+        let changedSource = TXV69DailyPreview(book_id: book, date: b.date, schedule_digest: s.digest!,
+            source_hash: String(repeating: "d", count: 64), expected_cursor: 23, allocations: b.allocations!,
+            center_partner_id: s.people[0].partner_id, first_generation_only: true, test_only: true)
+        XCTAssertFalse(preview.sameConfirmation(changedSource))
     }
 }
