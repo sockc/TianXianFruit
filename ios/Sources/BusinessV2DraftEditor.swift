@@ -161,6 +161,45 @@ enum TXBusinessV2InputConflict: LocalizedError {
     }
 }
 
+/// A saved local intent is visible immediately; never insert it into the
+/// authoritative snapshot or use it in a financial calculation.
+enum TXLocalBusinessDisplayPolicy {
+    static func recordIdentity(_ intent: TXBusinessV2QueuedIntent) -> String {
+        BusinessUploadPolicy.androidSyncID(date: intent.scope.date, storeSyncID: intent.scope.storeID)
+    }
+
+    static func includes(_ intent: TXBusinessV2QueuedIntent, knownVersions: [String: Int64]) -> Bool {
+        knownVersions["store_daily_record|" + recordIdentity(intent)] == nil
+    }
+
+    static func previewRevenue(_ intent: TXBusinessV2QueuedIntent,
+                               events: [CustomerChangeEvent], sourcesCovered: Bool) -> Double? {
+        guard sourcesCovered else { return nil }
+        var copy = intent.draft
+        for index in copy.collectors.indices {
+            guard let pair = try? TXBusinessV2DraftPolicy.sources(events, date: intent.scope.date,
+                partner: copy.collectors[index].partner) else { return nil }
+            _ = copy.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+        }
+        guard let preview = TXBusinessV2DraftPolicy.preview(copy, date: intent.scope.date, events: events),
+              let amount = Double(preview.revenue), amount.isFinite else { return nil }
+        return amount
+    }
+
+    static func naturalAmount(_ intent: TXBusinessV2QueuedIntent) -> String? {
+        var total: Int64 = 0
+        for line in intent.draft.collectors {
+            for channel in line.channels {
+                guard let cents = try? BusinessCollectorDraftPolicy.cents(channel.natural, label: "收款") else { return nil }
+                let (next, overflow) = total.addingReportingOverflow(cents)
+                guard !overflow else { return nil }
+                total = next
+            }
+        }
+        return BusinessCommitPolicy.money(total)
+    }
+}
+
 enum TXBusinessV2DraftPolicy {
     typealias Morning = TXBusinessOvernightReferencePolicy.Morning
     struct Source {

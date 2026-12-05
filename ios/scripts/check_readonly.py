@@ -1611,3 +1611,11 @@ assert 'knownVersions: model.snapshot.versions' in swift['PurchaseWorkspaceView.
 assert 'operationalPurchaseAmount' in swift['PurchaseWorkspaceView.swift']
 assert 'drafts.insert(queued, at: 0)' in swift['PurchaseWorkspaceView.swift']
 print('Build 147 exact purchase identity and immediate local display PASS')
+
+# Build 147 local business projection; authoritative settlement inputs are unchanged.
+assert 'knownVersions["store_daily_record|" + recordIdentity(intent)] == nil' in swift['BusinessV2DraftEditor.swift']
+assert 'guard sourcesCovered else { return nil }' in swift['BusinessV2DraftEditor.swift']
+assert 'model.localQueuedBusiness.filter' in swift['Views.swift']
+assert 'TXLocalBusinessDisplayPolicy.includes(intent, knownVersions: model.snapshot.versions)' in swift['Views.swift']
+assert 'localQueuedBusiness.append(intent)' in swift['LedgerViewModel.swift']
+print('Build 147 scoped local business projection PASS')

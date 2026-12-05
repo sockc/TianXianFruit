@@ -69,6 +69,7 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var localWriteSyncRevision = 0
     @Published private(set) var localInventorySyncRevision = 0
     @Published private(set) var localPendingCount = 0
+    @Published private(set) var localQueuedBusiness: [TXBusinessV2QueuedIntent] = []
     private var localWriteWorkerID: UUID?
     // Memory-only presentation permissions; live write checks remain mandatory.
     @Published private(set) var permissionRevision = 0
@@ -746,6 +747,7 @@ final class LedgerViewModel: ObservableObject {
         TXLastBookPreference.save(bookID, account: account.username)
         localWriteSyncIssue = nil
         rejectedHistoryNotice = nil
+        localQueuedBusiness = []
         clearSessionPermissions()
         if selectedBookID != bookID { workDate = Date() }
         v69ReadRequest = nil
@@ -881,6 +883,7 @@ final class LedgerViewModel: ObservableObject {
     func refreshLocalWriteStatus() {
         guard let user = account, let book = selectedBookID else {
             localPendingCount = 0
+            localQueuedBusiness = []
             rejectedHistoryNotice = nil
             return
         }
@@ -921,7 +924,9 @@ final class LedgerViewModel: ObservableObject {
             for draft in drafts where draft.autoSyncRequested == true && draft.localPlanConfirmed != true {
                 if try store.attempt(id: draft.id, account: user.username, bookID: book)?.phase != .confirmed { count += 1 }
             }
-            count += try TXBusinessV2Outbox().queued(account: user.username, book: book).count
+            let queuedBusiness = try TXBusinessV2Outbox().queued(account: user.username, book: book)
+            if localQueuedBusiness != queuedBusiness { localQueuedBusiness = queuedBusiness }
+            count += queuedBusiness.count
             count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
             let activeHistory = try TXLedgerV33Store.load(user.username, book)
             if activeHistory?.localDispatchState != nil { count += 1 }
@@ -1095,7 +1100,10 @@ final class LedgerViewModel: ObservableObject {
         let outbox = try TXBusinessV2Outbox()
         guard try outbox.load(scope) == nil, try outbox.queued(scope) == nil else { throw BusinessAtomicError.locked }
         try TXBusinessV2DraftStore.save(draft, scope: scope)
-        try outbox.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: draft))
+        let intent = TXBusinessV2QueuedIntent(scope: scope, draft: draft)
+        try outbox.enqueue(intent)
+        localQueuedBusiness.removeAll { $0.scope.id == scope.id }
+        localQueuedBusiness.append(intent)
         localWriteSyncRevision += 1
         requestLocalWriteSync()
     }
@@ -1141,6 +1149,7 @@ final class LedgerViewModel: ObservableObject {
         }
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try outbox.removeQueued(intent, verified: true)
+        localQueuedBusiness.removeAll { $0.scope.id == intent.scope.id }
     }
 
     /// Only the original confirmed-by-user single-transfer registration is
@@ -1343,7 +1352,9 @@ final class LedgerViewModel: ObservableObject {
             }
         } else {
             let before = lastSyncAt
-            await refresh(forceFull: true)
+            // Incremental pulls start from a committed cursor, replay from zero
+            // if there is no cache, and still require the exact preflight below.
+            await refresh()
             try requireScope()
             guard errorMessage == nil, let after = lastSyncAt, before == nil || after > before! else { throw PurchaseAtomicError.scopeChanged }
             guard snapshot.testPartners.contains(where: { $0.id == draft.buyerSyncID && $0.name == draft.buyerName }),
@@ -1524,6 +1535,7 @@ final class LedgerViewModel: ObservableObject {
         localWriteSyncIssue = nil
         rejectedHistoryNotice = nil
         localPendingCount = 0
+        localQueuedBusiness = []
         clearSessionPermissions()
         purchaseCommitError = nil
         inlinePurchaseEditing = false

@@ -620,7 +620,8 @@ private struct BusinessPage: View {
         let stores = model.localEntryStores
         let day = selectedKey
         let recorded = Set(model.snapshot.business.filter { $0.date == day }.map(\.storeName))
-        return !stores.isEmpty && stores.allSatisfy { recorded.contains($0.name) }
+        let savedLocal = Set(model.localQueuedBusiness.filter { $0.scope.date == day }.map(\.scope.storeID))
+        return !stores.isEmpty && stores.allSatisfy { recorded.contains($0.name) || savedLocal.contains($0.id) }
     }
 
     private var canEnterBusiness: Bool {
@@ -795,11 +796,20 @@ private struct BusinessPage: View {
     }
 
     private var businessSummary: some View {
-        HStack(spacing: 6) {
-            TXCompactMetric(title: period == "单日" ? "当天营业额" : "营业额",
-                value: sum(rows, \.revenue).formatted(.number.precision(.fractionLength(2))), tint: .green)
-            TXCompactMetric(title: "已存利润",
-                value: sum(rows, \.profit).formatted(.number.precision(.fractionLength(2))), tint: .orange)
+        let pending = queuedBusinessRows
+        let estimated = pending.compactMap { pendingRevenue($0) }
+        let total = sum(rows, \.revenue) + estimated.reduce(0, +)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                TXCompactMetric(title: pending.isEmpty ? (period == "单日" ? "当天营业额" : "营业额") : "营业额（含本机预估）",
+                    value: total.formatted(.number.precision(.fractionLength(2))), tint: .green)
+                TXCompactMetric(title: "已存利润",
+                    value: sum(rows, \.profit).formatted(.number.precision(.fractionLength(2))), tint: .orange)
+            }
+            if estimated.count < pending.count {
+                Text("部分本机营业的凌晨收款或记录归属待核对，未计入上方金额。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -957,63 +967,92 @@ private struct BusinessPage: View {
     }
 
     private var queuedBusinessRows: [TXBusinessV2QueuedIntent] {
-        guard let account = model.account?.username, let book = model.selectedBookID,
-              let outbox = try? TXBusinessV2Outbox(),
-              let intents = try? outbox.queued(account: account, book: book) else { return [] }
-        return intents.filter { intent in
-            intent.scope.date == selectedKey &&
+        model.localQueuedBusiness.filter { intent in
+            intent.scope.permits(model.account, model.selectedBook) &&
+            (period == "全部" || (intent.scope.date >= startingKey && intent.scope.date <= selectedKey)) &&
             (position.isEmpty || intent.scope.storeName == position) &&
-            !model.snapshot.business.contains { $0.date == intent.scope.date && $0.storeName == intent.scope.storeName }
+            (searchText.isEmpty || intent.scope.storeName.localizedCaseInsensitiveContains(searchText) ||
+             intent.scope.date.contains(searchText)) &&
+            TXLocalBusinessDisplayPolicy.includes(intent, knownVersions: model.snapshot.versions)
         }
+    }
+
+    private func pendingRevenue(_ intent: TXBusinessV2QueuedIntent) -> Double? {
+        // A legacy same-name row is not evidence of the same identity. Keep
+        // the local request accessible, but never add an ambiguous amount.
+        guard !model.snapshot.business.contains(where: {
+            $0.date == intent.scope.date && $0.storeName == intent.scope.storeName
+        }) else { return nil }
+        return TXLocalBusinessDisplayPolicy.previewRevenue(intent,
+            events: Array(model.customerSnapshot.events.values),
+            sourcesCovered: model.customerOvernightCovered && model.customerError == nil)
+    }
+
+    private func localBusinessCard(_ intent: TXBusinessV2QueuedIntent) -> some View {
+        let amount = pendingRevenue(intent)
+        return Button {
+            guard !model.inlineLedgerEditing, intent.scope.permits(model.account, model.selectedBook),
+                  let date = BusinessDates.parse(intent.scope.date) else { return }
+            selectedDate = date
+            openV2(storeID: intent.scope.storeID, name: intent.scope.storeName)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(intent.scope.storeName).font(.subheadline.bold()).foregroundColor(.primary)
+                    Text(intent.draft.start + "—" + intent.draft.end).font(.caption2).foregroundColor(.secondary)
+                    if amount == nil, let natural = TXLocalBusinessDisplayPolicy.naturalAmount(intent) {
+                        Text("自然日收款 " + natural + " · 营业额待核对").font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                if let amount {
+                    Text(amount.formatted(.number.precision(.fractionLength(2))))
+                        .font(.subheadline.bold()).foregroundColor(TXTheme.primary)
+                } else {
+                    Text("待核对").font(.caption2).foregroundColor(.orange)
+                }
+                Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+            }.padding(7).background(TXTheme.header, in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
     }
 
     @ViewBuilder private var businessRecordList: some View {
         let days = grouped
-        Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
         let queued = queuedBusinessRows
-        ForEach(queued, id: \.scope.id) { intent in
-            Button {
-                openV2(storeID: intent.scope.storeID, name: intent.scope.storeName)
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(intent.scope.storeName).font(.subheadline.bold())
-                        Text(intent.scope.date).font(.caption2)
-                        if let preview = TXBusinessV2DraftPolicy.preview(intent.draft, date: intent.scope.date,
-                            events: Array(model.customerSnapshot.events.values)) {
-                            Text("本机预估营业额 " + preview.revenue).font(.caption2)
-                        }
-                    }
-                    Spacer()
-                    if model.localWriteSyncIssue != nil {
-                        Text("待核对").font(.caption2).foregroundColor(.orange)
-                    }
-                    Image(systemName: "chevron.right").font(.caption2)
-                }.padding(7)
-            }.buttonStyle(.plain).disabled(model.inlineLedgerEditing)
-        }
-        if days.isEmpty && queued.isEmpty {
+        let localByDate = Dictionary(grouping: queued, by: { $0.scope.date })
+        let cloudByDate = Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0.rows) })
+        let dates = Set(cloudByDate.keys).union(localByDate.keys).sorted(by: >)
+        Text(period == "单日" ? "当天营业记录" : "营业记录").font(.headline)
+        if period == "单日" && !queued.isEmpty { businessSummary }
+        if dates.isEmpty {
             Text("此日期暂无营业记录").font(.caption).foregroundColor(.secondary)
         }
-        ForEach(Array(days.prefix(visibleDays)), id: \.date) { day in
-            LazyVStack(alignment: .leading, spacing: 6) {
-                if period != "单日" || day.rows.count > 1 {
-                    HStack {
-                        Text(TXRecentLedgerHistoryPolicy.weekdayLabel(day.date)).font(.subheadline.bold())
-                        Spacer()
-                        Text("\(day.rows.count)个位置 · \(sum(day.rows, \.revenue).formatted(.number.precision(.fractionLength(2))))")
-                            .font(.caption.bold()).foregroundColor(TXTheme.primary)
-                    }
-                }
-                ForEach(day.rows) { row in
-                    businessHistoryRow(row)
-                }
-            }
+        ForEach(Array(dates.prefix(visibleDays)), id: \.self) { date in
+            businessDayRows(date, cloud: cloudByDate[date] ?? [], local: localByDate[date] ?? [])
         }
-        if days.count > visibleDays {
+        if dates.count > visibleDays {
             Button("加载更早营业记录") { visibleDays += 14 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
+        }
+    }
+
+    private func businessDayRows(_ date: String, cloud: [StoreDailyRow],
+                                 local: [TXBusinessV2QueuedIntent]) -> some View {
+        let amounts = local.compactMap { pendingRevenue($0) }
+        let total = sum(cloud, \.revenue) + amounts.reduce(0, +)
+        return LazyVStack(alignment: .leading, spacing: 6) {
+            if period != "单日" || cloud.count + local.count > 1 {
+                HStack {
+                    Text(TXRecentLedgerHistoryPolicy.weekdayLabel(date)).font(.subheadline.bold())
+                    Spacer()
+                    Text(total.formatted(.number.precision(.fractionLength(2))) +
+                        (amounts.count < local.count ? " · 部分待核对" : ""))
+                        .font(.caption.bold()).foregroundColor(TXTheme.primary)
+                }
+            }
+            ForEach(cloud) { row in businessHistoryRow(row) }
+            ForEach(local, id: \.scope.id) { intent in localBusinessCard(intent) }
         }
     }
 

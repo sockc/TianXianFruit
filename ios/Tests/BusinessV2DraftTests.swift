@@ -2,6 +2,19 @@ import XCTest
 @testable import TianXianFruit
 
 final class BusinessV2DraftTests: XCTestCase {
+    func testLocalBusinessDisplayUsesExactIdentityAndNeverGuessesOvernight() throws {
+        var draft = TXBusinessV2LocalDraft()
+        draft.collectors[0].partner = partner
+        draft.collectors[0].wechat.natural = "123.45"
+        let intent = TXBusinessV2QueuedIntent(scope: scope, draft: draft)
+        let key = "store_daily_record|" + TXLocalBusinessDisplayPolicy.recordIdentity(intent)
+        XCTAssertTrue(TXLocalBusinessDisplayPolicy.includes(intent, knownVersions: [:]))
+        XCTAssertFalse(TXLocalBusinessDisplayPolicy.includes(intent, knownVersions: [key: 1]))
+        XCTAssertFalse(TXLocalBusinessDisplayPolicy.includes(intent, knownVersions: [key: 2]))
+        XCTAssertNil(TXLocalBusinessDisplayPolicy.previewRevenue(intent, events: [], sourcesCovered: false))
+        XCTAssertEqual(TXLocalBusinessDisplayPolicy.naturalAmount(intent), "123.45")
+    }
+
     private let partner = "00000000-0000-0000-0000-000000000004"
     private let payer = "00000000-0000-0000-0000-000000000005"
     private let scope = TXBusinessV2EditorScope(account: "seller", book: "00000000-0000-0000-0000-000000000001",
