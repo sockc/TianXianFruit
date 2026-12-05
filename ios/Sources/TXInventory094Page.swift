@@ -68,6 +68,15 @@ enum TXInventoryLocalSyncStore {
     }
 }
 
+enum TXInventoryRefreshPolicy {
+    static func contentChanged(replace: Bool, eventCount: Int, priorCursor: Int64, nextCursor: Int64) -> Bool {
+        replace || eventCount > 0 || priorCursor != nextCursor
+    }
+    static func revision(scope: String, cursor: Int64, content: UInt64, synced: Bool) -> String {
+        [scope, String(cursor), String(content), String(synced)].joined(separator: "|")
+    }
+}
+
 struct TXInventory094Page: View {
     @EnvironmentObject private var model: LedgerViewModel
     private var day: Date { model.workDate }
@@ -95,13 +104,17 @@ struct TXInventory094Page: View {
         [model.account?.username ?? "", model.selectedBookID ?? "", date].joined(separator: "|")
     }
     private var revision: String {
-        scope + "|" + String(model.currentCursor) + "|" + String(model.lastSyncAt?.timeIntervalSince1970 ?? 0)
+        TXInventoryRefreshPolicy.revision(scope: scope, cursor: model.currentCursor,
+            content: model.ledgerContentRevision, synced: model.lastSyncAt != nil)
     }
     private var editable: Bool {
-        loadedScope == scope && loadedRevision == revision && storageOK && !model.isLedgerV33Busy && !model.v33HasPending && report?.hasGlobalIssues == false &&
+        loadedScope == scope && loadedRevision == revision && storageOK &&
+        !model.isUsingCachedAuthorization && model.errorMessage == nil &&
+        !model.isLedgerV33Busy && !model.v33HasPending && report?.hasGlobalIssues == false &&
         (TXTestBookAccess.isCandidate(model.selectedBook, account: model.account,
                                      offline: model.isUsingCachedAuthorization) ||
-         (model.v34LocalCandidate && cloudInventoryAllowed && capabilityRevision == revision))
+         (model.v34LocalCandidate && cloudInventoryAllowed && capabilityRevision == revision &&
+          model.cachedV33Allows("inventory")))
     }
 
     private var syncStatus: String {
@@ -150,7 +163,7 @@ struct TXInventory094Page: View {
     /// the app cannot silently discard the scheduled sync.
     private func queueAutosave() {
         autosaveDelay?.cancel()
-        guard autoEnabled, freshAutosaveSession, editable,
+        guard autoEnabled, model.cachedV33Allows("inventory_auto"), freshAutosaveSession, editable,
               let account = model.account?.username, let book = model.selectedBookID else { return }
         do {
             try TXInventoryLocalSyncStore.set(date: date, account: account, book: book, pending: true)
@@ -159,10 +172,11 @@ struct TXInventory094Page: View {
             self.error = "库存已保存本机，但自动同步队列保存失败，请手动同步"
             return
         }
+        let original = scope
         autosaveDelay = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: 1_500_000_000) }
             catch { return }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, original == scope else { return }
             model.requestLocalWriteSync()
         }
     }
@@ -376,19 +390,33 @@ struct TXInventory094Page: View {
             }.txCorePagePadding()
         }
         .task(id: revision) {
-            autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
             reload()
-            let original = revision
+        }
+        .task(id: revision + "|" + String(model.permissionRevision)) {
+            autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
+            let original = revision, permission = model.permissionRevision
             let write = await model.v33Capability("inventory")
             let allowed = await model.v33Capability("inventory_auto")
-            if original == revision { cloudInventoryAllowed = write; autoEnabled = allowed; capabilityRevision = original }
+            if original == revision && permission == model.permissionRevision && !Task.isCancelled {
+                cloudInventoryAllowed = write; autoEnabled = allowed; capabilityRevision = original
+            }
         }
         .onChange(of: scope) { _ in
             autosaveDelay?.cancel(); autoMessage = ""; autoEnabled = false; cloudInventoryAllowed = false; capabilityRevision = ""
             stockFilter = "全部"; search = ""; showSearch = false; showInventorySummary = false
         }
         .onChange(of: model.localInventorySyncRevision) { _ in
-            reload()
+            // Another date's sync attempt or a failed attempt with unchanged
+            // persisted drafts must not close the active price editor.
+            guard loadedScope == scope, loadedRevision == revision else { return }
+            do {
+                let storedStocks = try TXInventory094DraftStore.load(scope: scope)
+                let storedPrices = try TXInventory095PriceStore.load(scope: scope)
+                if storedStocks != drafts || storedPrices != prices { reload() }
+            } catch {
+                storageOK = false
+                error = "本地库存或价格草稿读取失败，原文件未覆盖"
+            }
         }
         .onDisappear {
             autosaveDelay?.cancel()
@@ -541,7 +569,7 @@ private struct TXInventory094Card: View {
             Text("未盘点").font(.caption2).foregroundColor(.secondary)
         }
         if editable && !valid {
-            Text("请输入非负数量，最多三位小数").font(.caption2).foregroundColor(.red)
+            Text("当前输入未保存：请输入非负数量，最多三位小数。上次有效草稿仍保留。").font(.caption2).foregroundColor(.red)
         }
         if editable && valid, let r = Double(remaining), let l = Double(loss), r + l > row.available + 0.000001 {
             Text("剩余加损耗超过可售数量，请核对").font(.caption2).foregroundColor(.orange)

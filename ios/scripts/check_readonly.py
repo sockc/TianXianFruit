@@ -1584,3 +1584,14 @@ assert 'Task { await submit(change, fromEditor: true) }' in member146
 assert '.interactiveDismissDisabled(writing)' in member146
 assert 'TXMemberManagementPolicy.setting(key, enabled: value, in: permissions)' in member146
 print('Build 146 direct routine directory save and member scope/readback UI PASS')
+
+# Build 146: no-op pull is not a content revision; explicit full replay still invalidates.
+inv146 = swift['TXInventory094Page.swift']
+assert 'TXInventoryRefreshPolicy.revision(scope: scope' in inv146
+assert 'model.ledgerContentRevision' in inv146
+assert 'if storedStocks != drafts || storedPrices != prices { reload() }' in inv146
+assert 'model.cachedV33Allows("inventory_auto")' in inv146
+assert 'original == scope else { return }' in inv146
+assert 'if contentChanged { ledgerContentRevision &+= 1 }' in swift['LedgerViewModel.swift']
+assert 'if model.v33HasPending { return "待核对" }' in swift['AndroidStyleShell.swift']
+print('Build 146 inventory stable revision and honest pending sync indicator PASS')

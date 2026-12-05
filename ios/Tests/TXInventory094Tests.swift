@@ -2,6 +2,19 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXInventory094Tests: XCTestCase {
+    func testEmptyIncrementalPullDoesNotInvalidateInventoryEditor() {
+        typealias Policy = TXInventoryRefreshPolicy
+        XCTAssertFalse(Policy.contentChanged(replace: false, eventCount: 0, priorCursor: 10, nextCursor: 10))
+        XCTAssertTrue(Policy.contentChanged(replace: true, eventCount: 0, priorCursor: 10, nextCursor: 10))
+        XCTAssertTrue(Policy.contentChanged(replace: false, eventCount: 1, priorCursor: 10, nextCursor: 10))
+        XCTAssertTrue(Policy.contentChanged(replace: false, eventCount: 0, priorCursor: 10, nextCursor: 11))
+        let original = Policy.revision(scope: "a|b|2026-12-05", cursor: 10, content: 3, synced: true)
+        XCTAssertEqual(original, Policy.revision(scope: "a|b|2026-12-05", cursor: 10, content: 3, synced: true))
+        XCTAssertNotEqual(original, Policy.revision(scope: "a|b|2026-12-06", cursor: 10, content: 3, synced: true))
+        XCTAssertNotEqual(original, Policy.revision(scope: "a|b|2026-12-05", cursor: 10, content: 4, synced: true))
+        XCTAssertNotEqual(original, Policy.revision(scope: "a|b|2026-12-05", cursor: 10, content: 3, synced: false))
+    }
+
     func testExplicitInventoryEnrollmentIsScopedAndDurable() throws {
         let account = "inventory-test-" + UUID().uuidString
         let book = UUID().uuidString

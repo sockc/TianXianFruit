@@ -20,6 +20,9 @@ final class LedgerViewModel: ObservableObject {
     @Published private(set) var books: [CloudBook] = []
     @Published private(set) var selectedBookID: String?
     @Published private(set) var snapshot = ReadOnlySnapshot()
+    // A successful empty incremental pull changes the last-sync time, not
+    // the inventory source. Full replacements always invalidate the view.
+    @Published private(set) var ledgerContentRevision: UInt64 = 0
     @Published private(set) var isBusy = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var lastSyncAt: Date?
@@ -1449,7 +1452,10 @@ final class LedgerViewModel: ObservableObject {
             } else {
                 errorMessage = "本地存储不可用，本次数据仅显示在内存中"
             }
+            let contentChanged = TXInventoryRefreshPolicy.contentChanged(replace: replace,
+                eventCount: changes.count, priorCursor: currentCursor, nextCursor: nextCursor)
             snapshot = candidate
+            if contentChanged { ledgerContentRevision &+= 1 }
             if !snapshot.weatherLocations.contains(where: { $0.id == selectedWeatherStoreID }) {
                 selectedWeatherStoreID = snapshot.weatherLocations.first?.id ?? ""
                 weatherOverview = nil

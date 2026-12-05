@@ -219,8 +219,11 @@ struct TXCoreSyncControl: View {
     private var status: String {
         if model.localWriteSyncIssue != nil || model.errorMessage != nil || model.customerError != nil { return "同步异常" }
         if model.isUsingCachedAuthorization { return "离线" }
-        if model.localPendingCount > 0 { return "待同步 " + String(model.localPendingCount) }
-        if model.isBusy || model.isCustomerBusy || model.localWriteSyncBusy { return "同步中" }
+        if model.localPendingCount > 0 {
+            return (model.localWriteSyncBusy ? "同步中 " : "待同步 ") + String(model.localPendingCount)
+        }
+        if model.isBusy || model.isCustomerBusy || model.localWriteSyncBusy || model.isLedgerV33Busy { return "同步中" }
+        if model.v33HasPending { return "待核对" }
         guard let time = model.lastSyncAt else { return "待同步" }
         return "✓ 已同步 " + time.formatted(date: .omitted, time: .shortened)
     }
@@ -246,6 +249,10 @@ struct TXCoreSyncControl: View {
                     Text(issue).font(.caption2).foregroundColor(.orange)
                     Button("核对并重试") { model.requestLocalWriteSync() }
                         .disabled(model.localWriteSyncBusy)
+                }
+                if model.v33HasPending && model.localPendingCount == 0 {
+                    Text("有未完成的原操作，请返回原业务页面核对。不要重复录入。")
+                        .font(.caption2).foregroundColor(.orange)
                 }
                 Button("关闭") { showSync = false }
             }.padding(16).frame(minWidth: 240)
