@@ -215,6 +215,58 @@ final class PurchaseWorkspaceStore {
         return item
     }
 
+    /// Atomic first-dispatch claim for ordinary local-first purchase.
+    /// Unlike reserve(), an already existing attempt is NEVER returned as
+    /// permission to send. The worker must recover that original operation.
+    func reserveFresh(_ proposal: PurchaseCommitProposal,
+                      draft: PurchaseWorkspaceDraft,
+                      account: String, bookID: String) throws -> PurchaseCommitAttempt {
+        guard proposal.operation == "create_purchase",
+              proposal.draftID == draft.id, proposal.bookID == bookID,
+              draft.bookID == bookID, accountKey(draft.account) == accountKey(account),
+              accountKey(proposal.account) == accountKey(account),
+              draft.autoSyncRequested == true, draft.localPlanOnly != true,
+              draft.lines.allSatisfy({ $0.sourcePlanItemSyncID == nil }),
+              proposal.lines.allSatisfy({ $0.sourcePlanItemSyncID == nil }),
+              draft.date == proposal.date, draft.buyerSyncID == proposal.buyerSyncID,
+              draft.lines.count == proposal.lines.count else {
+            throw PurchaseAtomicError.staleDraft
+        }
+        try execute("PRAGMA synchronous=FULL")
+        try execute("BEGIN IMMEDIATE")
+        do {
+            guard try attempt(id: draft.id, account: account, bookID: bookID) == nil,
+                  try load(account: account, bookID: bookID).first(where: { $0.id == draft.id }) == draft else {
+                throw PurchaseAtomicError.blockedByAttempt
+            }
+            let result = try reserve(proposal, account: account, bookID: bookID)
+            guard result.phase == .prepared, result.receipt == nil else {
+                throw PurchaseAtomicError.blockedByAttempt
+            }
+            try execute("COMMIT")
+            return result
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// Atomically reject editing a draft once a network reservation exists.
+    /// Other legacy save callers retain their current behaviour.
+    func saveUnreserved(_ draft: PurchaseWorkspaceDraft,
+                        account: String, bookID: String) throws {
+        try execute("PRAGMA synchronous=FULL")
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try assertEditable(id: draft.id, account: account, bookID: bookID)
+            try save(draft, account: account, bookID: bookID)
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
     /// Never replace the payload of an in-flight purchase. The same operation
     /// UUID and exact proposal survive app crash, network loss or account swap.
     func reserve(_ proposal: PurchaseCommitProposal,
