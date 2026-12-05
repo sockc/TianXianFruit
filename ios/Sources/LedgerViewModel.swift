@@ -1681,6 +1681,7 @@ extension LedgerViewModel {
             let preview = try await api.datedDailyPreviewV69(token: token, scope: scope, date: daily.body.date)
             guard token == accessToken, try v69Scope(key) == scope,
                   try TXDatedRulesV69Store.load(scope) == nil, preview.matches(daily, source: source),
+                  preview.amounts?.matchesPeople(source.people, snapshot: snapshot) == true,
                   let consent, preview.sameConfirmation(consent) else {
                 throw CloudAPIError(status: 409, message: "当前日结预览与营业日期规则不一致，请保留原录入并核对；未提交日结")
             }
@@ -1709,6 +1710,7 @@ extension LedgerViewModel {
             body: try v33Body(date: date, lines: nil, allocations: preview.allocations),
             stockDrafts: [], priceDrafts: [])
         guard preview.matches(proposal, source: source),
+              preview.amounts?.matchesPeople(source.people, snapshot: snapshot) == true,
               source.people.filter(\.enabled).allSatisfy({ person in
                   guard let row = snapshot.records["partner|" + person.sync_id],
                         let id = AndroidNumericIdentity.exact(row.payload["id"]) else { return false }

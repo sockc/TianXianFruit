@@ -27,12 +27,15 @@ struct TXV69DailyPreview: Codable {
     let center_partner_id: String
     let first_generation_only: Bool
     let test_only: Bool
+    // Older rule-only fixtures can still decode. The RC10 online amount
+    // preview route requires this field and validates it before presentation.
+    var amounts: TXV69DailyAmounts? = nil
     func sameConfirmation(_ other: Self) -> Bool {
         guard first_generation_only, test_only, other.first_generation_only, other.test_only,
               book_id.lowercased() == other.book_id.lowercased(), date == other.date,
               schedule_digest == other.schedule_digest, source_hash == other.source_hash,
               expected_cursor == other.expected_cursor, center_partner_id == other.center_partner_id,
-              allocations.count == other.allocations.count else { return false }
+              allocations.count == other.allocations.count, amounts == other.amounts else { return false }
         let lhs = allocations.map { $0.partner_sync_id + "|" + $0.percent }.sorted()
         let rhs = other.allocations.map { $0.partner_sync_id + "|" + $0.percent }.sorted()
         return lhs == rhs

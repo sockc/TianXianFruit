@@ -1864,7 +1864,7 @@ struct TXLedgerV33DailyActions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if enabled {
-                Button("生成并保存当日结算") {
+                Button(model.v69DedicatedTestBook ? "预览并生成当日结算" : "生成并保存当日结算") {
                     if model.v69DedicatedTestBook {
                         let originalKey = key
                         datedPreview = nil; loadingDated = true; message = ""
@@ -1925,8 +1925,14 @@ struct TXLedgerV33DailyActions: View {
                             Text("按此营业日已生效的规则首次生成日结；比例及资金中心不可临时修改。来源或规则版本变化时，必须重新确认。")
                                 .font(.caption).foregroundColor(.secondary)
                         }
+                        if let amounts = preview.amounts, editorKey == key, model.v69DedicatedTestBook {
+                            TXV69DailyAmountsPanel(date: preview.date, center: preview.center_partner_id, amounts: amounts,
+                                mayShare: editorKey == key && model.v69DedicatedTestBook && !model.isBusy && !model.isUsingCachedAuthorization)
+                        } else {
+                            Text("金额预览缺失或已失效，请重新核对。").foregroundColor(.orange)
+                        }
                         Button("确认生成并保存") {
-                            guard editorKey == key, model.v69DedicatedTestBook else {
+                            guard editorKey == key, model.v69DedicatedTestBook, preview.amounts != nil else {
                                 message = "账本或源数据已变化，请重新打开"; showEditor = false; return
                             }
                             showEditor = false
@@ -1935,7 +1941,8 @@ struct TXLedgerV33DailyActions: View {
                                     datedConsent: preview)
                                 pending = model.v33HasPending
                             }
-                        }.disabled(editorKey != key || !model.v69DedicatedTestBook)
+                        }.disabled(editorKey != key || !model.v69DedicatedTestBook || preview.amounts == nil ||
+                            model.isBusy || model.isUsingCachedAuthorization)
                     } else if model.v69DedicatedTestBook {
                         Text("日期规则预览已失效，请关闭并重新核对。")
                     } else {

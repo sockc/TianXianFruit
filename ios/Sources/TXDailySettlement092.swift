@@ -444,7 +444,7 @@ struct TXDailySettlement092Panel: View {
         VStack(alignment: .leading, spacing: 6) {
             if model.v69DedicatedTestBook {
                 Text("当日结算").font(.subheadline.bold())
-                Text("专用日期规则账本：先在线核对营业日比例与资金中心。旧规则轧差预览和分享暂不显示；已保存的日结与实际转账记录仍按原记录查看。")
+                Text("专用日期规则账本：在线预览指定营业日的利润分配、资金轧差及最少转账方案，可分享原预览。已保存的日结与实际转账记录仍按原记录查看。")
                     .font(.caption2).foregroundColor(.secondary)
                 TXLedgerV33DailyActions(date: date)
             } else {
@@ -589,7 +589,7 @@ struct TXDailySettlement092Panel: View {
 }
 
 /// Presentation-only share content; no ledger mutation or server call.
-private struct TXDailyPreviewShare: Identifiable {
+struct TXDailyPreviewShare: Identifiable {
     let id = UUID()
     let items: [Any]
 
@@ -618,7 +618,7 @@ private struct TXDailyPreviewShare: Identifiable {
     }
 }
 
-private struct TXDailyPreviewActivity: UIViewControllerRepresentable {
+struct TXDailyPreviewActivity: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: items, applicationActivities: nil)

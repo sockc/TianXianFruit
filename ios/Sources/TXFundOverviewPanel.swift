@@ -40,11 +40,17 @@ struct TXFundOverviewPanel: View {
     @State private var showAudit = false
 
     private var calculationKey: String {
-        [model.account?.username ?? "", model.selectedBookID ?? "", endDate,
-         String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
-         String(model.isUsingCachedAuthorization), model.v69ReadableEntry?.source.digest ?? "",
-         String(model.v69ReadableEntry?.fetchedAt.timeIntervalSince1970 ?? 0),
-         String(model.v69ReadVerified)].joined(separator: "|")
+        let entry = model.v69ReadableEntry
+        let ledgerKey: [String] = [
+            model.account?.username ?? "", model.selectedBookID ?? "", endDate,
+            String(model.currentCursor), String(model.lastSyncAt?.timeIntervalSince1970 ?? 0),
+            String(model.isUsingCachedAuthorization)
+        ]
+        let ruleKey: [String] = [
+            entry?.source.digest ?? "", String(entry?.fetchedAt.timeIntervalSince1970 ?? 0),
+            String(model.v69ReadVerified)
+        ]
+        return (ledgerKey + ruleKey).joined(separator: "|")
     }
 
     private func recalculate() {

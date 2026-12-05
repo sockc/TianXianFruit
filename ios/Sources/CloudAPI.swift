@@ -72,6 +72,7 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
             || path == "/api/v1/profit-rules-v69/test/append"
             || path == "/api/v1/profit-rules-v69/test/operations/lookup"
             || path == "/api/v1/profit-rules-v69/test/daily/preview"
+            || path == "/api/v1/profit-rules-v69/test/daily/amount-preview"
             || TXV69WorkflowKind.allCases.contains(where: { path == $0.commitPath || path == $0.lookupPath })
             || path == "/api/v1/devices/register"
             || path == "/api/v1/purchases/commit"
@@ -175,8 +176,14 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
     func datedDailyPreviewV69(token: String, scope: TXDatedRulesV69.Scope, date: String) async throws -> TXV69DailyPreview {
         guard TXDatedRulesV69.day(date) else { throw TXDatedRulesError.invalid }
         let body = ["book_id": scope.book_id, "account": scope.account, "device_id": scope.device_id, "date": date]
-        return try decode(TXV69DailyPreview.self, from: await request("POST", "/api/v1/profit-rules-v69/test/daily/preview",
+        let preview = try decode(TXV69DailyPreview.self, from: await request("POST",
+            "/api/v1/profit-rules-v69/test/daily/amount-preview",
             token: token, jsonBody: TXV69WorkflowProof.encode(body)))
+        guard preview.book_id.lowercased() == scope.book_id.lowercased(), preview.date == date,
+              let amounts = preview.amounts, amounts.valid(center: preview.center_partner_id) else {
+            throw TXDatedRulesError.invalid
+        }
+        return preview
     }
 
     @MainActor private func datedWorkflowV69<T: Decodable>(token: String, kind: TXV69WorkflowKind,
