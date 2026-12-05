@@ -1,0 +1,13 @@
+# Phase 4 — Native SQLite storage adapter
+
+Scope: isolated shared-core lab, no official app wiring, no production database migration. Phase 3 JVM and SQLite tests passed; native CI was queued at the start of this phase.
+
+## Implementation
+- platform/ios/PurchaseSQLiteStore.swift is a callable Swift SQLite3 repository. An immutable purchase_intent row stores the projected local body and the sync task together. purchase_base stores verified cloud state separately; pending() never implies authority. UI may overlay pending edits/deletions, but financial calculations use verified base only.
+- New file uses a dedicated application_id and schema version. Existing unrelated schema is refused. Account/book/order and operation scoped; exact Int64 versions; all mutations serialized with NSLock and BEGIN IMMEDIATE, full synchronous durability. No raw business-table writes.
+- Stage requires matching original body/version for edits or deletion; a create cannot reuse a known tombstone. Same unresolved order is blocked, independent orders can queue. Cancel only QUEUED, preserving base. Rejected intent remains inspectable.
+- Reserve returns true once, stores immutable exact request before any network call. Restart reserved/unknown => lookup original; accepted => verify exact normalized readback. Receipt and request stored losslessly as base64. Successful readback atomically promotes authoritative base, including versioned tombstones, and marks confirmed.
+- Swift tests exercise actual file-backed SQLite reopen, two connections contending for reservation, scopes, wrong readback rollback, cancellation, deletion, rejection and refusal of foreign database. CI runs these on macOS (not an iPhone). Shared Core CI cancels obsolete runs for this branch.
+
+## Remaining gates
+The adapter is not integrated with KMP framework, existing PurchaseWorkspaceStore, LocalLedgerCache, editor or worker. Caller must use PurchaseIntentPolicy with trusted complete evidence and current scope, and independently verify exact request/receipt/readback. Raw text is a normalized lab body; production canonical serializer, per-item IDs, source proofs, explicit rejection detail, snapshot import and protected date logic remain to be connected. No network dispatch implemented. Existing protected finance/plan/inventory workflows must remain intact. Do not import real data or change server permissions. Next: build real protocol adapter and test isolated read/write paths before UI wiring; no releases before end-to-end verification.
