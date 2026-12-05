@@ -1,4 +1,4 @@
-name: Shared Core Phase 1
+name: Shared Core CI
 on:
   push:
     branches: ['dev/shared-core-phase1']
@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: shared-core-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   jvm:
     if: github.ref == 'refs/heads/dev/shared-core-phase1'
@@ -36,6 +39,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Verify Swift SQLite storage adapter
+        shell: bash
+        run: |
+          swiftc -swift-version 5 shared-core/platform/ios/PurchaseSQLiteStore.swift shared-core/platform/ios/PurchaseSQLiteStoreTests.swift -lsqlite3 -o "$RUNNER_TEMP/purchase-store-tests"
+          "$RUNNER_TEMP/purchase-store-tests"
       - run: gradle -p shared-core linkDebugFrameworkIosArm64 --no-daemon
       - name: Run native common tests
         shell: bash
