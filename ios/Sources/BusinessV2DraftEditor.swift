@@ -65,6 +65,24 @@ struct TXBusinessV2CollectorInput: Codable, Equatable, Identifiable {
         return true
     }
 
+    // A newly saved ordinary intent may adopt current server sources only
+    // when the collector uses all default deductions and no manual replacement.
+    // Legacy queued drafts and explicit user choices retain their exact revisions.
+    var usesAutomaticOvernightReference: Bool {
+        !replaceFollowing && channels.allSatisfy { $0.deduct && $0.morning.isEmpty }
+    }
+
+    @discardableResult mutating func bindQueuedAutomaticSources(previous: Int64, following: Int64) -> Bool {
+        guard usesAutomaticOvernightReference, !partner.isEmpty,
+              previous >= 0, following >= 0,
+              (boundPreviousRevision == nil) == (boundFollowingRevision == nil) else { return false }
+        if let oldPrevious = boundPreviousRevision, let oldFollowing = boundFollowingRevision {
+            guard previous >= oldPrevious, following >= oldFollowing else { return false }
+        }
+        acknowledge(previous: previous, following: following)
+        return true
+    }
+
     func matchesSources(previous: Int64, following: Int64) -> Bool {
         boundPreviousRevision == previous && boundFollowingRevision == following
     }
@@ -613,7 +631,7 @@ struct TXBusinessV2DraftEditor: View {
             HStack {
                 Text(scope.date).font(.caption.monospacedDigit()).foregroundColor(.secondary)
                 Spacer()
-                if !serverAllowed { Text("当前账本暂不可保存").font(.caption2).foregroundColor(.orange) }
+                if !serverAllowed { Text("可保存本机 · 云端权限待核对").font(.caption2).foregroundColor(.secondary) }
             }
             HStack(spacing: 5) {
                 Text(scope.storeName).font(.subheadline.bold()).lineLimit(1)
@@ -626,7 +644,7 @@ struct TXBusinessV2DraftEditor: View {
             if isTest { Text("测试账本").font(.caption2).foregroundColor(.orange) }
             if !sourcesReady {
                 HStack {
-                    Text(model.isBusy || model.isCustomerBusy ? "正在自动同步凌晨收款" : "凌晨数据暂未同步完成")
+                    Text(model.isBusy || model.isCustomerBusy ? "后台核对凌晨收款，不影响普通保存" : "凌晨来源待核对，可先保存普通营业")
                         .font(.caption2).foregroundColor(.orange)
                     Spacer()
                     if model.customerError != nil || model.errorMessage != nil || attemptedAutomaticSourceRefresh {
