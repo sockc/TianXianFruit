@@ -1,0 +1,18 @@
+# Phase 5 — Durable asynchronous purchase worker
+
+Baseline: Phase 3 and Phase 4 CI success (47568063256, 47568409082). No production database, server or existing client changes.
+
+## Actual protocol audit
+- ios/Sources/LedgerViewModel.swift 637–715: live capability GET, scope/role recheck, dated context, commitPurchase, findPurchaseCommit. Existing APIs must remain authoritative.
+- LedgerViewModel.swift 1294–1367: full refresh before create, exact master identities, duplicate reconciliation, fresh capability, immutable reservation, original-operation lookup, receipt and incremental/full readback, exact PurchaseAtomicReadbackPolicy.confirmed. Current queue already has a background path; do not claim every existing save is foreground-only.
+- ios/Sources/CloudAPI.swift 215–282: purchaseWire uses sorted JSON plus account-scoped device_id; POST /api/v1/purchases/commit, GET /api/v1/purchases/operations/{draft UUID}?book_id=...; GET 404 means no receipt found, not proof of no commit. Dated V69 context has its own proof and operation lookup, not part of this ordinary candidate.
+- ios/Sources/PurchaseCommitPlanningPolicy.swift: proposal uses draft_id, book_id, account, date, buyer_sync_id, purchase_type, operation, expected_versions, payload_hash, decimal-string quantity/unit_price/line_total/unit_weight_jin. Ordinary create_purchase and complete_plan are distinct. History EDIT/DELETE use separate protected ledger-v33 protocols; do not send through create_purchase. Android raw total/quantity arithmetic and iOS decimal rounding/normalization must be compared before constructing an actual request. No inferred order or child IDs.
+
+## Implemented
+PurchaseSyncWorker connects the Phase 4 real file-backed SQLite store to an async transport interface. Bounded passes, per-worker reentrancy guard, durable first reservation, original lookup only after restart or unknown result, receipt/request/scope/operation checks, separate verified readback, original values retained on error. Scope changes halt further dispatch. Pass rotation avoids permanent starvation during a live worker instance. Definitive rejections are not dispatched; UI can inspect them from pending(). All errors retain data, including ambiguous HTTP 409; current worker does not infer definitive rejection from transport exceptions.
+
+## Fault injection
+PurchaseSyncWorkerTests uses a mock transport with a real SQLite file, tests offline before reservation, commit then timeout, restart, missing original receipt, wrong scope receipt, stale readback, scope switch during send, multiple independent orders and bounded fairness. macOS CI runs the Swift executable, not an iPhone or actual cloud. No actual request was transmitted to any server.
+
+## Remaining production integration
+Implement a concrete transport bridge using existing typed proposals, canonical decimal values, exact device identity and current account/book/version/permission/finance evidence. Must bind persisted request to route/context, existing receipt verifier and authoritative order/item readback; not reconstruct or rehash a reserved request from changed data. Explicitly handle crash after reservation but before transmission without silently resubmitting; a missing lookup remains unresolved until server contract provides definitive safe recovery. Keep protected history and plan/inventory flow out of ordinary create transport. Existing app worker ownership and lifecycle scheduling must be coordinated to avoid duplicate dispatch from two independent stores. Integrate UI only after a single test-book end-to-end path and parity checks pass. No new permission gates, APK/IPA release, or server deployment in this phase.
