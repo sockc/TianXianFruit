@@ -9,6 +9,8 @@ import com.tianxian.fruit.data.AppDatabase
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.LedgerManager
+import com.tianxian.fruit.sync.V69ReadOnlyPolicy
+import com.tianxian.fruit.ui.V69ReadOnlyScreen
 import com.tianxian.fruit.ui.SyncUiRefreshBus
 import com.tianxian.fruit.ui.TianXianApp
 import com.tianxian.fruit.weather.WeatherNotificationScheduler
@@ -63,6 +65,21 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+        if (V69ReadOnlyPolicy.isDedicated(currentBook.name)) {
+            // Do not open the legacy local ledger or start background pushes.
+            setContent {
+                V69ReadOnlyScreen(
+                    book = currentBook,
+                    books = ledgerManager.books(),
+                    cloud = cloudSyncManager,
+                    onSwitch = { id ->
+                        if (id != currentBook.id && ledgerManager.setCurrentBook(id)) recreate()
+                    }
+                )
+            }
+            return
+        }
+
         db =
             AppDatabase(
                 context =
@@ -113,6 +130,8 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
 
+        if (::currentBook.isInitialized && V69ReadOnlyPolicy.isDedicated(currentBook.name)) return
+
         if (
             ::cloudSyncManager.isInitialized &&
             ::currentBook.isInitialized
@@ -129,6 +148,10 @@ class MainActivity : FragmentActivity() {
                     if (fallback != null) {
                         ledgerManager.setCurrentBook(fallback.id)
                     }
+                    runOnUiThread { recreate() }
+                } else if (liveBook != null && V69ReadOnlyPolicy.isDedicated(liveBook.name)) {
+                    // A cloud rename into the dedicated test scope must not
+                    // leave the normal business editor visible.
                     runOnUiThread { recreate() }
                 } else if (downloaded > 0) {
                     runOnUiThread {

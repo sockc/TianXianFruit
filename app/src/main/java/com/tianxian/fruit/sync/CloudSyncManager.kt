@@ -1236,6 +1236,9 @@ class CloudSyncManager(
         book: CloudBookInfo,
         change: SyncChangeRecord
     ): Boolean {
+        // V69 candidate has a dedicated read-only shell. Never send its
+        // changes through legacy generic push or conflict resolution.
+        if (V69ReadOnlyPolicy.isDedicated(book.name)) return false
         val permissions =
             when (change.tableName) {
                 "purchase_order",
@@ -1342,6 +1345,7 @@ class CloudSyncManager(
     fun scheduleAutoSync(
         book: LedgerBook
     ) {
+        if (V69ReadOnlyPolicy.isDedicated(book.name)) return
         if (
             closed ||
             session() == null
@@ -1833,6 +1837,64 @@ class CloudSyncManager(
             }
     }
 
+    /**
+     * RC11: online-only, read-only view of the same V69 projections used by
+     * iOS. Never call a V69 commit endpoint or generic sync from this shell.
+     */
+    @Synchronized
+    fun readV69DatedBook(book: LedgerBook, date: String, kind: V69ReadOnlyPolicy.Kind): V69ReadOnlyPolicy.Readout {
+        check(V69ReadOnlyPolicy.isDedicated(book.name) && book.cloudEnabled &&
+            book.cloudBookId == book.id && V69ReadOnlyPolicy.validBook(book.id) &&
+            V69ReadOnlyPolicy.validDay(date)) { "非专用云端测试账本或营业日期无效" }
+        check(ledgerManager.currentBook().id == book.id) { "当前账本已切换" }
+        val original = requireSession()
+        val current = verifyLogin()
+        check(current.username == original.username && current.baseUrl == original.baseUrl) { "账号已切换" }
+        val live = listCloudBooks().singleOrNull { it.id == book.id }
+        check(live != null && V69ReadOnlyPolicy.isDedicated(live.name) &&
+            live.role == "OWNER" && live.ownerUsername.equals(current.username, ignoreCase = true)) {
+            "仅专用测试账本所有者可核对日期规则"
+        }
+        registerDevice(current)
+        fun sameScope() {
+            check(!closed && session()?.username == current.username && session()?.baseUrl == current.baseUrl &&
+                ledgerManager.currentBook().id == book.id &&
+                ledgerManager.getBook(book.id)?.let { V69ReadOnlyPolicy.isDedicated(it.name) && it.permission == "OWNER" } == true) {
+                "账本或账号已切换，已丢弃查询结果"
+            }
+        }
+        val prefix = "/api/v1/profit-rules-v69/test/"
+        fun scope() = JSONObject().apply {
+            put("book_id", book.id); put("account", current.username); put("device_id", serverDeviceId(current))
+        }
+        fun readSource(): V69ReadOnlyPolicy.Source {
+            sameScope()
+            val raw = requestJson(current.baseUrl, "POST", prefix + "source", scope(), current.token) as JSONObject
+            sameScope()
+            return V69ReadOnlyWire.source(raw, book.id)
+        }
+        val before = readSource()
+        check(date <= before.serverDay) { "营业日期不能晚于服务器日期" }
+        var daily: V69ReadOnlyPolicy.Daily? = null
+        var balances: V69ReadOnlyPolicy.Balance? = null
+        if (kind == V69ReadOnlyPolicy.Kind.DAILY) {
+            val raw = requestJson(current.baseUrl, "POST", prefix + "daily/amount-preview",
+                scope().put("date", date), current.token) as JSONObject
+            daily = V69ReadOnlyWire.daily(raw, before, date)
+        } else if (kind == V69ReadOnlyPolicy.Kind.BALANCE) {
+            val query = "?book_id=" + URLEncoder.encode(book.id, "UTF-8") + "&date=" + date
+            val raw = requestJson(current.baseUrl, "GET", "/api/v1/ledger-v33/funds/balance" + query,
+                null, current.token) as JSONObject
+            balances = V69ReadOnlyWire.balance(raw, before, date)
+        }
+        // Separate read requests are not one server transaction. Reject a
+        // changed source fence rather than combining two observed revisions.
+        val after = if (kind == V69ReadOnlyPolicy.Kind.RULES) before else readSource()
+        check(before == after) { "规则或业务来源在核对期间发生变化，请重新读取" }
+        sameScope()
+        return V69ReadOnlyPolicy.Readout(date, before, daily, balances)
+    }
+
     fun downloadCloudBook(
         info: CloudBookInfo
     ): CloudSyncResult {
@@ -1855,6 +1917,12 @@ class CloudSyncManager(
                     permissions =
                         info.permissions
                 )
+
+        // For this dedicated ledger, download only the account/book metadata.
+        // No legacy database seeding, pull materialization or ID allocation.
+        if (V69ReadOnlyPolicy.isDedicated(info.name)) {
+            return CloudSyncResult(0, 0, 0, 0L, "已加入日期规则测试账本，只读核对")
+        }
 
         val db =
             AppDatabase(
@@ -2051,6 +2119,7 @@ class CloudSyncManager(
         db: AppDatabase,
         book: LedgerBook
     ): CloudSyncResult {
+        check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
         val current =
             requireSession()
@@ -2064,6 +2133,7 @@ class CloudSyncManager(
                 book
             )
 
+        check(!V69ReadOnlyPolicy.isDedicated(cloudBook.name)) { "云端已识别为日期规则测试账本，请重新打开；未提交旧版记录" }
         val permissionChanged =
             book.permission !=
                 cloudBook.role ||
