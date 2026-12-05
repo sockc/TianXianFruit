@@ -1190,7 +1190,7 @@ print("Build 127 inline daily purchases and compact non-destructive business rec
 assert 'input("重量", value: $line.unitWeightJin)' in purchase_editor_ui
 assert 'stockField' in purchase_editor_ui
 assert '"完成采购"' in purchase_editor_ui
-assert 'TXCompactPurchaseOrderCard(order: order, detail:' in history128
+assert 'TXCompactPurchaseOrderCard(order: order,' in history128 and 'detail: CloudPurchaseDetail(order: order,' in history128
 assert '保存营业记录' in v2editor
 assert 'Capsule().stroke' in settlement_ui
 print("Build 128 Android-style compact input and history presentation PASS")
@@ -1557,3 +1557,16 @@ full_history146 = swift['Views.swift'].split('struct PurchasesHistoryView: View'
 assert 'TXCompactPurchaseOrderCard' in full_history146 and 'LazyVStack' in full_history146
 assert 'let presentationPending = model.v33HasPending' in full_history146
 print('Build 146 shared activity index and consistent full history entry PASS')
+
+# Build 146: incremental ordinary queue dispatch, fresh capability and exact request retained.
+vm146 = swift['LedgerViewModel.swift']
+queued146 = vm146.split('private func syncQueuedBusiness(', 1)[1].split('/// Only the original confirmed-by-user', 1)[0]
+checked146 = vm146.split('private func submitBusinessV2Checked(', 1)[1].split('func recoverBusinessV2(', 1)[0]
+assert 'try await freshBusinessV2(scope, token: token, forceFull: false)' in queued146
+assert 'try await submitBusinessV2Checked(request, draft: draft, forceFull: false)' in queued146
+assert 'try await recoverBusinessV2(original)' in queued146
+assert 'try await freshBusinessV2(scope, token: token, forceFull: forceFull)' in checked146
+assert 'api.businessV2Capabilities' in checked146 and 'guard rebuilt == immutable.prepared' in checked146
+assert checked146.index('try outbox.reserve(immutable)') < checked146.index('api.businessV2Commit') < checked146.index('try await verifyBusinessV2')
+assert 'submitBusinessV2Checked(immutable, draft: draft, forceFull: true)' in vm146
+print('Build 146 ordinary business queue incremental preflight with fresh authorization PASS')

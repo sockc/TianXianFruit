@@ -416,6 +416,14 @@ final class LedgerViewModel: ObservableObject {
     }
 
     func submitBusinessV2(_ immutable: TXBusinessV2Immutable, draft: TXBusinessV2LocalDraft) async throws {
+        try await submitBusinessV2Checked(immutable, draft: draft, forceFull: true)
+    }
+
+    // Ordinary queued drafts already use a verified committed cache. Still
+    // pull both streams again and rebuild the exact request before the POST.
+    // The explicit bill/interactive path continues to require a full replay.
+    private func submitBusinessV2Checked(_ immutable: TXBusinessV2Immutable,
+                                         draft: TXBusinessV2LocalDraft, forceFull: Bool) async throws {
         let scope = immutable.scope
         guard !isBusinessCommitBusy, !isPurchaseCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
               let token = accessToken, businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
@@ -425,7 +433,7 @@ final class LedgerViewModel: ObservableObject {
         guard try TXBillV3Outbox().load(scope) == nil else { throw BusinessAtomicError.locked }
         let outbox = try TXBusinessV2Outbox()
         guard try outbox.load(scope) == nil else { throw BusinessAtomicError.locked }
-        try await freshBusinessV2(scope, token: token)
+        try await freshBusinessV2(scope, token: token, forceFull: forceFull)
         let caps = try await api.businessV2Capabilities(token: token, bookID: scope.book)
         guard businessV2Scope(scope, token: token), let book = selectedBook, let user = account,
               caps.allows(book: book),
@@ -1064,6 +1072,7 @@ final class LedgerViewModel: ObservableObject {
     func cancelQueuedBusiness(_ intent: TXBusinessV2QueuedIntent) throws {
         guard !localWriteSyncBusy, intent.scope.permits(account, selectedBook) else { throw BusinessAtomicError.locked }
         try TXBusinessV2Outbox().removeQueued(intent, verified: false)
+        refreshLocalWriteStatus()
         localWriteSyncRevision += 1
     }
 
@@ -1075,7 +1084,9 @@ final class LedgerViewModel: ObservableObject {
             // Crash/timeout after reservation: only GET, never a new POST.
             try await recoverBusinessV2(original)
         } else {
-            try await freshBusinessV2(scope, token: token)
+            // refresh() and refreshCustomer() replay from zero automatically
+            // when no committed cache or overnight coverage exists.
+            try await freshBusinessV2(scope, token: token, forceFull: false)
             guard let user = account, let book = selectedBook,
                   businessV2Scope(scope, token: token), try outbox.queued(scope) == intent else {
                 throw BusinessAtomicError.scope
@@ -1095,7 +1106,7 @@ final class LedgerViewModel: ObservableObject {
             let prepared = try TXBusinessV2DraftPolicy.prepare(draft, scope: scope, account: user, book: book,
                 records: Array(snapshot.records.values), events: sources)
             let request = TXBusinessV2Immutable(scope: scope, prepared: prepared)
-            try await submitBusinessV2(request, draft: draft)
+            try await submitBusinessV2Checked(request, draft: draft, forceFull: false)
         }
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try outbox.removeQueued(intent, verified: true)

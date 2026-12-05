@@ -381,7 +381,7 @@ struct TXBusinessV2DraftEditor: View {
 
     private func autoRefreshSourcesIfNeeded() async {
         guard loaded, permitted, storageError == nil, !sourcesReady,
-              !attemptedAutomaticSourceRefresh, reserved == nil, billPlan == nil,
+              !attemptedAutomaticSourceRefresh, reserved == nil, queuedIntent == nil, billPlan == nil,
               billReserved == nil, !model.isUsingCachedAuthorization,
               !model.isBusy, !model.isCustomerBusy, !working else { return }
         attemptedAutomaticSourceRefresh = true
@@ -510,7 +510,7 @@ struct TXBusinessV2DraftEditor: View {
     }
     private func requestClose() {
         guard !working else { return }
-        if reserved != nil || billReserved != nil { onClose(); return }
+        if reserved != nil || queuedIntent != nil || billReserved != nil { onClose(); return }
         if saved != draft && storageError == nil { showClose = true }
         else { onClose() }
     }
