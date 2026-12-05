@@ -47,11 +47,9 @@ final class PurchaseWorkspaceModel: ObservableObject {
               account: String, bookID: String) -> Bool {
         guard let store else { message = "本机采购数据库不可用"; return false }
         do {
-            try store.assertEditable(
-                id: item.id, account: account, bookID: bookID)
             var queued = item
             queued.autoSyncRequested = true
-            try store.save(queued, account: account, bookID: bookID)
+            try store.saveUnreserved(queued, account: account, bookID: bookID)
             reload(account: account, bookID: bookID)
             message = "已保存本机，等待后台同步"
             return true
