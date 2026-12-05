@@ -1339,7 +1339,14 @@ final class LedgerViewModel: ObservableObject {
                   try store.attempt(id: draft.id, account: user.username, bookID: book.id) == nil else { throw PurchaseAtomicError.staleDraft }
             let proposal = try PurchaseCommitPlanningPolicy.prepare(draft, account: user, book: book, records: events, capabilities: caps)
             guard caps.allows(book: book, proposal: proposal) else { throw PurchaseAtomicError.unsupported }
-            attempt = try store.reserve(proposal, account: user.username, bookID: book.id)
+            if proposal.operation == "create_purchase" {
+                // The existing workspace remains the ONLY durable dispatcher.
+                // A second worker cannot treat a previously reserved attempt
+                // as a new submission, even if the draft is unchanged.
+                attempt = try store.reserveFresh(proposal, draft: draft, account: user.username, bookID: book.id)
+            } else {
+                attempt = try store.reserve(proposal, account: user.username, bookID: book.id)
+            }
             guard attempt.phase == .prepared else { throw PurchaseAtomicError.blockedByAttempt }
             do { receipt = try await commitPurchase(proposal) }
             catch {
