@@ -1357,7 +1357,7 @@ assert 'current.lines.map(\\.expected_row_version) == original.lines.map(\\.expe
 assert 'Button("确认删除", role: .destructive) { confirmRequestedDelete() }' in purchase_details
 assert 'autoStart: historyRequest?.entry == .delete && plannedOrder' in purchase_details
 assert 'await load()' in swift["TXPurchasePlanDeletePanel.swift"]
-assert 'autoStart: true)' in swift["BusinessCloudDetailView.swift"]
+assert 'TXBusinessLinkedDeletePanel(recordID: recordID, date: date, bookID: bookID, autoStart: true, onVerifiedDelete: onClose)' in swift["BusinessCloudDetailView.swift"]
 assert 'if deleteRequested && allowed { confirmDelete = true }' in swift["BusinessCloudDetailView.swift"]
 assert 'if autoStart && value.matches(ledger:' in swift["TXBusinessLinkedDeletePanel.swift"]
 print("Build 133 direct history editing and confirmed, scoped deletion PASS")
