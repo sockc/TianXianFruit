@@ -67,6 +67,10 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
                 || path.hasSuffix("/customer-analytics/changes")
                 || (path.hasSuffix("/members") && path.split(separator: "/").count == 5 && UUID(uuidString: String(path.split(separator: "/")[3])) != nil)))
         let permittedPOST = path == "/api/v1/auth/login"
+            || path == "/api/v1/profit-rules-v69/test/source"
+            || path == "/api/v1/profit-rules-v69/test/activate"
+            || path == "/api/v1/profit-rules-v69/test/append"
+            || path == "/api/v1/profit-rules-v69/test/operations/lookup"
             || path == "/api/v1/devices/register"
             || path == "/api/v1/purchases/commit"
             || path == "/api/v1/business/commit"
@@ -143,6 +147,27 @@ final class CloudAPI: NSObject, URLSessionTaskDelegate {
         return SHA256.hash(data: identifier).map {
             String(format: "%02x", $0)
         }.joined()
+    }
+
+    func datedRuleSourceV69(token: String, scope: TXDatedRulesV69.Scope) async throws -> TXDatedRulesV69.Source {
+        let value = try decode(TXDatedRulesV69.Source.self, from: await request("POST", "/api/v1/profit-rules-v69/test/source",
+            token: token, jsonBody: JSONEncoder().encode(scope)))
+        guard value.valid(book: scope.book_id) else { throw TXDatedRulesError.invalid }
+        return value
+    }
+    func datedRuleSubmitV69(token: String, pending: TXDatedRulesV69.Pending, scope: TXDatedRulesV69.Scope) async throws {
+        guard pending.valid(scope: scope) else { throw TXDatedRulesError.invalid }
+        let path = pending.request.expected_schedule_digest == nil ? "/api/v1/profit-rules-v69/test/activate" : "/api/v1/profit-rules-v69/test/append"
+        _ = try await request("POST", path, token: token, jsonBody: JSONEncoder().encode(pending.request))
+    }
+    func datedRuleLookupV69(token: String, pending: TXDatedRulesV69.Pending, scope: TXDatedRulesV69.Scope) async throws -> TXDatedRulesV69.Receipt? {
+        guard pending.valid(scope: scope) else { throw TXDatedRulesError.invalid }
+        do {
+            let value = try decode(TXDatedRulesV69.Receipt.self, from: await request("POST", "/api/v1/profit-rules-v69/test/operations/lookup",
+                token: token, jsonBody: JSONEncoder().encode(pending.request)))
+            guard value.matches(pending) else { throw TXDatedRulesError.invalid }
+            return value
+        } catch let e as CloudAPIError where e.status == 404 { return nil }
     }
 
     func purchaseCapabilities(token: String, bookID: String)

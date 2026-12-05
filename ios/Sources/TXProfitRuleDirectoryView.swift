@@ -208,6 +208,13 @@ struct TXProfitRuleDirectoryView: View {
         }
     }
     var body: some View {
+        if model.v69DedicatedTestBook {
+            TXDatedRulesV69View().id(scope)
+        } else {
+            legacyBody
+        }
+    }
+    private var legacyBody: some View {
         List {
             Section {
                 Text(model.selectedBook?.name ?? "未选择账本")

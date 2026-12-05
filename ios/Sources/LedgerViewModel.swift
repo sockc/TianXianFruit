@@ -1568,6 +1568,67 @@ extension LedgerViewModel {
         return cap.allows(feature, book: selectedBook)
     }
     func v33Capability(_ feature: String) async -> Bool { cachedV33Allows(feature) }
+
+    var v69DedicatedTestBook: Bool {
+        selectedBook?.name.hasPrefix("iOS_TEST_V69_") == true
+    }
+    private func v69Scope(_ expectedScope: String) throws -> TXDatedRulesV69.Scope {
+        guard v69DedicatedTestBook, selectedBook?.role.uppercased() == "OWNER",
+              !isUsingCachedAuthorization, !sessionVerificationPending, accessToken != nil,
+              let account = account?.username, let book = selectedBookID, UUID(uuidString: book) != nil,
+              expectedScope == account + "|" + book else { throw TXDatedRulesError.scope }
+        return .init(book_id: book, account: account, device_id: try CloudAPI.scopedDeviceID(account))
+    }
+    func v69RuleSource(expectedScope: String) async throws -> TXDatedRulesV69.Source {
+        let scope = try v69Scope(expectedScope)
+        guard let token = accessToken else { throw TXDatedRulesError.scope }
+        let value = try await api.datedRuleSourceV69(token: token, scope: scope)
+        guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+        return value
+    }
+    func v69RulePending(expectedScope: String) throws -> TXDatedRulesV69.Pending? {
+        try TXDatedRulesV69Store.load(v69Scope(expectedScope))
+    }
+    // A special disposable ledger may explicitly test activation. Other
+    // operational clients must remain on V68 until transport integration.
+    func v69RuleSubmit(source: TXDatedRulesV69.Source, date: String, percentages: [String: String],
+                       center: String, expectedScope: String) async throws {
+        let scope = try v69Scope(expectedScope)
+        guard !isBusy, !isLedgerV33Busy, !isCustomerBusy, !localWriteSyncBusy, !v33HasPending,
+              lastSyncAt != nil, errorMessage == nil else { throw TXDatedRulesError.pending }
+        let pending = try TXDatedRulesV69.Pending.make(source: source, scope: scope, date: date, percentages: percentages, center: center)
+        try TXDatedRulesV69Store.reserve(pending, scope: scope)
+        try await v69RuleDispatch(pending, scope: scope, expectedScope: expectedScope, send: true)
+    }
+    func v69RuleRecover(expectedScope: String, resend: Bool = false) async throws {
+        let scope = try v69Scope(expectedScope)
+        guard let pending = try TXDatedRulesV69Store.load(scope) else { throw TXDatedRulesError.missing }
+        try await v69RuleDispatch(pending, scope: scope, expectedScope: expectedScope, send: resend)
+    }
+    private func v69RuleDispatch(_ pending: TXDatedRulesV69.Pending, scope: TXDatedRulesV69.Scope,
+                                 expectedScope: String, send: Bool) async throws {
+        guard !isBusy, !isLedgerV33Busy, !localWriteSyncBusy, !v33HasPending,
+              let token = accessToken, try v69Scope(expectedScope) == scope,
+              try TXDatedRulesV69Store.load(scope) == pending else { throw TXDatedRulesError.scope }
+        isLedgerV33Busy = true
+        defer { isLedgerV33Busy = false }
+        if send {
+            // Always query first. If absent, only the exact persisted request
+            // may be sent on explicit user action; no automatic retry.
+            if let found = try await api.datedRuleLookupV69(token: token, pending: pending, scope: scope) {
+                guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+                try TXDatedRulesV69Store.complete(pending, scope: scope, receipt: found)
+                return
+            }
+            guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+            try await api.datedRuleSubmitV69(token: token, pending: pending, scope: scope)
+        }
+        guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+        guard let found = try await api.datedRuleLookupV69(token: token, pending: pending, scope: scope)
+        else { throw TXDatedRulesError.missing }
+        guard token == accessToken, try v69Scope(expectedScope) == scope else { throw TXDatedRulesError.scope }
+        try TXDatedRulesV69Store.complete(pending, scope: scope, receipt: found)
+    }
     func cachedPurchaseFinanceV64(_ feature: String) -> Bool {
         guard cachedV33Allows(feature), let cap = ledgerPermission else { return false }
         return cap.allowsPurchaseFinanceV64(feature, book: selectedBook)
