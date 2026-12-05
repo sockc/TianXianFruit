@@ -32,9 +32,9 @@ object V69ReadOnlyPolicy {
         }
     }
     data class Source(val book: String, val serverDay: String, val digest: String, val sourceHash: String,
-                      val protected: String, val people: List<Person>, val baseline: Group, val versions: List<Group>) {
+                      val protectedThrough: String, val people: List<Person>, val baseline: Group, val versions: List<Group>) {
         fun valid(): Boolean {
-            if (!validBook(book) || !validDay(serverDay) || !validDay(protected) ||
+            if (!validBook(book) || !validDay(serverDay) || !validDay(protectedThrough) ||
                 !hash(digest) || !hash(sourceHash) || people.size !in 1..200 ||
                 people.map { it.id }.toSet().size != people.size ||
                 people.map { it.syncId }.toSet().size != people.size ||
@@ -42,7 +42,7 @@ object V69ReadOnlyPolicy {
                 baseline.date != null || versions.size !in 1..100) return false
             val enabled = people.filter { it.enabled }.map { it.id }.toSet()
             if (!baseline.valid(enabled, false)) return false
-            var previous = protected
+            var previous = protectedThrough
             for (g in versions) {
                 val d = g.date ?: return false
                 if (!validDay(d) || d <= previous || !g.valid(enabled, true)) return false
