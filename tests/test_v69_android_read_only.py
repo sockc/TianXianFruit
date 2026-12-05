@@ -25,7 +25,7 @@ class V69AndroidReadOnlyGuard(unittest.TestCase):
 
     def test_new_reader_only_uses_allowlisted_reads(self):
         source = (APP / "sync/CloudSyncManager.kt").read_text()
-        reader = source[source.index("fun readV69DatedBook("):source.index("fun downloadCloudBook(")]
+        reader = source[source.index("fun readV69DatedBook("):source.index("private fun v69DailyScope(")]
         self.assertIn('prefix + "source"', reader)
         self.assertIn('prefix + "daily/amount-preview"', reader)
         self.assertIn('"/api/v1/ledger-v33/funds/balance"', reader)

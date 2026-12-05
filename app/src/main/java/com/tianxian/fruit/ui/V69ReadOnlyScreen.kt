@@ -24,7 +24,33 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
     var error by remember(book.id) { mutableStateOf("") }
     var busy by remember(book.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var pending by remember(book.id) { mutableStateOf<String?>(null) }
+    var journalReady by remember(book.id) { mutableStateOf(false) }
+    var notice by remember(book.id) { mutableStateOf("") }
+    var confirm by remember(book.id) { mutableStateOf<V69ReadOnlyPolicy.Readout?>(null) }
+    var confirmRetry by remember(book.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    fun reloadJournal() {
+        journalReady = false
+        try { pending = cloud.v69DailyPending(book); journalReady = true }
+        catch (e: Exception) { error = e.message ?: "原操作存储无法核对" }
+    }
+    LaunchedEffect(book.id) { reloadJournal() }
+    fun operate(consent: V69ReadOnlyPolicy.Readout?, resend: Boolean) {
+        if (busy || !journalReady) return
+        busy = true; error = ""; notice = ""; result = null
+        scope.launch {
+            try {
+                notice = withContext(Dispatchers.IO) {
+                    if (consent != null) cloud.submitV69Daily(book, consent)
+                    else cloud.recoverV69Daily(book, resend)
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                error = e.message ?: "原操作结果未知，请核对"
+            } finally { reloadJournal(); busy = false }
+        }
+    }
     fun read(kind: V69ReadOnlyPolicy.Kind) {
         if (busy || !V69ReadOnlyPolicy.validDay(date)) return
         val requested = date
@@ -55,7 +81,7 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                     }
                 }
                 Text(book.name, style = MaterialTheme.typography.titleMedium)
-                Text("专用测试账本 · 在线只读。旧版录入、同步上传和资金登记暂时关闭；不会改写本机或云端历史账务。",
+                Text("专用测试账本 · 支持在线预览并首次生成日结。旧版采购、营业、通用同步上传和实际转账登记仍关闭；禁止重写历史账务。",
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = date, onValueChange = { date = it; result = null; error = "" },
                     label = { Text("营业日期 YYYY-MM-DD") }, singleLine = true,
@@ -68,6 +94,14 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                     modifier = Modifier.fillMaxWidth()) { Text("累计资金余额") }
                 if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                if (notice.isNotBlank()) Text(notice)
+                pending?.let { day ->
+                    Text("原日结操作待核对：" + day, color = MaterialTheme.colorScheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { operate(null, false) }, enabled = !busy && journalReady) { Text("查询原操作") }
+                        OutlinedButton(onClick = { confirmRetry = true }, enabled = !busy && journalReady) { Text("按原请求重试") }
+                    }
+                }
                 result?.takeIf { it.date == date }?.let { r ->
                     val group = r.source.group(date)
                     fun name(id: String): String = r.daily?.rows?.firstOrNull { it.id == id }?.name
@@ -90,6 +124,8 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                         if (p.transfers.isEmpty()) Text("无转账需求")
                         p.transfers.forEach { V69ReadLine(name(it.from) + " → " + name(it.to), it.amount) }
                         Text("来源游标：" + p.cursor, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { confirm = r }, enabled = !busy && journalReady && pending == null,
+                            modifier = Modifier.fillMaxWidth()) { Text("生成并保存当日结算") }
                     }
                     r.balance?.let { b ->
                         HorizontalDivider()
@@ -98,9 +134,21 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                         Text("来源游标：" + b.cursor, style = MaterialTheme.typography.bodySmall)
                     }
                     Text("规则摘要：" + r.source.digest.take(12), style = MaterialTheme.typography.bodySmall)
-                    Text("服务端只读结果，不代表实机本地计算已通过核对或款项已转账。", style = MaterialTheme.typography.bodySmall)
+                    Text("服务端核对结果，不代表实机本地计算已通过核对或款项已转账。", style = MaterialTheme.typography.bodySmall)
                 }
             }
+        }
+        confirm?.let { r ->
+            AlertDialog(onDismissRequest = { confirm = null }, title = { Text("确认首次生成日结？") },
+                text = { Text(r.date + " · 利润 " + r.daily?.profit + "。将再次核对全部金额、规则和来源，再保存原请求并提交；不会登记实际转账。") },
+                confirmButton = { TextButton(onClick = { confirm = null; operate(r, false) }) { Text("确认生成") } },
+                dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
+        }
+        if (confirmRetry) {
+            AlertDialog(onDismissRequest = { confirmRetry = false }, title = { Text("重试原日结？") },
+                text = { Text("先查询原操作。仅在未查到且原预览完全一致时发送同一请求，不创建新操作 ID。") },
+                confirmButton = { TextButton(onClick = { confirmRetry = false; operate(null, true) }) { Text("确认重试") } },
+                dismissButton = { TextButton(onClick = { confirmRetry = false }) { Text("取消") } })
         }
     }
 }

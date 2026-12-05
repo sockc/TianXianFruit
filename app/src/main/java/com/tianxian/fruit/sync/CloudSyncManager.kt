@@ -138,6 +138,10 @@ class CloudSyncManager(
             Context.MODE_PRIVATE
         )
 
+    // Separate durable journal: ordinary logout/cache cleanup never erases an
+    // unknown financial operation. No credentials are persisted in it.
+    private val v69DailyPrefs = appContext.getSharedPreferences("v69_daily_operations_rc12", Context.MODE_PRIVATE)
+
     private val autoExecutor =
         Executors.newSingleThreadExecutor()
     private val refreshTokenStore = SecureRefreshTokenStore(appContext)
@@ -1838,8 +1842,8 @@ class CloudSyncManager(
     }
 
     /**
-     * RC11: online-only, read-only view of the same V69 projections used by
-     * iOS. Never call a V69 commit endpoint or generic sync from this shell.
+     * Online-only, read-only view of the same V69 projections used by iOS.
+     * The separate daily transaction below is the only new write path.
      */
     @Synchronized
     fun readV69DatedBook(book: LedgerBook, date: String, kind: V69ReadOnlyPolicy.Kind): V69ReadOnlyPolicy.Readout {
@@ -1893,6 +1897,129 @@ class CloudSyncManager(
         check(before == after) { "规则或业务来源在核对期间发生变化，请重新读取" }
         sameScope()
         return V69ReadOnlyPolicy.Readout(date, before, daily, balances)
+    }
+
+    private fun v69DailyScope(book: LedgerBook, current: CloudSession): V69DailyRequest.Scope {
+        check(V69ReadOnlyPolicy.isDedicated(book.name) && book.cloudEnabled && book.cloudBookId == book.id &&
+            V69ReadOnlyPolicy.validBook(book.id)) { "非专用云端测试账本" }
+        return V69DailyRequest.Scope(current.baseUrl, current.username, book.id, serverDeviceId(current))
+    }
+
+    private fun v69DailySameScope(book: LedgerBook, scope: V69DailyRequest.Scope) {
+        val current = requireSession()
+        check(!closed && ledgerManager.currentBook().id == book.id && v69DailyScope(book, current) == scope &&
+            ledgerManager.getBook(book.id)?.let { V69ReadOnlyPolicy.isDedicated(it.name) && it.permission == "OWNER" } == true) {
+            "账号、设备或账本已切换，保留原日结操作"
+        }
+    }
+
+    // Only the exact scoped journal slot is read. No lookup by name/date alone.
+    fun v69DailyPending(book: LedgerBook): String? {
+        val current = session() ?: return null
+        val scope = v69DailyScope(book, current)
+        val raw = v69DailyPrefs.getString(scope.key, null) ?: return null
+        return V69DailyEvidence.decode(raw, scope).request.date
+    }
+
+    @Synchronized
+    fun submitV69Daily(book: LedgerBook, consent: V69ReadOnlyPolicy.Readout): String {
+        val current = requireSession()
+        val scope = v69DailyScope(book, current)
+        v69DailySameScope(book, scope)
+        check(v69DailyPrefs.getString(scope.key, null) == null) { "存在原日结操作待核对，禁止创建新操作" }
+        // Repeat the full amount projection, not just the ratio or digest.
+        val fresh = readV69DatedBook(book, consent.date, V69ReadOnlyPolicy.Kind.DAILY)
+        v69DailySameScope(book, scope)
+        check(fresh == consent && fresh.daily != null) { "金额、来源或规则已变化，请重新确认" }
+        val proof = V69DailyEvidence.create(scope, fresh)
+        val raw = proof.encode()
+        check(v69DailyPrefs.edit().putString(scope.key, raw).commit()) { "本机原请求未可靠保存，已取消提交" }
+        check(v69DailyPrefs.getString(scope.key, null) == raw) { "原请求保存核对失败" }
+        // The journal is durable before the first network write.
+        return dispatchV69Daily(book, scope, proof, allowSend = true, alreadyFresh = true)
+    }
+
+    @Synchronized
+    fun recoverV69Daily(book: LedgerBook, resend: Boolean = false): String {
+        val before = requireSession()
+        val scope = v69DailyScope(book, before)
+        val raw = v69DailyPrefs.getString(scope.key, null) ?: return "没有待核对日结操作"
+        val proof = V69DailyEvidence.decode(raw, scope)
+        val current = verifyLogin()
+        check(v69DailyScope(book, current) == scope) { "账号已切换" }
+        val live = listCloudBooks().singleOrNull { it.id == book.id }
+        check(live != null && V69ReadOnlyPolicy.isDedicated(live.name) &&
+            live.role == "OWNER" && live.ownerUsername.equals(scope.account, ignoreCase = true)) { "测试账本所有者权限已变化" }
+        registerDevice(current)
+        v69DailySameScope(book, scope)
+        return dispatchV69Daily(book, scope, proof, allowSend = resend, alreadyFresh = false)
+    }
+
+    private fun dispatchV69Daily(book: LedgerBook, scope: V69DailyRequest.Scope, proof: V69DailyEvidence,
+                                 allowSend: Boolean, alreadyFresh: Boolean): String {
+        v69DailySameScope(book, scope)
+        val raw = proof.encode()
+        check(v69DailyPrefs.getString(scope.key, null) == raw) { "原请求锁已改变" }
+        val path = "/api/v1/profit-rules-v69/test/daily/"
+        fun call(suffix: String): JSONObject {
+            v69DailySameScope(book, scope)
+            return requestJson(scope.server, "POST", path + suffix, JSONObject(proof.request.body), requireSession().token) as JSONObject
+        }
+        fun lookup(): JSONObject? = try { call("operations/lookup") }
+        catch (e: CloudApiException) { if (e.statusCode == 404) null else throw e }
+        var receipt = lookup()
+        if (receipt == null) {
+            if (!allowSend) return "未查到原操作，原请求已保留；可明确选择按原请求重试"
+            if (!alreadyFresh) {
+                val fresh = readV69DatedBook(book, proof.request.date, V69ReadOnlyPolicy.Kind.DAILY)
+                check(proof.matches(fresh)) { "原预览已变化，禁止重试；保留原请求供人工核对" }
+            }
+            // Never replace the original operation ID or recompute its body.
+            call("commit")
+            receipt = lookup() ?: error("提交结果尚未核对，原请求已保留")
+        }
+        val checked = proof.receipt(receipt)
+        val events = mutableMapOf<Pair<String, String>, JSONObject>()
+        var cursor = proof.request.cursor
+        var reached = false
+        // Read exact original UPSERT events, without opening the legacy DB
+        // or overwriting newer records. Later transfers may have advanced.
+        for (pageIndex in 0 until 40) {
+            v69DailySameScope(book, scope)
+            val query = "?book_id=" + URLEncoder.encode(book.id, "UTF-8") + "&since=" + cursor + "&limit=500"
+            val page = requestJson(scope.server, "GET", "/api/v1/sync/pull" + query, null, requireSession().token) as JSONObject
+            check(page.getString("book_id") == book.id) { "回读账本不一致" }
+            val list = page.getJSONArray("events")
+            check(list.length() <= 500)
+            var previous = cursor
+            for (i in 0 until list.length()) {
+                val event = list.getJSONObject(i)
+                val eventCursor = V69DailyEvidence.exactLong(event.get("cursor"))
+                check(eventCursor > previous) { "回读游标异常" }
+                previous = eventCursor
+                if (eventCursor > checked.cursor) continue
+                val key = event.getString("table_name") to event.getString("sync_id")
+                if (key in checked.keys) {
+                    check(events.put(key, event) == null) { "原回执身份重复" }
+                }
+            }
+            val next = V69DailyEvidence.exactLong(page.get("next_cursor"))
+            check(next == previous) { "回读页面不完整" }
+            if (next >= checked.cursor) { reached = true; break }
+            check(next > cursor && page.getBoolean("has_more")) { "尚未完整回读原日结" }
+            cursor = next
+        }
+        check(reached) { "回读超过安全页数，保留原请求" }
+        proof.verifyReadback(checked, events)
+        v69DailySameScope(book, scope)
+        check(v69DailyPrefs.getString(scope.key, null) == raw) { "原请求锁已改变" }
+        // Store the verified evidence and release the pending slot in a single
+        // synchronous preference transaction. This is not a new business write.
+        check(v69DailyPrefs.edit().putString(scope.key + ".verified." + proof.request.operationId,
+            JSONObject().put("proof", raw).put("receipt", receipt).toString()).remove(scope.key).commit()) {
+            "云端原记录已核对，但本机锁未可靠清除；请查询原操作"
+        }
+        return "日结已生成，原财务记录逐项回读一致；实际转账仍需另行登记"
     }
 
     fun downloadCloudBook(

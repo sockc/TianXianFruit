@@ -12,8 +12,8 @@ android {
         applicationId "com.tianxian.fruit"
         minSdk 26
         targetSdk 36
-        versionCode 183
-        versionName "1.4.7.145"
+        versionCode 184
+        versionName "1.4.7.146"
     }
 
     signingConfigs {
