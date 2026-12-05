@@ -427,7 +427,8 @@ final class LedgerViewModel: ObservableObject {
     // pull both streams again and rebuild the exact request before the POST.
     // The explicit bill/interactive path continues to require a full replay.
     private func submitBusinessV2Checked(_ immutable: TXBusinessV2Immutable,
-                                         draft: TXBusinessV2LocalDraft, forceFull: Bool) async throws {
+                                         draft: TXBusinessV2LocalDraft, forceFull: Bool,
+                                         queuedIntent: TXBusinessV2QueuedIntent? = nil) async throws {
         let scope = immutable.scope
         guard !isBusinessCommitBusy, !isPurchaseCommitBusy, !isSettlementCommitBusy, !isLedgerV33Busy,
               let token = accessToken, businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
@@ -449,11 +450,21 @@ final class LedgerViewModel: ObservableObject {
         let rebuilt = try TXBusinessV2DraftPolicy.prepare(draft, scope: scope, account: user, book: book,
             records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values))
         guard rebuilt == immutable.prepared else { throw BusinessAtomicError.cloudConflict }
+        let verifiedLedgerCursor = currentCursor, verifiedCustomerCursor = customerCursor
+        let verifiedRevision = ledgerContentRevision
         // Persist exact request before the only POST. Any failure is query-only.
         let dated = try await v69WorkflowContext(token: token, lookup: false)
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
-        try TXBusinessV2DraftStore.save(draft, scope: scope)
-        try outbox.reserve(immutable)
+        if let queuedIntent {
+            guard !isBusy, !isCustomerBusy, errorMessage == nil, customerError == nil,
+                  currentCursor == verifiedLedgerCursor, customerCursor == verifiedCustomerCursor,
+                  ledgerContentRevision == verifiedRevision, customerOvernightCovered,
+                  try outbox.queued(scope) == queuedIntent else { throw BusinessAtomicError.cloudConflict }
+            try outbox.reserveQueued(immutable, intent: queuedIntent)
+        } else {
+            try TXBusinessV2DraftStore.save(draft, scope: scope)
+            try outbox.reserve(immutable)
+        }
         let receipt = try await api.businessV2Commit(token: token, immutable: immutable,
             book: book, account: user, capabilities: caps, dated: dated)
         try await verifyBusinessV2(immutable, receipt: receipt, token: token)
@@ -1046,6 +1057,8 @@ final class LedgerViewModel: ObservableObject {
     /// source revisions are bound only if absent; stale edits remain conflicts.
     func enqueueLocalBusiness(_ draft: TXBusinessV2LocalDraft, scope: TXBusinessV2EditorScope) throws {
         guard scope.permits(account, selectedBook),
+              UUID(uuidString: draft.operationID) != nil,
+              BusinessDates.parse(scope.date).map(BusinessDates.key) == scope.date,
               BusinessCollectorDraftPolicy.validClock(draft.start),
               BusinessCollectorDraftPolicy.validClock(draft.end), draft.start != draft.end,
               (1...12).contains(draft.collectors.count),
@@ -1079,7 +1092,8 @@ final class LedgerViewModel: ObservableObject {
         let outbox = try TXBusinessV2Outbox()
         guard try outbox.load(scope) == nil, try outbox.queued(scope) == nil else { throw BusinessAtomicError.locked }
         try TXBusinessV2DraftStore.save(draft, scope: scope)
-        try outbox.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: draft))
+        try outbox.enqueue(TXBusinessV2QueuedIntent(scope: scope, draft: draft,
+            automaticReferenceRebind: !v69DedicatedTestBook && draft.collectors.allSatisfy { $0.usesAutomaticOvernightReference }))
         localWriteSyncRevision += 1
         requestLocalWriteSync()
     }
@@ -1116,12 +1130,17 @@ final class LedgerViewModel: ObservableObject {
             let sources = Array(customerSnapshot.events.values)
             for index in draft.collectors.indices {
                 let pair = try TXBusinessV2DraftPolicy.sources(sources, date: scope.date, partner: draft.collectors[index].partner)
-                _ = draft.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+                if intent.automaticReferenceRebind == true && !v69DedicatedTestBook {
+                    guard draft.collectors[index].bindQueuedAutomaticSources(previous: pair.0.revision, following: pair.1.revision)
+                    else { throw TXBusinessV2InputConflict.staleMorning }
+                } else {
+                    _ = draft.collectors[index].bindInitialSources(previous: pair.0.revision, following: pair.1.revision)
+                }
             }
             let prepared = try TXBusinessV2DraftPolicy.prepare(draft, scope: scope, account: user, book: book,
                 records: Array(snapshot.records.values), events: sources)
             let request = TXBusinessV2Immutable(scope: scope, prepared: prepared)
-            try await submitBusinessV2Checked(request, draft: draft, forceFull: false)
+            try await submitBusinessV2Checked(request, draft: draft, forceFull: false, queuedIntent: intent)
         }
         guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try outbox.removeQueued(intent, verified: true)
