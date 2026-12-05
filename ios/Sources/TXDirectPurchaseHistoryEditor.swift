@@ -134,7 +134,7 @@ struct TXDirectPurchaseHistoryEditor: View {
             } catch { if sameScope && !Task.isCancelled { message = error.localizedDescription } }
         case nil: break
         }
-        if selection == nil && message.isEmpty { message = "原采购记录没有可用的编辑权限或明细无法核对。" }
+        if case nil = selection, message.isEmpty { message = "原采购记录没有可用的编辑权限或明细无法核对。" }
     }
     private func submit(_ action: @escaping () async -> String) {
         guard !saving, ready else { message = "记录或权限已变化，请重新核对"; return }
@@ -194,14 +194,14 @@ struct TXDirectPurchaseHistoryEditor: View {
                 }.navigationViewStyle(.stack)
             }
             if saving { ProgressView().padding(8) }
-            if selection != nil && !message.isEmpty {
+            if let _ = selection, !message.isEmpty {
                 Text(message).font(.caption).padding(8)
             }
         }
         .disabled(saving)
         .interactiveDismissDisabled(saving)
         .task { await load() }
-        .onChange(of: sameScope) { if !$0 { onClose() } }
+        .onChange(of: sameScope) { valid in if !valid { onClose() } }
     }
     private func submitRecovery() {
         guard sameScope, !saving else { return }

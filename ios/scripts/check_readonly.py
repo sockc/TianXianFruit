@@ -557,7 +557,8 @@ assert 'hasSelectedDayOrders' in recent
 assert "TXRecentBusinessDaysView(selectedDate: selectedKey, onSelectRecord: openExistingRecord, onRequestDelete: requestDeleteRecord)" in swift["Views.swift"]
 assert 'if period == "单日"' in swift["Views.swift"]
 assert "TXRecentPurchaseDaysView(selectedDate: day)" in swift["PurchaseWorkspaceView.swift"]
-assert "PurchaseCloudDetailView" in recent and "BusinessCloudDetailView" in recent
+assert "TXDirectPurchaseHistoryEditor" in recent and "BusinessCloudDetailView" in recent
+assert "PurchaseCloudDetailView" not in recent
 assert (root.parent / "Tests" / "TXRecentLedgerHistoryTests.swift").exists()
 print("V0.8.6 PASS: 7 actual previous business/purchase days, detail links, same-day exclusion")
 
@@ -1333,8 +1334,23 @@ assert 'tap.require(toFail: hold)' in recent and 'other.view is UIScrollView' in
 assert 'guard recognizer.state == .began, parent.enabled, parent.canDelete else { return }' in recent
 assert 'onRequestDelete?(record)' in recent
 assert '.txHistoryPress(canDelete: canDelete, edit: { openExistingRecord(row) }' in swift["Views.swift"]
-assert 'historyRequest: request' in recent
-assert 'guard action != .delete || canDelete else { return }' in recent
+direct146 = swift["TXDirectPurchaseHistoryEditor.swift"]
+assert 'TXDirectPurchaseHistoryEditor(order: order, request: request' in recent
+assert 'guard canDelete, let account' in recent
+card146 = recent.split("struct TXCompactPurchaseOrderCard: View", 1)[1].split("private struct TXCompactPurchaseOrderContent: View", 1)[0]
+prepare146 = card146.split("private func prepareDelete()", 1)[1].split("private func confirmDelete(", 1)[0]
+assert 'v47PurchasePlanDeletePreview' in prepare146
+assert 'v43SubmitPurchaseHistory' not in prepare146 and 'v47SubmitPurchasePlanDelete' not in prepare146
+assert card146.count(".sheet(") == 1 and card146.count(".alert(") == 1
+assert 'Button("确认删除", role: .destructive) { confirmDelete(value) }' in card146
+assert 'target.matches(orderID: order.id, date: order.date, snapshot: model.snapshot)' in card146
+assert 'model.cachedV33Allows("purchase_history_delete")' in card146
+assert 'model.cachedV33Allows("purchase_plan_delete")' in card146
+assert 'target.matches(snapshot)' in direct146
+assert 'request.matches(account: model.account?.username, bookID: model.selectedBookID)' in direct146
+assert '.sheet(' not in direct146
+assert 'v43SubmitPurchaseHistory' in direct146 and 'v52SubmitPurchaseItems' in direct146 and 'v51SubmitPlanEdit' in direct146
+assert (root.parent / "Tests" / "TXDirectPurchaseRouteTests.swift").exists()
 assert 'account == self.account && bookID == self.bookID' in purchase_details
 assert 'current.expected_row_version == original.expected_row_version' in purchase_details
 assert 'current.lines.map(\\.expected_row_version) == original.lines.map(\\.expected_row_version)' in purchase_details
