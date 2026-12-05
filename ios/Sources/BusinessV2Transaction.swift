@@ -186,12 +186,15 @@ enum TXBusinessV2Readback {
 struct TXBusinessV2QueuedIntent: Codable, Equatable {
     let scope: TXBusinessV2EditorScope
     let draft: TXBusinessV2LocalDraft
+    // Nil on older persisted intents: do not change their conflict semantics.
+    var automaticReferenceRebind: Bool? = nil
 }
 
 final class TXBusinessV2Outbox {
     static func requireV1Free(book: CloudBook, account: String, date: String, storeID: String) throws {
         let scope = TXBusinessV2EditorScope(account: account, book: book.id, date: date, storeID: storeID, storeName: "")
-        guard try TXBusinessV2Outbox().load(scope) == nil,
+        let outbox = try TXBusinessV2Outbox()
+        guard try outbox.load(scope) == nil, try outbox.queued(scope) == nil,
               try TXBillV3Outbox().load(scope) == nil,
               try TXBillPlanStore.load(scope) == nil,
               try TXBusinessV2DraftStore.load(scope) == nil else { throw BusinessAtomicError.locked }
@@ -267,8 +270,24 @@ final class TXBusinessV2Outbox {
         try queued(account: scope.account, book: scope.book).first { $0.scope.id == scope.id }
     }
 
+    private func transaction(_ work: () throws -> Void) throws {
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { throw BusinessAtomicError.persistence }
+        do {
+            try work()
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw BusinessAtomicError.persistence }
+        } catch {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            throw error
+        }
+    }
+
     func enqueue(_ intent: TXBusinessV2QueuedIntent) throws {
+        try transaction { try insertIntent(intent) }
+    }
+
+    private func insertIntent(_ intent: TXBusinessV2QueuedIntent) throws {
         let scope = intent.scope
+        guard UUID(uuidString: intent.draft.operationID) != nil else { throw BusinessAtomicError.invalidDraft }
         guard try load(scope) == nil else { throw BusinessAtomicError.locked }
         if let old = try queued(scope) {
             guard old == intent else { throw BusinessAtomicError.locked }
@@ -288,6 +307,10 @@ final class TXBusinessV2Outbox {
     }
 
     func removeQueued(_ intent: TXBusinessV2QueuedIntent, verified: Bool) throws {
+        try transaction { try deleteIntent(intent, verified: verified) }
+    }
+
+    private func deleteIntent(_ intent: TXBusinessV2QueuedIntent, verified: Bool) throws {
         guard try queued(intent.scope) == intent else { throw BusinessAtomicError.persistence }
         let reserved = try load(intent.scope)
         guard verified ? reserved != nil : reserved == nil else { throw BusinessAtomicError.locked }
@@ -299,7 +322,25 @@ final class TXBusinessV2Outbox {
         }
     }
 
+    /// Claim the original queued operation atomically. A cancelled or replaced
+    /// intent must never acquire a reservation or become a network write.
+    func reserveQueued(_ request: TXBusinessV2Immutable, intent: TXBusinessV2QueuedIntent) throws {
+        try transaction {
+            guard request.scope == intent.scope,
+                  request.prepared.proposal.draftID.lowercased() == intent.draft.operationID.lowercased(),
+                  try queued(intent.scope) == intent, try load(intent.scope) == nil else { throw BusinessAtomicError.locked }
+            try insertReservation(request)
+        }
+    }
+
     func reserve(_ request: TXBusinessV2Immutable) throws {
+        try transaction {
+            guard try queued(request.scope) == nil else { throw BusinessAtomicError.locked }
+            try insertReservation(request)
+        }
+    }
+
+    private func insertReservation(_ request: TXBusinessV2Immutable) throws {
         _ = try request.validated()
         let bytes = try JSONEncoder().encode(request)
         let stmt = try statement("INSERT INTO reserved(scope,payload) VALUES(?,?)")
