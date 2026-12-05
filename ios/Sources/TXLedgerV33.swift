@@ -1062,7 +1062,7 @@ struct TXLedgerV33Receipt: Codable {
         var key: String { table_name + "|" + sync_id }
     }
     let status: String
-    let feature: String
+    var feature: String
     let book_id: String
     let operation_id: String
     let date: String

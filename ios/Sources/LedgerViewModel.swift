@@ -433,10 +433,12 @@ final class LedgerViewModel: ObservableObject {
             records: Array(snapshot.records.values), events: Array(customerSnapshot.events.values))
         guard rebuilt == immutable.prepared else { throw BusinessAtomicError.cloudConflict }
         // Persist exact request before the only POST. Any failure is query-only.
+        let dated = try await v69WorkflowContext(token: token, lookup: false)
+        guard businessV2Scope(scope, token: token) else { throw BusinessAtomicError.scope }
         try TXBusinessV2DraftStore.save(draft, scope: scope)
         try outbox.reserve(immutable)
         let receipt = try await api.businessV2Commit(token: token, immutable: immutable,
-            book: book, account: user, capabilities: caps)
+            book: book, account: user, capabilities: caps, dated: dated)
         try await verifyBusinessV2(immutable, receipt: receipt, token: token)
     }
 
@@ -446,7 +448,9 @@ final class LedgerViewModel: ObservableObject {
               try TXBusinessV2Outbox().load(immutable.scope) == immutable else { throw BusinessAtomicError.scope }
         isBusinessCommitBusy = true
         defer { isBusinessCommitBusy = false }
-        guard let receipt = try await api.businessV2Operation(token: token, immutable: immutable) else {
+        let dated = try await v69WorkflowContext(token: token, lookup: true)
+        guard businessV2Scope(immutable.scope, token: token) else { throw BusinessAtomicError.scope }
+        guard let receipt = try await api.businessV2Operation(token: token, immutable: immutable, dated: dated) else {
             throw BusinessAtomicError.missingResult
         }
         try await verifyBusinessV2(immutable, receipt: receipt, token: token)
@@ -580,8 +584,10 @@ final class LedgerViewModel: ObservableObject {
               self.account?.username == user.username else {
             throw TXSettlementAtomicError.unavailable
         }
-        let receipt = try await api.settlementCommit(
-            token: token, prepared: prepared)
+        let dated = try await v69WorkflowContext(token: token, lookup: false)
+        guard self.accessToken == token, self.selectedBookID == book.id,
+              self.account?.username == user.username else { throw TXSettlementAtomicError.scope }
+        let receipt = try await api.settlementCommit(token: token, prepared: prepared, dated: dated)
         guard self.accessToken == token, self.selectedBookID == book.id,
               self.account?.username == user.username else {
             throw TXSettlementAtomicError.scope
@@ -599,8 +605,10 @@ final class LedgerViewModel: ObservableObject {
         else { throw TXSettlementAtomicError.scope }
         isSettlementCommitBusy = true
         defer { isSettlementCommitBusy = false }
-        let receipt = try await api.settlementOperation(
-            token: token, prepared: prepared)
+        let dated = try await v69WorkflowContext(token: token, lookup: true)
+        guard self.accessToken == token, self.selectedBookID == book.id,
+              self.account?.username == user.username else { throw TXSettlementAtomicError.scope }
+        let receipt = try await api.settlementOperation(token: token, prepared: prepared, dated: dated)
         guard self.accessToken == token, self.selectedBookID == book.id,
               self.account?.username == user.username else {
             throw TXSettlementAtomicError.scope
@@ -658,8 +666,10 @@ final class LedgerViewModel: ObservableObject {
               self.account?.username == account.username else {
             throw PurchaseAtomicError.unsupported
         }
-        let result = try await api.purchaseCommit(
-            token: token, proposal: proposal)
+        let dated = try await v69WorkflowContext(token: token, lookup: false)
+        guard self.accessToken == token, self.selectedBookID == book.id,
+              self.account?.username == account.username else { throw PurchaseAtomicError.scopeChanged }
+        let result = try await api.purchaseCommit(token: token, proposal: proposal, dated: dated)
         guard self.accessToken == token,
               self.selectedBookID == book.id,
               self.account?.username == account.username else {
@@ -681,8 +691,10 @@ final class LedgerViewModel: ObservableObject {
         }
         isPurchaseCommitBusy = true
         defer { isPurchaseCommitBusy = false }
-        let result = try await api.purchaseOperation(
-            token: token, proposal: proposal)
+        let dated = try await v69WorkflowContext(token: token, lookup: true)
+        guard self.accessToken == token, self.selectedBookID == book.id,
+              self.account?.username == account.username else { throw PurchaseAtomicError.scopeChanged }
+        let result = try await api.purchaseOperation(token: token, proposal: proposal, dated: dated)
         guard self.accessToken == token,
               self.selectedBookID == book.id,
               self.account?.username == account.username else {
@@ -1579,6 +1591,30 @@ extension LedgerViewModel {
               expectedScope == account + "|" + book else { throw TXDatedRulesError.scope }
         return .init(book_id: book, account: account, device_id: try CloudAPI.scopedDeviceID(account))
     }
+    private func v69WorkflowContext(token: String, lookup: Bool, daily: TXLedgerV33Proposal? = nil) async throws -> TXV69WorkflowContext? {
+        guard v69DedicatedTestBook else { return nil }
+        guard let name = account?.username, let book = selectedBookID, token == accessToken else {
+            throw TXDatedRulesError.scope
+        }
+        let key = name + "|" + book
+        let scope = try v69Scope(key)
+        if lookup { return .init(scope: scope, source: nil) }
+        guard try TXDatedRulesV69Store.load(scope) == nil else { throw TXDatedRulesError.pending }
+        let source = try await api.datedRuleSourceV69(token: token, scope: scope)
+        guard token == accessToken, try v69Scope(key) == scope,
+              source.status == "ACTIVE_TEST", source.write_enabled,
+              try TXDatedRulesV69Store.load(scope) == nil else { throw TXDatedRulesError.invalid }
+        var context = TXV69WorkflowContext(scope: scope, source: source)
+        if let daily {
+            let preview = try await api.datedDailyPreviewV69(token: token, scope: scope, date: daily.body.date)
+            guard token == accessToken, try v69Scope(key) == scope,
+                  try TXDatedRulesV69Store.load(scope) == nil, preview.matches(daily, source: source) else {
+                throw CloudAPIError(status: 409, message: "当前日结预览与营业日期规则不一致，请保留原录入并核对；未提交日结")
+            }
+            context.dailyPreview = preview
+        }
+        return context
+    }
     func v69RuleSource(expectedScope: String) async throws -> TXDatedRulesV69.Source {
         let scope = try v69Scope(expectedScope)
         guard let token = accessToken else { throw TXDatedRulesError.scope }
@@ -1595,7 +1631,7 @@ extension LedgerViewModel {
                        center: String, expectedScope: String) async throws {
         let scope = try v69Scope(expectedScope)
         guard !isBusy, !isLedgerV33Busy, !isCustomerBusy, !localWriteSyncBusy, !v33HasPending,
-              lastSyncAt != nil, errorMessage == nil else { throw TXDatedRulesError.pending }
+              localPendingCount == 0, lastSyncAt != nil, errorMessage == nil else { throw TXDatedRulesError.pending }
         let pending = try TXDatedRulesV69.Pending.make(source: source, scope: scope, date: date, percentages: percentages, center: center)
         try TXDatedRulesV69Store.reserve(pending, scope: scope)
         try await v69RuleDispatch(pending, scope: scope, expectedScope: expectedScope, send: true)
@@ -2654,10 +2690,22 @@ extension LedgerViewModel {
         let formalLifecycleReadbackOnly = recovering && ["business_linked_delete_v62", "business_linked_reentry_v62"].contains(p.feature) && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && selectedBook?.role == "OWNER"
         let storeStatusReadbackOnly = recovering && storeStatus && cap.scope == "formal" && TXFormalLedgerAccess.scopeMatches(cap.scope, book: selectedBook) && (selectedBook?.role == "OWNER" || selectedBook?.role == "EDITOR")
         guard stillScoped(), writeAllowed || storeStatusReadbackOnly || formalLifecycleReadbackOnly || partnerReadbackOnly || formalRuleReadbackOnly || formalCountsReadbackOnly || formalDetailsReadbackOnly || formalUnifiedReadbackOnly || formalLinkedEditReadbackOnly || formalPurchaseReadbackOnly || formalMasterCreateReadbackOnly || formalMasterEditReadbackOnly else { throw TXSettlementAtomicError.unavailable }
+        let datedFeature = v69DedicatedTestBook && ["daily", "purchase_pending_v63"].contains(p.feature)
+        if v69DedicatedTestBook && ["profit", "cutoff", "undo"].contains(p.feature) {
+            throw CloudAPIError(status: 409, message: "日期规则账本暂未开放旧版利润重算或周期结算")
+        }
+        if datedFeature && p.feature == "purchase_pending_v63",
+           p.body.pending_lines?.allSatisfy({ $0.action == "create" }) != true {
+            throw CloudAPIError(status: 409, message: "日期规则待采购暂只允许新增，原记录未修改")
+        }
+        let dated = datedFeature ? try await v69WorkflowContext(token: token, lookup: recovering,
+            daily: !recovering && p.feature == "daily" ? p : nil) : nil
+        guard stillScoped() else { throw TXSettlementAtomicError.scope }
         var receipt: TXLedgerV33Receipt?
         if recovering {
-            receipt = try await api.v33Operation(token: token, proposal: p)
+            receipt = try await api.v33Operation(token: token, proposal: p, dated: dated)
             guard stillScoped() else { throw TXSettlementAtomicError.scope }
+            if datedFeature && receipt == nil { return "原日期规则操作尚未查到，保留原请求，禁止自动重发" }
             if receipt == nil && (queryOnly || storedPlan != nil || p.body.finance_proof != nil || storeStatusReadbackOnly || formalMasterCreateReadbackOnly || formalRuleReadbackOnly || formalPurchaseReadbackOnly || ["business_linked_delete","business_linked_reentry","business_linked_delete_v62","business_linked_reentry_v62","business_metadata","business_counts_v57","business_details_v58","business_unified_v59","business_linked_edit_v61"].contains(p.feature)) {
                 return "原操作尚未查到，保留原请求；禁止自动重发"
             }
@@ -2753,8 +2801,8 @@ extension LedgerViewModel {
                 guard stillScoped(), currentCursor == p.body.expected_cursor else { throw TXSettlementAtomicError.stale }
             }
             do { receipt = try await api.v33Commit(token: token, proposal: p,
-                formalRules: p.feature == "profit_rules" && cap.scope == "formal") }
-            catch let error as CloudAPIError where [400, 403, 409, 422, 503].contains(error.status) {
+                formalRules: p.feature == "profit_rules" && cap.scope == "formal", dated: dated) }
+            catch let error as CloudAPIError where !datedFeature && [400, 403, 409, 422, 503].contains(error.status) {
                 // A definitive server rejection, followed by a lookup of the
                 // same operation, can unlock; do not unlock on network errors.
                 if stillScoped(), try await api.v33Operation(token: token, proposal: p) == nil {
