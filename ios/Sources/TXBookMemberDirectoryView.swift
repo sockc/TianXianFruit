@@ -73,6 +73,38 @@ enum TXMemberManagementPolicy {
         if result.contains("settlement.edit") { result.insert("settlement.view") }
         return result
     }
+    static let groups: [(title: String, keys: [String])] = [
+        ("首页与历史", ["home.business.view", "history.view", "stats.view", "report.view"]),
+        ("采购", ["purchase.view", "purchase.create", "purchase.edit", "purchase.delete",
+                  "purchase_activity.view", "purchase_plan.edit"]),
+        ("营业", ["business.view", "business.edit"]),
+        ("利润与结算", ["profit.view", "profit.edit", "settlement.view", "settlement.edit"]),
+        ("基础资料", ["basic.edit"])
+    ]
+
+    // Keep the displayed selection identical to the effective outgoing
+    // permission set. Removing a prerequisite removes its dependent edit.
+    static func setting(_ key: String, enabled: Bool, in values: Set<String>) -> Set<String> {
+        guard keys.contains(key) else { return values }
+        var result = values
+        if enabled {
+            result.insert(key)
+        } else {
+            result.remove(key)
+            switch key {
+            case "purchase.view":
+                result.subtract(["purchase.create", "purchase.edit", "purchase.delete"])
+            case "purchase.create", "purchase.edit":
+                result.subtract(["purchase.create", "purchase.edit"])
+            case "business.view": result.remove("business.edit")
+            case "profit.view": result.remove("profit.edit")
+            case "settlement.view": result.remove("settlement.edit")
+            default: break
+            }
+        }
+        return normalized(result)
+    }
+
     static func route(method: String, path: String) -> Bool {
         let p = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard p.count >= 6, Array(p.prefix(4)) == ["", "api", "v1", "books"],
@@ -140,6 +172,8 @@ struct TXBookMemberDirectoryView: View {
     @State private var target: TXBookMember?
     @State private var username = ""
     @State private var permissions = TXMemberManagementPolicy.readonly
+    @State private var editorMessage = ""
+    @State private var editorScope = ""
     @State private var confirmRemove = false
     @State private var removal: TXBookMember?
     private var canManage: Bool {
@@ -151,24 +185,58 @@ struct TXBookMemberDirectoryView: View {
         guard canManage, member.map(TXMemberManagementPolicy.editable) ?? true else { return }
         target = member
         username = member?.username ?? ""
-        permissions = member.map { Set($0.permissions) } ?? TXMemberManagementPolicy.readonly
+        permissions = TXMemberManagementPolicy.normalized(member.map { Set($0.permissions) } ?? TXMemberManagementPolicy.readonly)
+        editorMessage = ""; editorScope = scope
         editing = true
     }
-    private func submit(_ change: TXMemberManagementChange) async {
-        guard canManage, change.valid else { return }
+
+    private var editorChange: TXMemberManagementChange {
+        let values = TXMemberManagementPolicy.normalized(permissions)
+        return target.map { TXMemberManagementChange.update($0, values) } ??
+            .invite(username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), values)
+    }
+
+    private var canSubmitEditor: Bool {
+        editorScope == scope && canManage && editorChange.valid &&
+            editorChange.matchesBefore(members) &&
+            (target.map { Set($0.permissions) != permissions } ?? true)
+    }
+
+    private func submit(_ change: TXMemberManagementChange, fromEditor: Bool = false) async {
+        guard canManage, change.valid, change.matchesBefore(members),
+              !fromEditor || editorScope == scope else { return }
         let original = scope
         writing = true
+        editorMessage = ""
+        defer { writing = false }
+        var confirmed = false
         var result = "成员权限已更新并核对。"
         do {
             try await model.manageBookMemberV65(change, expectedScope: original)
+            confirmed = true
         } catch {
-            result = "操作未确认：请核对刷新后的成员列表，不要直接重复提交。 " + error.localizedDescription
+            result = "操作未确认：" + error.localizedDescription
         }
-        if scope == original {
-            await reload()
-            if scope == original { message = result + (loadedScope == original ? "" : " 成员列表读取失败。") }
+        guard scope == original else { return }
+        await reload()
+        guard scope == original else { return }
+        let readable = loadedScope == original
+        if confirmed {
+            if fromEditor { editing = false }
+        } else if readable && change.matchesAfter(members) {
+            // A lost response is not a verified receipt. Show only the
+            // freshly observed state, which already satisfies the request.
+            result = "已重新读取成员，当前权限符合本次设置；没有重复提交。"
+            if fromEditor { editing = false }
+        } else if readable && change.matchesBefore(members) {
+            result += " 已重新读取原成员状态，请核对后再决定是否提交。"
+        } else if readable {
+            result += " 原成员已变化，请关闭后重新选择。"
+        } else {
+            result += " 成员列表读取失败，请先刷新核对。"
         }
-        writing = false
+        message = result
+        if fromEditor && editing { editorMessage = result }
     }
     private var scope: String { (model.account?.username ?? "") + "|" + (model.selectedBookID ?? "") }
     private var accessKey: String { scope + "|" + String(model.isUsingCachedAuthorization) }
@@ -190,6 +258,20 @@ struct TXBookMemberDirectoryView: View {
             guard original == scope, requestID == id, !Task.isCancelled else { return }
             message = error.localizedDescription
         }
+    }
+
+    private func permissionGroup(_ index: Int) -> some View {
+        let group = TXMemberManagementPolicy.groups[index]
+        return Section(group.title) {
+            ForEach(group.keys, id: \.self) { key in
+                Toggle(TXMemberReadPolicy.label(key), isOn: Binding(
+                    get: { permissions.contains(key) },
+                    set: { value in
+                        permissions = TXMemberManagementPolicy.setting(key, enabled: value, in: permissions)
+                    }
+                ))
+            }
+        }.disabled(writing)
     }
 
     var body: some View {
@@ -234,36 +316,41 @@ struct TXBookMemberDirectoryView: View {
         .sheet(isPresented: $editing) {
             NavigationView {
                 Form {
-                    if target == nil {
-                        TextField("已注册的账号", text: $username)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } else {
-                        Text(target?.username ?? "")
-                    }
-                    Section("权限") {
+                    Section("成员") {
+                        if target == nil {
+                            TextField("已注册的账号", text: $username)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        } else {
+                            Text(target?.username ?? "")
+                        }
+                    }.disabled(writing)
+                    Section("快捷选择") {
                         Button("全部普通成员权限") { permissions = TXMemberManagementPolicy.keys }
                         Button("仅查看") { permissions = TXMemberManagementPolicy.readonly }
-                        ForEach(TXMemberManagementPolicy.keys.sorted(), id: \.self) { key in
-                            Toggle(TXMemberReadPolicy.label(key), isOn: Binding(
-                                get: { permissions.contains(key) },
-                                set: { value in if value { permissions.insert(key) } else { permissions.remove(key) } }
-                            ))
+                    }.disabled(writing)
+                    ForEach(Array(TXMemberManagementPolicy.groups.indices), id: \.self) { index in
+                        permissionGroup(index)
+                    }
+                    Text("权限依赖自动联动；关闭查看时会同时关闭相关编辑权限。")
+                        .font(.caption).foregroundColor(.secondary)
+                    Section {
+                        Button(target == nil ? "邀请成员" : "保存权限") {
+                            guard canSubmitEditor else { return }
+                            let change = editorChange
+                            Task { await submit(change, fromEditor: true) }
+                        }.disabled(!canSubmitEditor)
+                        if writing { ProgressView("正在确认成员权限") }
+                        if !editorMessage.isEmpty {
+                            Text(editorMessage).font(.caption).foregroundColor(.orange)
+                        }
+                        if !writing && loadedScope != scope {
+                            Button("重新读取成员") { Task { await reload() } }.disabled(loading)
                         }
                     }
-                    Text("部分编辑权限自动包含对应查看权限；采购新增和修改成组授权。")
-                        .font(.caption).foregroundColor(.secondary)
-                    Button("确认提交") {
-                        let values = TXMemberManagementPolicy.normalized(permissions)
-                        let change = target.map { TXMemberManagementChange.update($0, values) } ??
-                            .invite(username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), values)
-                        guard canManage, change.valid else { return }
-                        editing = false
-                        Task { await submit(change) }
-                    }.disabled(!canManage || (target == nil && username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
                 .navigationTitle(target == nil ? "邀请成员" : "修改成员权限")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } } }
-            }.navigationViewStyle(.stack)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false }.disabled(writing) } }
+            }.navigationViewStyle(.stack).interactiveDismissDisabled(writing)
         }
         .confirmationDialog("确认移除账本成员？", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("确认移除", role: .destructive) {
@@ -272,7 +359,10 @@ struct TXBookMemberDirectoryView: View {
             }
             Button("取消", role: .cancel) { removal = nil }
         } message: { Text("移除后该账号不再拥有本账本的成员权限，不删除历史账目。") }
-        .onChange(of: accessKey) { _ in editing = false; confirmRemove = false; removal = nil; manageScope = "" }
+        .onChange(of: accessKey) { _ in
+            editing = false; confirmRemove = false; removal = nil
+            manageScope = ""; editorScope = ""; editorMessage = ""
+        }
         .navigationTitle("账本成员")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: accessKey) { await reload() }

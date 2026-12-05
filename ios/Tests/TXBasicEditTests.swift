@@ -2,6 +2,22 @@ import XCTest
 @testable import TianXianFruit
 
 final class TXBasicEditTests: XCTestCase {
+    func testOnlyLifecycleOrIdentityChangesRequireExtraConfirmation() {
+        let row = SyncEvent(tableName: "fruit", syncId: "a", rowVersion: 2,
+            operation: "UPSERT", payload: ["name": .string("红提"), "enabled": .number(1)])
+        let regular = TXBasicEdit(table: "fruit", sync_id: "a", expected_row_version: 2,
+            name: "青提", default_unit: "件", enabled: 1)
+        XCTAssertFalse(regular.requiresExplicitConfirmation(original: row))
+        var disabled = regular; disabled.enabled = 0
+        XCTAssertTrue(disabled.requiresExplicitConfirmation(original: row))
+        let person = TXBasicEdit(table: "partner", sync_id: "p", expected_row_version: 1, name: "新姓名")
+        XCTAssertTrue(person.requiresExplicitConfirmation(original: row))
+        var store = TXBasicEdit(table: "store", sync_id: "s", expected_row_version: 1, name: "位置")
+        XCTAssertFalse(store.requiresExplicitConfirmation(original: row))
+        store.enabled = 0
+        XCTAssertTrue(store.requiresExplicitConfirmation(original: row))
+    }
+
     func testProductEditAndReadback() {
         let p = TXBasicEdit(table: "fruit", sync_id: "a", expected_row_version: 2, name: "红提", default_unit: "件", enabled: 0)
         XCTAssertTrue(p.valid)

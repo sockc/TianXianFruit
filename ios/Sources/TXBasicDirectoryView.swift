@@ -215,6 +215,16 @@ struct TXBasicDirectoryView: View {
         if kind == .partner { partnerName = ""; partnerSaveError = ""; addingPartner = true; return }
         let event = SyncEvent(tableName: kind.rawValue, syncId: UUID().uuidString.lowercased(),
             rowVersion: 0, operation: "UPSERT", payload: ["default_unit": .string("件"), "enabled": .number(1)])
+        basicSaveError = ""
+        selected = TXBasicEditorSelection(event: event, scope: scope)
+    }
+
+    private func openExisting(_ event: SyncEvent) {
+        guard editable, !savingBasic, event.rowVersion > 0,
+              event.payload["name"]?.text != "总价",
+              model.snapshot.records[event.logicalKey]?.rowVersion == event.rowVersion,
+              kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1 else { return }
+        basicSaveError = ""
         selected = TXBasicEditorSelection(event: event, scope: scope)
     }
 
@@ -287,12 +297,13 @@ struct TXBasicDirectoryView: View {
         }
     }
 
-    @ViewBuilder private func directoryRow(_ row: TXBasicDirectoryEntry) -> some View {
+    @ViewBuilder private func directoryRow(_ row: TXBasicDirectoryEntry, editable: Bool,
+                                            canDelete: Bool, canExit: Bool) -> some View {
         if let event = model.snapshot.records[kind.rawValue + "|" + row.id] {
             TXBasicDirectoryRowView(kind: kind, entry: row, event: event,
                 editable: editable && event.rowVersion > 0 && row.name != "总价" &&
                     (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1)) {
-                selected = TXBasicEditorSelection(event: event, scope: scope)
+                openExisting(event)
             }
             .contextMenu {
                 if canExit && TXFundDataAdapter.number(event.payload["enabled"]) == 1 {
@@ -302,7 +313,7 @@ struct TXBasicDirectoryView: View {
                 }
                 if editable && event.rowVersion > 0 && row.name != "总价" &&
                     (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
-                    Button { selected = TXBasicEditorSelection(event: event, scope: scope) } label: {
+                    Button { openExisting(event) } label: {
                         Label("修改", systemImage: "pencil")
                     }
                 }
@@ -325,7 +336,7 @@ struct TXBasicDirectoryView: View {
                 if editable && event.rowVersion > 0 && row.name != "总价" &&
                     (kind != .partner || TXFundDataAdapter.number(event.payload["enabled"]) == 1) {
                     Button {
-                        selected = TXBasicEditorSelection(event: event, scope: scope)
+                        openExisting(event)
                     } label: { Label("编辑", systemImage: "pencil") }.tint(TXTheme.primary)
                 }
             }
@@ -335,11 +346,17 @@ struct TXBasicDirectoryView: View {
     }
 
     private var directoryList: some View {
-        List {
+        let visible = rows
+        let editingAllowed = editable && !savingBasic
+        let deletionAllowed = canDelete && !savingBasic
+        let exitAllowed = canExit && !savingBasic
+        return List {
             statusSection
-            Section("共 \(rows.count) 条") {
-                if rows.isEmpty { Text("没有匹配资料").foregroundColor(.secondary) }
-                ForEach(rows) { row in directoryRow(row) }
+            Section("共 \(visible.count) 条") {
+                if visible.isEmpty { Text("没有匹配资料").foregroundColor(.secondary) }
+                ForEach(visible) { row in
+                    directoryRow(row, editable: editingAllowed, canDelete: deletionAllowed, canExit: exitAllowed)
+                }
             }
         }
     }
@@ -354,7 +371,7 @@ struct TXBasicDirectoryView: View {
             let result = await model.v36SubmitBasic(edit, expectedScope: original)
             guard original == scope else { return }
             message = result
-            if result == TXLedgerV33Proposal.localSavedMessage || result == "服务端提交成功，已同步核对全部变更记录" {
+            if TXHistorySaveOutcome.canClose(result) {
                 selected = nil
             } else {
                 // If the exact request has been persisted, do not leave an
@@ -367,10 +384,13 @@ struct TXBasicDirectoryView: View {
     }
 
     private func delete(_ selection: TXBasicEditorSelection) {
-        guard canDelete, selection.scope == scope else { return }
+        guard canDelete, !savingBasic, selection.scope == scope,
+              model.snapshot.records[selection.event.logicalKey]?.rowVersion == selection.event.rowVersion else { return }
+        savingBasic = true
         let target = TXManagementDelete(table: selection.event.tableName,
             sync_id: selection.event.syncId, expected_row_version: selection.event.rowVersion)
         Task {
+            defer { savingBasic = false }
             let result = await model.v42SubmitManagement(delete: target, expectedScope: selection.scope)
             guard selection.scope == scope else { return }
             message = result
@@ -412,7 +432,7 @@ struct TXBasicDirectoryView: View {
             .sheet(isPresented: $addingPartner) {
                 NavigationView {
                     Form {
-                        TextField("合伙人姓名", text: $partnerName)
+                        TextField("合伙人姓名", text: $partnerName).disabled(savingBasic)
                         if !partnerSaveError.isEmpty { Text(partnerSaveError).font(.caption).foregroundColor(.orange) }
                         Button("保存") {
                             guard canCreatePartner, !savingBasic else { return }
@@ -427,15 +447,14 @@ struct TXBasicDirectoryView: View {
                                 let result = await model.v42SubmitLifecycle(partner: value, expectedScope: original)
                                 guard original == scope else { return }
                                 message = result
-                                if result == TXLedgerV33Proposal.localSavedMessage ||
-                                    result == "服务端提交成功，已同步核对全部变更记录" { addingPartner = false }
+                                if TXHistorySaveOutcome.canClose(result) { addingPartner = false }
                                 else { partnerSaveError = result }
                                 await verifyAccess()
                             }
                         }.disabled(partnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canCreatePartner || savingBasic)
                     }.navigationTitle("新增合伙人")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false } } }
-                }.navigationViewStyle(.stack)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { addingPartner = false }.disabled(savingBasic) } }
+                }.navigationViewStyle(.stack).interactiveDismissDisabled(savingBasic)
             }
             .sheet(item: $exitSource) { source in
                 TXPartnerExitEditorV63(source: source).environmentObject(model)

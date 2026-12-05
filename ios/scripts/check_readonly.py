@@ -1570,3 +1570,17 @@ assert 'api.businessV2Capabilities' in checked146 and 'guard rebuilt == immutabl
 assert checked146.index('try outbox.reserve(immutable)') < checked146.index('api.businessV2Commit') < checked146.index('try await verifyBusinessV2')
 assert 'submitBusinessV2Checked(immutable, draft: draft, forceFull: true)' in vm146
 print('Build 146 ordinary business queue incremental preflight with fresh authorization PASS')
+
+# Build 146: directory routine saves and honest scoped online member management.
+assert 'value.requiresExplicitConfirmation(original: selection.event)' in swift['TXBasicRecordEditor.swift']
+assert 'else { onSave(value) }' in swift['TXBasicRecordEditor.swift']
+assert 'openExisting(event)' in swift['TXBasicDirectoryView.swift']
+assert 'let editingAllowed = editable && !savingBasic' in swift['TXBasicDirectoryView.swift']
+member146 = swift['TXBookMemberDirectoryView.swift']
+assert 'change.matchesBefore(members)' in member146
+assert 'try await model.manageBookMemberV65(change, expectedScope: original)' in member146
+assert 'readable && change.matchesAfter(members)' in member146
+assert 'Task { await submit(change, fromEditor: true) }' in member146
+assert '.interactiveDismissDisabled(writing)' in member146
+assert 'TXMemberManagementPolicy.setting(key, enabled: value, in: permissions)' in member146
+print('Build 146 direct routine directory save and member scope/readback UI PASS')

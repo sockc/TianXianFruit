@@ -36,6 +36,19 @@ struct TXBasicEdit: Codable, Equatable {
         return original == Double(wanted) ? nil : wanted
     }
     var isCreation: Bool { expected_row_version == 0 }
+
+    /// Routine saves need no second UI confirmation. Keep explicit
+    /// confirmation for renames of historical identities and status changes.
+    func requiresExplicitConfirmation(original: SyncEvent) -> Bool {
+        guard !isCreation else { return false }
+        if table == "partner" { return true }
+        if table == "store" { return enabled != nil }
+        if table == "fruit" {
+            return TXFundDataAdapter.number(original.payload["enabled"]) != enabled.map { Double($0) }
+        }
+        return true
+    }
+
     var valid: Bool {
         guard expected_row_version >= 0, (!isCreation || UUID(uuidString: sync_id) != nil), !sync_id.isEmpty, !name.isEmpty, name.count <= 80,
               name == name.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
@@ -177,9 +190,14 @@ struct TXBasicRecordEditor: View {
                     } else {
                         Text("改名须经服务器核对身份及历史归属；符合条件时保留旧姓名关联及原编号，不修改历史资金记录。").font(.caption).foregroundColor(.secondary)
                     }
-                }
+                }.disabled(saving)
                 Section {
-                    Button("保存") { confirm = true }.disabled(!proposal.valid || saving)
+                    Button("保存") {
+                        let value = proposal
+                        guard value.valid, !saving else { return }
+                        if value.requiresExplicitConfirmation(original: selection.event) { confirm = true }
+                        else { onSave(value) }
+                    }.disabled(!proposal.valid || saving)
                     if saving { ProgressView("正在保存") }
                     if !saveError.isEmpty { Text(saveError).font(.caption).foregroundColor(.orange) }
                     if !proposal.valid { Text("请检查名称、单位或位置资料格式。").font(.caption).foregroundColor(.orange) }

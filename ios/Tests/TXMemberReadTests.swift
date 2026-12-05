@@ -1,6 +1,23 @@
 import XCTest
 @testable import TianXianFruit
 final class TXMemberReadTests: XCTestCase {
+    func testPermissionGroupsAndToggleDependencies() {
+        typealias Policy = TXMemberManagementPolicy
+        let grouped = Policy.groups.flatMap { $0.keys }
+        XCTAssertEqual(Set(grouped), Policy.keys)
+        XCTAssertEqual(grouped.count, Policy.keys.count)
+        XCTAssertEqual(Policy.setting("purchase.create", enabled: true, in: []),
+            ["purchase.view", "purchase.create", "purchase.edit"])
+        XCTAssertEqual(Policy.setting("purchase.edit", enabled: false,
+            in: ["purchase.view", "purchase.create", "purchase.edit"]), ["purchase.view"])
+        XCTAssertEqual(Policy.setting("purchase.view", enabled: false,
+            in: ["purchase.view", "purchase.create", "purchase.edit", "purchase.delete", "business.view"]),
+            ["business.view"])
+        XCTAssertEqual(Policy.setting("settlement.view", enabled: false,
+            in: ["settlement.view", "settlement.edit"]), [])
+        XCTAssertEqual(Policy.setting("member.manage", enabled: true, in: []), [])
+    }
+
     func testV65MemberRouteIsExact() {
         let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         let p = "/api/v1/books/" + id + "/members"
