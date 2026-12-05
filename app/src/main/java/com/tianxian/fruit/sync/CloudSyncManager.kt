@@ -1926,7 +1926,8 @@ class CloudSyncManager(
         val current = requireSession()
         val scope = v69DailyScope(book, current)
         v69DailySameScope(book, scope)
-        check(v69DailyPrefs.getString(scope.key, null) == null) { "存在原日结操作待核对，禁止创建新操作" }
+        check(v69DailyPrefs.getString(scope.key, null) == null &&
+            v69DailyPrefs.getString(scope.key + ".workflow", null) == null) { "存在原业务操作待核对，禁止创建新日结" }
         // Repeat the full amount projection, not just the ratio or digest.
         val fresh = readV69DatedBook(book, consent.date, V69ReadOnlyPolicy.Kind.DAILY)
         v69DailySameScope(book, scope)
@@ -2020,6 +2021,151 @@ class CloudSyncManager(
             "云端原记录已核对，但本机锁未可靠清除；请查询原操作"
         }
         return "日结已生成，原财务记录逐项回读一致；实际转账仍需另行登记"
+    }
+
+    private fun v69WorkAuthorize(book: LedgerBook): V69DailyRequest.Scope {
+        val original = v69DailyScope(book, requireSession())
+        val current = verifyLogin()
+        check(v69DailyScope(book, current) == original) { "账号已切换" }
+        val live = listCloudBooks().singleOrNull { it.id == book.id }
+        check(live != null && V69ReadOnlyPolicy.isDedicated(live.name) &&
+            live.role == "OWNER" && live.ownerUsername.equals(original.account, ignoreCase = true)) { "专用账本所有者权限不足" }
+        registerDevice(current)
+        v69DailySameScope(book, original)
+        return original
+    }
+
+    private fun v69WorkCall(book: LedgerBook, scope: V69DailyRequest.Scope, path: String, body: JSONObject): JSONObject {
+        v69DailySameScope(book, scope)
+        val result = requestJson(scope.server, "POST", "/api/v1/profit-rules-v69/test/" + path,
+            body, requireSession().token) as JSONObject
+        v69DailySameScope(book, scope)
+        return result
+    }
+
+    private fun v69WorkBody(scope: V69DailyRequest.Scope, date: String) = JSONObject()
+        .put("book_id", scope.book).put("account", scope.account).put("device_id", scope.device).put("date", date)
+
+    private fun v69WorkContext(book: LedgerBook, scope: V69DailyRequest.Scope, date: String): JSONObject {
+        check(V69ReadOnlyPolicy.validDay(date))
+        val r = v69WorkCall(book, scope, "android/context", v69WorkBody(scope,date))
+        check(r.getString("book_id") == scope.book && r.getString("date") == date &&
+            V69ReadOnlyPolicy.hash(r.getString("context_hash")) && V69ReadOnlyPolicy.hash(r.getString("schedule_digest"))) { "业务资料作用域不一致" }
+        return r
+    }
+
+    @Synchronized
+    fun readV69WorkContext(book: LedgerBook, date: String): JSONObject {
+        return v69WorkContext(book, v69WorkAuthorize(book), date)
+    }
+
+    fun v69WorkPending(book: LedgerBook): String? {
+        val scope = v69DailyScope(book, requireSession())
+        val raw = v69DailyPrefs.getString(scope.key + ".workflow", null) ?: return null
+        val proof = V69PreparedWorkflow.decode(raw,scope)
+        return proof.date + " · " + proof.label
+    }
+
+    @Synchronized
+    fun prepareV69Work(book: LedgerBook, date: String, contextHash: String, intent: JSONObject): V69PreparedWorkflow {
+        val scope = v69WorkAuthorize(book)
+        check(v69DailyPrefs.getString(scope.key,null) == null && v69DailyPrefs.getString(scope.key+".workflow",null) == null) {
+            "原业务操作尚待核对"
+        }
+        check(V69ReadOnlyPolicy.validDay(date) && V69ReadOnlyPolicy.hash(contextHash))
+        val operation = java.util.UUID.randomUUID().toString()
+        val raw = v69WorkCall(book,scope,"android/prepare",v69WorkBody(scope,date)
+            .put("operation_id",operation).put("expected_context_hash",contextHash).put("intent",intent))
+        val p = V69PreparedWorkflow.create(raw,scope)
+        check(p.date == date && p.operationId == operation && p.contextHash == contextHash &&
+            p.kind == (if (intent.getString("kind") == "complete_plan") "purchase" else intent.getString("kind"))) {
+            "准备请求与原录入不一致"
+        }
+        return p
+    }
+
+    @Synchronized
+    fun submitV69Work(book: LedgerBook, prepared: V69PreparedWorkflow): String {
+        val scope = v69WorkAuthorize(book)
+        val key = scope.key + ".workflow"
+        check(prepared.scope == scope && v69DailyPrefs.getString(scope.key,null) == null &&
+            v69DailyPrefs.getString(key,null) == null) { "原操作待核对，禁止创建新请求" }
+        val ctx = v69WorkContext(book,scope,prepared.date)
+        check(ctx.getBoolean("write_enabled") && ctx.getString("context_hash") == prepared.contextHash) {
+            "原预览来源已变化，请重新核对"
+        }
+        val raw = prepared.encode()
+        check(v69DailyPrefs.edit().putString(key,raw).commit() && v69DailyPrefs.getString(key,null) == raw) {
+            "原业务请求未可靠保存，已取消"
+        }
+        return dispatchV69Work(book,scope,prepared,true)
+    }
+
+    @Synchronized
+    fun recoverV69Work(book: LedgerBook, resend: Boolean = false): String {
+        val scope = v69WorkAuthorize(book)
+        val raw = v69DailyPrefs.getString(scope.key + ".workflow",null) ?: return "没有待核对业务操作"
+        val proof = V69PreparedWorkflow.decode(raw,scope)
+        return dispatchV69Work(book,scope,proof,resend)
+    }
+
+    private fun dispatchV69Work(book: LedgerBook, scope: V69DailyRequest.Scope, proof: V69PreparedWorkflow, send: Boolean): String {
+        val key = scope.key + ".workflow"
+        val raw = proof.encode()
+        check(v69DailyPrefs.getString(key,null) == raw) { "原业务请求锁已改变" }
+        fun lookup(): JSONObject? = try {
+            v69WorkCall(book,scope,proof.kind + "/operations/lookup",proof.wire())
+        } catch (e: CloudApiException) { if (e.statusCode == 404) null else throw e }
+        var receipt = lookup()
+        if (receipt == null) {
+            if (!send) return "原回执尚未查到；已保留原请求，禁止创建新操作"
+            val ctx = v69WorkContext(book,scope,proof.date)
+            check(ctx.getBoolean("write_enabled") && ctx.getString("context_hash") == proof.contextHash) {
+                "原录入来源已变化，禁止重试；保留原操作供核对"
+            }
+            // All writes go through the existing exact original V69 protocol.
+            // Never regenerate the UUID, calculate a new digest, or use sync/push.
+            v69WorkCall(book,scope,proof.kind + "/commit",proof.wire())
+            receipt = lookup() ?: error("原回执尚未核对，已保留原操作")
+        }
+        val checked = v69WorkCall(book,scope,"android/verify",JSONObject().put("kind",proof.kind).put("wire",proof.wire()))
+        val expected = proof.validateReceipt(receipt,checked)
+        // Independently read the precise original ledger events (not current
+        // mutable records). The server has also checked the customer stream.
+        var cursor = proof.cursor
+        var reached = false
+        val found = mutableSetOf<Triple<String,String,Long>>()
+        for (pageIndex in 0 until 40) {
+            v69DailySameScope(book,scope)
+            val query = "?book_id=" + URLEncoder.encode(book.id,"UTF-8") + "&since=" + cursor + "&limit=500"
+            val page = requestJson(scope.server,"GET","/api/v1/sync/pull"+query,null,requireSession().token) as JSONObject
+            check(page.getString("book_id") == scope.book)
+            val list = page.getJSONArray("events")
+            check(list.length() <= 500)
+            var previous = cursor
+            for (i in 0 until list.length()) {
+                val e = list.getJSONObject(i)
+                val c = V69DailyEvidence.exactLong(e.get("cursor"))
+                check(c > previous); previous = c
+                val id = Triple(e.getString("table_name"),e.getString("sync_id"),V69DailyEvidence.exactLong(e.get("row_version")))
+                if (id in expected.events && c <= expected.cursor) {
+                    check(e.getString("operation") == "UPSERT" && expected.events[id] == c && found.add(id)) { "原事件版本或游标不一致" }
+                }
+            }
+            val next = V69DailyEvidence.exactLong(page.get("next_cursor"))
+            check(next == previous)
+            if (next >= expected.cursor) { reached = true; break }
+            check(next > cursor && page.getBoolean("has_more"))
+            cursor = next
+        }
+        check(reached && found == expected.events.keys) { "原业务事件尚未完整回读；保留原操作" }
+        v69DailySameScope(book,scope)
+        check(v69DailyPrefs.getString(key,null) == raw)
+        check(v69DailyPrefs.edit().putString(key+".verified."+proof.operationId,
+            JSONObject().put("proof",raw).put("verified",checked).toString()).remove(key).commit()) {
+            "原业务已核对，但本机锁未可靠清除"
+        }
+        return proof.label + "已提交，原回执及事件核对一致"
     }
 
     fun downloadCloudBook(

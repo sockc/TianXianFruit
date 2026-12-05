@@ -25,6 +25,7 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
     var busy by remember(book.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var pending by remember(book.id) { mutableStateOf<String?>(null) }
+    var pendingWork by remember(book.id) { mutableStateOf<String?>(null) }
     var journalReady by remember(book.id) { mutableStateOf(false) }
     var notice by remember(book.id) { mutableStateOf("") }
     var confirm by remember(book.id) { mutableStateOf<V69ReadOnlyPolicy.Readout?>(null) }
@@ -32,7 +33,11 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
     val scope = rememberCoroutineScope()
     fun reloadJournal() {
         journalReady = false
-        try { pending = cloud.v69DailyPending(book); journalReady = true }
+        try {
+            pending = cloud.v69DailyPending(book)
+            pendingWork = cloud.v69WorkPending(book)
+            journalReady = true
+        }
         catch (e: Exception) { error = e.message ?: "原操作存储无法核对" }
     }
     LaunchedEffect(book.id) { reloadJournal() }
@@ -81,11 +86,13 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                     }
                 }
                 Text(book.name, style = MaterialTheme.typography.titleMedium)
-                Text("专用测试账本 · 支持在线预览并首次生成日结。旧版采购、营业、通用同步上传和实际转账登记仍关闭；禁止重写历史账务。",
+                Text("专用测试账本 · 新增采购、计划采购、营业、日结及实际转账使用新版原子协议。禁止旧通用同步及历史重写。",
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = date, onValueChange = { date = it; result = null; error = "" },
                     label = { Text("营业日期 YYYY-MM-DD") }, singleLine = true,
                     enabled = !busy, modifier = Modifier.fillMaxWidth())
+                V69WorkflowPanel(book,date,cloud,busy,journalReady,pending,pendingWork,
+                    onBusy = { busy = it }, onChanged = { result = null; reloadJournal() })
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { read(V69ReadOnlyPolicy.Kind.RULES) }, enabled = !busy && V69ReadOnlyPolicy.validDay(date)) { Text("利润规则") }
                     OutlinedButton(onClick = { read(V69ReadOnlyPolicy.Kind.DAILY) }, enabled = !busy && V69ReadOnlyPolicy.validDay(date)) { Text("日结预览") }
@@ -124,7 +131,7 @@ fun V69ReadOnlyScreen(book: LedgerBook, books: List<LedgerBook>, cloud: CloudSyn
                         if (p.transfers.isEmpty()) Text("无转账需求")
                         p.transfers.forEach { V69ReadLine(name(it.from) + " → " + name(it.to), it.amount) }
                         Text("来源游标：" + p.cursor, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { confirm = r }, enabled = !busy && journalReady && pending == null,
+                        Button(onClick = { confirm = r }, enabled = !busy && journalReady && pending == null && pendingWork == null,
                             modifier = Modifier.fillMaxWidth()) { Text("生成并保存当日结算") }
                     }
                     r.balance?.let { b ->
