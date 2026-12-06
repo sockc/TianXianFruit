@@ -25,9 +25,25 @@ enum TXDirectPurchaseRoute {
         }
         return classify(activities.map { $0.payload["purchase_type"]?.text ?? "" })
     }
-    static func editor(kind: Kind?, history: Bool, items: Bool, plan: Bool) -> Editor? {
+    // Prefer a simple amount/quantity edit only if the known local evidence
+    // has no downstream dependency, or the existing finance-proof path is
+    // authorized. This is UI routing, not authorization to write.
+    static func preferSimpleHistory(date: String, snapshot: ReadOnlySnapshot, financeProofAllowed: Bool) -> Bool {
+        if financeProofAllowed { return true }
+        let linkedTables: Set<String> = ["inventory_snapshot", "store_daily_record", "profit_distribution",
+            "daily_cash_settlement", "settlement_partner", "settlement_transfer"]
+        return !snapshot.records.values.contains { row in
+            guard !row.isDeletion, linkedTables.contains(row.tableName) else { return false }
+            guard let day = row.payload["date"]?.text, !day.isEmpty else { return true }
+            return day >= date
+        }
+    }
+    static func editor(kind: Kind?, history: Bool, items: Bool, plan: Bool,
+                       preferHistory: Bool = false) -> Editor? {
         switch kind {
-        case .temporary: return items ? .items : (history ? .history : nil)
+        case .temporary:
+            if preferHistory && history { return .history }
+            return items ? .items : (history ? .history : nil)
         case .planned: return plan ? .planned : nil
         case nil: return nil
         }
@@ -128,7 +144,9 @@ struct TXDirectPurchaseHistoryEditor: View {
         let historyAllowed = model.cachedV33Allows("purchase_history") && history != nil
         let itemsAllowed = (independent || stock) && items != nil
         let defaultRoute = TXDirectPurchaseRoute.editor(kind: kind, history: historyAllowed,
-            items: itemsAllowed, plan: model.cachedV33Allows("purchase_plan_edit"))
+            items: itemsAllowed, plan: model.cachedV33Allows("purchase_plan_edit"),
+            preferHistory: TXDirectPurchaseRoute.preferSimpleHistory(date: order.date, snapshot: model.snapshot,
+                financeProofAllowed: model.cachedPurchaseFinanceV64("purchase_history")))
         let route: TXDirectPurchaseRoute.Editor?
         if kind == .temporary, preferred == .history, historyAllowed { route = .history }
         else if kind == .temporary, preferred == .items, itemsAllowed { route = .items }
