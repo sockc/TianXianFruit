@@ -127,19 +127,22 @@ internal fun CustomerLocationHistoryContent(
     val reportState = remember(ownRows, sessions, selectedDate, storeId, selectedPlatform) {
         mutableStateOf<LocationHistoryAnalysis?>(null)
     }
+    var smartDone by remember(reportState) { mutableStateOf(false) }
     LaunchedEffect(reportState) {
         reportState.value = withContext(Dispatchers.Default) {
             CustomerLocationHistoryAnalyzer.analyze(
                 ownRows, sessions, selectedDate, storeId, selectedPlatform.name
             )
         }
+        smartDone = true
     }
-    val report = reportState.value
+    val report = if (compareMode == LocationCompareMode.SMART) reportState.value else null
     val customState = remember(ownRows, sessions, storeId, selectedDate,
         selectedPlatform, compareMode, referenceDate, currentStart, currentEnd,
         referenceStart, referenceEnd, comparisonCount) {
         mutableStateOf<LocationManualResult?>(null)
     }
+    var customDone by remember(customState) { mutableStateOf(false) }
     LaunchedEffect(customState) {
         if (compareMode != LocationCompareMode.SMART) {
             customState.value = withContext(Dispatchers.Default) {
@@ -150,8 +153,10 @@ internal fun CustomerLocationHistoryContent(
                         comparisonCount))
             }
         }
+        customDone = true
     }
     val customReport = customState.value
+    val comparisonLoading = if (compareMode == LocationCompareMode.SMART) !smartDone else !customDone
     var hourlyAmount by remember { mutableStateOf(false) }
     var selectedHour by remember(storeId, selectedDate) { mutableIntStateOf(19) }
     var expandedHour by remember(storeId, selectedDate) { mutableStateOf(false) }
@@ -316,7 +321,9 @@ internal fun CustomerLocationHistoryContent(
                             "；已单独列示，不计入该位置的历史比较。",
                             color = locationOrange, style = MaterialTheme.typography.labelSmall)
                     }
-                    if (customReport != null) {
+                    if (comparisonLoading) {
+                        Text("正在计算所选位置及日期的对比…", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    } else if (customReport != null) {
                         customReport.warnings.forEach { note ->
                             Text(note, color = locationOrange,
                                 style = MaterialTheme.typography.labelSmall)
@@ -349,7 +356,7 @@ internal fun CustomerLocationHistoryContent(
                 selectedPlatform = selectedPlatform
             )
         }
-        item {
+        if (!comparisonLoading) item {
             val current = report?.current
             val manual = customReport
             val amountNow = if (manual != null) manual.currentAmount else current?.takeIf { it.observed }?.amount
@@ -396,7 +403,7 @@ internal fun CustomerLocationHistoryContent(
                 }
             }
         }
-        if (customReport == null) item {
+        if (!comparisonLoading && compareMode == LocationCompareMode.SMART) item {
             val period = report?.period
             Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {

@@ -1676,6 +1676,7 @@ private fun CustomerPaymentRecordsContent(
     var selectedBatchKeys by remember { mutableStateOf(emptySet<String>()) }
     var batchSaveError by remember { mutableStateOf(false) }
 
+    var pageSize by remember(filter) { mutableIntStateOf(200) }
     val paymentsState = remember(records) { mutableStateOf<List<CustomerPaymentRecord>?>(null) }
     LaunchedEffect(paymentsState) {
         paymentsState.value = withContext(Dispatchers.Default) {
@@ -1693,6 +1694,7 @@ private fun CustomerPaymentRecordsContent(
                         }
                 )
         }
+    }
 
     val payments = paymentsState.value
     if (payments == null) {
@@ -1728,13 +1730,13 @@ private fun CustomerPaymentRecordsContent(
                 }
             }
         }
+    }
 
     val visible = visibleState.value
     if (visible == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
-    var pageSize by remember(records, filter) { mutableIntStateOf(200) }
     // One vertical scroll container for coverage, toolbar, filters and cards:
     // none of the records controls steals height from the actual list.
     LazyColumn(
@@ -1792,12 +1794,10 @@ private fun CustomerPaymentRecordsContent(
             }
         }
                 items(
-                    visible.take(pageSize),
-                    key = {
-                        it.id
-                    }
-                ) {
-                    record ->
+                    count = minOf(pageSize, visible.size),
+                    key = { index -> visible[index].id }
+                ) { index ->
+                    val record = visible[index]
                     val excluded =
                         record.id in
                             excludedIds

@@ -155,8 +155,8 @@ class CloudSyncManager(
     private val autoRunning =
         AtomicBoolean(false)
 
-    @Volatile
-    private var autoPending = false
+    private val autoQueueLock = Any()
+    private val autoQueue = AutoSyncBookQueue<LedgerBook>()
 
     @Volatile
     private var closed = false
@@ -1348,137 +1348,90 @@ class CloudSyncManager(
         role == "SUPERADMIN" ||
             role == "OWNER"
 
-    fun scheduleAutoSync(
-        book: LedgerBook
-    ) {
+    fun scheduleAutoSync(book: LedgerBook) {
         if (V69ReadOnlyPolicy.isDedicated(book.name)) return
-        if (
-            closed ||
-            session() == null
-        ) {
-            return
+        val current = session() ?: return
+        val key = AutoSyncBookKey(current.baseUrl, current.username, book.id)
+        synchronized(autoQueueLock) {
+            if (closed) return
+            autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() + AUTO_SYNC_DEBOUNCE_MS)
+            startAutoWorkerLocked()
         }
+    }
 
-        val scheduledSession = session() ?: return
-        autoPending = true
-
-        if (
-            !autoRunning.compareAndSet(
-                false,
-                true
-            )
-        ) {
-            return
-        }
-
+    private fun startAutoWorkerLocked() {
+        if (closed || autoQueue.isEmpty() || !autoRunning.compareAndSet(false, true)) return
         autoExecutor.execute {
-            var retryAttempt = 0
+            var lastBookId: String? = null
             try {
-                while (
-                    !closed &&
-                    autoPending
-                ) {
-                    autoPending = false
-
-                    try {
-                        Thread.sleep(
-                            AUTO_SYNC_DEBOUNCE_MS
-                        )
-                    } catch (
-                        _: InterruptedException
-                    ) {
-                        return@execute
+                while (!closed) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val next = synchronized(autoQueueLock) { autoQueue.pollReady(now) }
+                    if (next == null) {
+                        val delay = synchronized(autoQueueLock) { autoQueue.delayUntilNext(now) }
+                        if (delay == null) break
+                        Thread.sleep(delay.coerceIn(1L, 200L))
+                        continue
                     }
-
-                    val activeSession = session()
-                    if (closed || activeSession?.username != scheduledSession.username ||
-                        activeSession?.baseUrl != scheduledSession.baseUrl) {
-                        autoPending = false
-                        break
-                    }
-                    val liveBook =
-                        ledgerManager
-                            .getBook(
-                                book.id
-                            )
-                            ?: book
-
-                    val localDb =
-                        AppDatabase(
-                            context =
-                                appContext,
-                            dbFileName =
-                                liveBook.databaseName,
-                            ledgerId =
-                                liveBook.id,
-                            ledgerName =
-                                liveBook.name,
-                            deviceId =
-                                ledgerManager.deviceId,
-                            deviceName =
-                                ledgerManager.deviceName,
-                            seedDefaults = false
-                        )
+                    lastBookId = next.key.bookId
+                    val active = session()
+                    if (active == null || active.username != next.key.username ||
+                        active.baseUrl != next.key.baseUrl) continue
+                    val liveBook = ledgerManager.getBook(next.key.bookId) ?: continue
+                    if (V69ReadOnlyPolicy.isDedicated(liveBook.name) || liveBook.permission == "REVOKED") continue
 
                     var retryDelay: Long? = null
                     var changedTables: Set<String>? = null
+                    var localDb: AppDatabase? = null
                     try {
-                        changedTables = syncCurrentBook(
-                            db = localDb,
-                            book = liveBook
-                        ).changedTables
-                        retryAttempt = 0
-                    } catch (
-                        error: Throwable
-                    ) {
-                        retryDelay = AutoSyncRetryPolicy.delayMillis(error, retryAttempt)
-                        if (retryDelay != null) retryAttempt++
-                        localDb.setLastCloudSync(
-                            localDb
-                                .getLastCloudSyncAt(),
-                            error.message
-                                ?: error.javaClass
-                                    .simpleName
+                        val opened = AppDatabase(
+                            context = appContext,
+                            dbFileName = liveBook.databaseName,
+                            ledgerId = liveBook.id,
+                            ledgerName = liveBook.name,
+                            deviceId = ledgerManager.deviceId,
+                            deviceName = ledgerManager.deviceName,
+                            seedDefaults = false
                         )
-                    } finally {
-                        localDb.close()
-                        // 成功或失败都刷新前台同步状态，避免页面长期停留在旧状态。
+                        localDb = opened
+                        changedTables = syncCurrentBook(db = opened, book = liveBook, expectedAutoKey = next.key).changedTables
+                    } catch (error: Throwable) {
+                        retryDelay = AutoSyncRetryPolicy.delayMillis(error, next.retryAttempt)
                         runCatching {
-                            autoSyncListener
-                                ?.invoke(liveBook.id, changedTables)
+                            localDb?.let { it.setLastCloudSync(it.getLastCloudSyncAt(), error.message ?: error.javaClass.simpleName) }
                         }
+                    } finally {
+                        runCatching { localDb?.close() }
+                        runCatching { autoSyncListener?.invoke(liveBook.id, changedTables) }
                     }
-                    // Re-enter ordinary versioned sync, never a financial operation endpoint.
-                    // Do not discard queued local changes or bypass existing conflict gates.
                     if (retryDelay != null && !closed) {
-                        try {
-                            Thread.sleep(retryDelay)
-                        } catch (_: InterruptedException) {
-                            return@execute
+                        val current = session()
+                        val retryAt = android.os.SystemClock.elapsedRealtime() + retryDelay
+                        if (current != null && current.username == next.key.username && current.baseUrl == next.key.baseUrl) {
+                            synchronized(autoQueueLock) {
+                                if (!closed) autoQueue.retry(next, retryAt)
+                            }
                         }
-                        if (!closed && session()?.username == scheduledSession.username &&
-                            session()?.baseUrl == scheduledSession.baseUrl) autoPending = true
                     }
                 }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             } finally {
-                autoRunning.set(false)
-                // The completion callback above may run before the worker becomes idle.
-                runCatching { autoSyncListener?.invoke(book.id, emptySet()) }
-
-                if (
-                    autoPending &&
-                    !closed
-                ) {
-                    scheduleAutoSync(book)
+                synchronized(autoQueueLock) {
+                    autoRunning.set(false)
+                    startAutoWorkerLocked()
                 }
+                lastBookId?.let { id -> runCatching { autoSyncListener?.invoke(id, emptySet()) } }
             }
         }
     }
 
     fun shutdown() {
-        closed = true
-        autoPending = false
-        autoExecutor.shutdownNow()
+        synchronized(autoQueueLock) {
+            closed = true
+            autoQueue.clear()
+            autoExecutor.shutdownNow()
+        }
     }
 
     fun resolveConflictUseCloud(
@@ -2416,9 +2369,14 @@ class CloudSyncManager(
     }
 
     @Synchronized
-    fun syncCurrentBook(
+    fun syncCurrentBook(db: AppDatabase, book: LedgerBook): CloudSyncResult =
+        syncCurrentBook(db, book, null)
+
+    @Synchronized
+    private fun syncCurrentBook(
         db: AppDatabase,
-        book: LedgerBook
+        book: LedgerBook,
+        expectedAutoKey: AutoSyncBookKey?
     ): CloudSyncResult {
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
@@ -2426,10 +2384,14 @@ class CloudSyncManager(
         val priorFinance = db.v64FinanceCorrection()
         val hadConflicts = db.getSyncConflictCount() > 0
         var fullRefresh = hadConflicts
-        val current =
-            requireSession()
-
+        val current = requireSession()
+        if (expectedAutoKey != null) check(expectedAutoKey == AutoSyncBookKey(current.baseUrl, current.username, book.id)) {
+            "自动同步账号或账本已切换，本机修改保留"
+        }
         verifyLogin()
+        if (expectedAutoKey != null) check(session()?.let { AutoSyncBookKey(it.baseUrl, it.username, book.id) } == expectedAutoKey) {
+            "自动同步账号已切换，本机修改保留"
+        }
         registerDevice(current)
 
         val cloudBook =
