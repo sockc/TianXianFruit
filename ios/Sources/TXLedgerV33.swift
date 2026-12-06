@@ -816,6 +816,15 @@ struct TXLedgerV33Proposal: Codable {
     var financeInvalidates: Bool? = nil
     // Local-only dispatch state. Never serialized into the HTTP body.
     var localDispatchState: String? = nil
+    // Local diagnostic only; never sent to the server or included in the
+    // immutable-request comparison. Legacy pending files decode without it.
+    var localRejectionMessage: String? = nil
+    var rejectionDescription: String {
+        if let reason = localRejectionMessage, !reason.isEmpty {
+            return "原修改被拒绝（" + feature + "）： " + reason + "；核对后可取消原修改。"
+        }
+        return "原修改被拒绝（" + feature + "）；旧记录未保存具体服务器原因，请核对后取消原修改。"
+    }
     static let localHistoryFeatures: Set<String> = [
         "purchase_pending_v63", "purchase_history", "purchase_plan_edit",
         "purchase_plan_delete", "purchase_items", "purchase_items_v62", "purchase_inventory_items",
@@ -1777,6 +1786,7 @@ enum TXLedgerV33Store {
     static func sameRequest(_ a: TXLedgerV33Proposal, _ b: TXLedgerV33Proposal) throws -> Bool {
         var a = a, b = b
         a.localDispatchState = nil; b.localDispatchState = nil
+        a.localRejectionMessage = nil; b.localRejectionMessage = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(a) == encoder.encode(b)
