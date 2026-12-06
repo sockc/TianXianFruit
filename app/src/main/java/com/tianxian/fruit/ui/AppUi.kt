@@ -6039,21 +6039,37 @@ private fun HomeScreen(
                 it.actualAmount
             }
 
-    val trend = remember(dataVersion, selectedDateString) {
-        (6 downTo 0).map { offset ->
-            val d = selectedDate.minusDays(offset.toLong())
-            d to db.getDailySummary(d.toString()).revenue
+    val trendState = remember(db, dataVersion, selectedDateString, canViewStats, canViewBusiness) {
+        mutableStateOf<List<Pair<LocalDate, Double>>?>(null)
+    }
+    LaunchedEffect(trendState) {
+        if (canViewStats && canViewBusiness) {
+            val anchor = LocalDate.parse(selectedDateString)
+            trendState.value = withContext(Dispatchers.IO) {
+                (6 downTo 0).map { offset ->
+                    val d = anchor.minusDays(offset.toLong())
+                    d to db.getDailySummary(d.toString()).revenue
+                }
+            }
         }
     }
+    val trend = trendState.value.orEmpty()
 
     val monthRange = remember(selectedDate) {
         selectedDate.withDayOfMonth(1).toString() to
             selectedDate.withDayOfMonth(selectedDate.lengthOfMonth()).toString()
     }
-    val rankings = remember(dataVersion, monthRange) {
-        db.getRankings(monthRange.first, monthRange.second)
-            .sortedByDescending { it.revenue }
+    val rankingsState = remember(db, dataVersion, monthRange, canViewStats, canViewBusiness) {
+        mutableStateOf<List<RankingRecord>?>(null)
     }
+    LaunchedEffect(rankingsState) {
+        if (canViewStats && canViewBusiness) {
+            rankingsState.value = withContext(Dispatchers.IO) {
+                db.getRankings(monthRange.first, monthRange.second).sortedByDescending { it.revenue }
+            }
+        }
+    }
+    val rankings = rankingsState.value.orEmpty()
 
     val locationText =
         if (!canViewBusiness) {
@@ -6756,7 +6772,9 @@ private fun HomeScreen(
                                         }
                                     }
     
-                                    RevenueTrendChart(trend)
+                                    if (trendState.value == null) {
+                                        Text("正在读取近7天营业额…", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                    } else RevenueTrendChart(trend)
     
                                     Row(Modifier.fillMaxWidth()) {
                                         trend.forEach { (d, _) ->
@@ -10992,7 +11010,7 @@ private fun PurchaseDraftRowEditor(
                 )
                 CompactNumberField(
                     label = "总价", value = row.totalCost, onValue = { updateTotal(it) },
-                    modifier = Modifier.weight(25f)
+                    modifier = Modifier.weight(25f), nextField = true
                 )
             }
         }
@@ -11602,6 +11620,12 @@ private fun SessionScreen(
             return false
         }
 
+        if (listOf(expense, openingStock, closingStock).any { it.isNotBlank() && it.toDoubleOrNull()?.let { number -> !number.isFinite() || number < 0 } != false } ||
+            listOf(newCustomer, oldCustomer).any { it.isNotBlank() && it.toIntOrNull()?.let { number -> number < 0 } != false }) {
+            message = "请检查尚未填完的金额、库存估值或客户人数"
+            isError = true
+            return false
+        }
         val (effectiveRows, overnightError) = effectiveReceiptRows()
         if (overnightError != null) {
             message = overnightError
@@ -12388,7 +12412,7 @@ private fun SessionScreen(
                     "日常开销",
                     expense,
                     { expense = it },
-                    Modifier.weight(1f)
+                    Modifier.weight(1f), nextField = true
                 )
 
                 Box(Modifier.weight(1f)) {
@@ -12467,8 +12491,8 @@ private fun SessionScreen(
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactIntegerField("新客", newCustomer, { newCustomer = it }, Modifier.weight(1f))
-                CompactIntegerField("老客", oldCustomer, { oldCustomer = it }, Modifier.weight(1f))
+                CompactIntegerField("新客", newCustomer, { newCustomer = it }, Modifier.weight(1f), nextField = true)
+                CompactIntegerField("老客", oldCustomer, { oldCustomer = it }, Modifier.weight(1f), nextField = true)
                 CompactReadOnlyField(
                     label = "客户合计",
                     value = BusinessManualCustomerTotals.total(newCustomer, oldCustomer)?.toString() ?: "—",
@@ -29023,14 +29047,15 @@ private fun CompactDateSelector(
 }
 
 @Composable
-private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
         modifier = modifier,
         keyboardType = KeyboardType.Decimal,
         accept = { it.matches(Regex("^\\d*(\\.\\d{0,2})?$")) },
-        onValue = onValue
+        onValue = onValue,
+        nextField = nextField
     )
 }
 
@@ -29091,9 +29116,9 @@ private fun PurchaseDefaultNumberField(
         )
     }
     var defaultSelectionPending by remember(stateKey) { mutableStateOf(true) }
-    var firstEditPending by remember(stateKey) { mutableStateOf(true) }
     var wasFocused by remember(stateKey) { mutableStateOf(false) }
     val latestFocusLost by rememberUpdatedState(onFocusLost)
+    val inputFocus = LocalFocusManager.current
 
     LaunchedEffect(value) {
         if (fieldValue.text != value) {
@@ -29125,39 +29150,19 @@ private fun PurchaseDefaultNumberField(
             BasicTextField(
                 value = fieldValue,
                 onValueChange = { next ->
-                    val candidate =
-                        if (
-                            firstEditPending &&
-                            fieldValue.text == defaultValue &&
-                            next.text != defaultValue
-                        ) {
-                            when {
-                                next.text.length > defaultValue.length &&
-                                    next.text.startsWith(defaultValue) ->
-                                    next.text.removePrefix(defaultValue)
-
-                                next.text.length > defaultValue.length &&
-                                    next.text.endsWith(defaultValue) ->
-                                    next.text.removeSuffix(defaultValue)
-
-                                else -> next.text
-                            }
-                        } else {
-                            next.text
-                        }
-
-                    if (candidate.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
-                        firstEditPending = false
-                        fieldValue =
-                            TextFieldValue(
-                                text = candidate,
-                                selection = TextRange(candidate.length)
-                            )
-                        onValue(candidate)
+                    // The actual selected range is handled by the IME. Never
+                    // strip a prefix/suffix that may be an intentionally typed digit.
+                    if (next.text.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
+                        val changed = next.text != fieldValue.text
+                        fieldValue = next
+                        if (changed) onValue(next.text)
                     }
                 },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Next),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onNext = {
+                    if (!inputFocus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) inputFocus.clearFocus()
+                }),
                 textStyle =
                     MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.sp,
@@ -29186,14 +29191,15 @@ private fun PurchaseDefaultNumberField(
 }
 
 @Composable
-private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
         modifier = modifier,
         keyboardType = KeyboardType.Number,
         accept = { it.all(Char::isDigit) },
-        onValue = onValue
+        onValue = onValue,
+        nextField = nextField
     )
 }
 
@@ -29204,8 +29210,10 @@ private fun CompactBasicField(
     modifier: Modifier,
     keyboardType: KeyboardType,
     accept: (String) -> Boolean,
-    onValue: (String) -> Unit
+    onValue: (String) -> Unit,
+    nextField: Boolean = false
 ) {
+    val inputFocus = LocalFocusManager.current
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
         Box(
@@ -29222,7 +29230,10 @@ private fun CompactBasicField(
                 value = value,
                 onValueChange = { if (accept(it)) onValue(it) },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                keyboardOptions = if (nextField) KeyboardOptions(keyboardType = keyboardType, imeAction = androidx.compose.ui.text.input.ImeAction.Next) else KeyboardOptions(keyboardType = keyboardType),
+                keyboardActions = if (nextField) androidx.compose.foundation.text.KeyboardActions(onNext = {
+                    if (!inputFocus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) inputFocus.clearFocus()
+                }) else androidx.compose.foundation.text.KeyboardActions.Default,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = Color(0xFF222222)),
                 modifier = Modifier.fillMaxWidth()
             )

@@ -13,3 +13,6 @@ Remaining before release: record/dependency-level conflict isolation (keep V64/f
 
 ## RC3 checkpoint
 RC2 CI: 93 Python checks, 3 documentation consistency failures; Gradle skipped. Candidate docs aligned without disabling tests. Inventory edit evidence is checked inside the write transaction; focus loss without editing no longer creates a write; date changes reset the asynchronous cost result. Overnight natural deletion preserves unrelated raw JSON fields and serializes local preference mutations. Position comparison moves existing analyzers off composition thread. General conflict isolation and DB receipt paging remain open. No settlement formula changes; CI/device acceptance pending.
+
+## RC4 checkpoint
+RC3 Python run: 91/93 passed, two legacy source-contract tests errored because saveNatural's signature changed; restore the original block-body signature with synchronized contents, without weakening tests. Purchase number input preserves IME selection/caret rather than deleting matching digits; keyboard Next is enabled only on selected entry fields. Business incomplete numeric inputs rejected before existing calculations. Homepage trend/ranking and receipt filtering moved off main thread. Display pagination remains in-memory (not database paging). No server/iOS/settlement algorithm changes. Full Gradle and real device acceptance pending.

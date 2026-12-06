@@ -1699,13 +1699,11 @@ private fun CustomerPaymentRecordsContent(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
-    val visible =
-        remember(
-            payments,
-            filter,
-            excludedIds,
-            settings
-        ) {
+    val visibleState = remember(payments, filter, excludedIds, settings) {
+        mutableStateOf<List<CustomerPaymentRecord>?>(null)
+    }
+    LaunchedEffect(visibleState) {
+        visibleState.value = withContext(Dispatchers.Default) {
             payments.filter {
                 record ->
                 val excluded =
@@ -1731,6 +1729,11 @@ private fun CustomerPaymentRecordsContent(
             }
         }
 
+    val visible = visibleState.value
+    if (visible == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
     var pageSize by remember(records, filter) { mutableIntStateOf(200) }
     // One vertical scroll container for coverage, toolbar, filters and cards:
     // none of the records controls steals height from the actual list.

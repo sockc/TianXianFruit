@@ -153,7 +153,8 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
         return saved
     }
 
-    fun saveNatural(s: NaturalDayReceiptDraft): Boolean = synchronized(prefs) {
+    fun saveNatural(s: NaturalDayReceiptDraft): Boolean {
+        return synchronized(prefs) {
         if (runCatching { LocalDate.parse(s.businessDate) }.getOrNull()==null ||
             s.storeId<=0 || s.partnerId<=0 ||
             listOf(s.wechat,s.alipay,s.cash).any { !it.isFinite() || it<0.0 }) return false
@@ -202,6 +203,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
         val saved = prefs.edit().putString("natural",a.toString()).commit()
         if (saved) OvernightReceiptRefresh.changed()
         return saved
+        }
     }
 
     /**
