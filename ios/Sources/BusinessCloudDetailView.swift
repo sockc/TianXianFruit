@@ -961,7 +961,7 @@ private struct TXFormalBusinessUnifiedPanel: View {
                     }.disabled(!permitted || saving || version != record.rowVersion || !receiptEditable)
                 }
                 if !receiptEditable {
-                    Text("关联账单或凌晨来源保护：保留原收款金额，可修改下方资料。电子收款更正请使用原账单补录入口。")
+                    Text("原收款有来源保护。本页仅修改营业资料；手工收款请选择“更正自然日及凌晨收款”，关联电子账单请使用账单补录。")
                         .font(.caption).foregroundColor(.orange)
                 }
                 HStack(alignment: .bottom, spacing: 5) {
@@ -1014,6 +1014,8 @@ private struct TXFormalLinkedBusinessEditPanel: View {
     let bookID: String
     let date: String
     var onSaved: (() -> Void)? = nil
+    var autoStart = false
+    @State private var attemptedAutoStart = false
     @State private var authorized = false
     @State private var preview: TXBusinessLinkedEditV61Preview?
     @State private var lines: [TXBusinessV2CollectorInput] = []
@@ -1103,7 +1105,13 @@ private struct TXFormalLinkedBusinessEditPanel: View {
             if working { ProgressView().font(.caption) }
             if !message.isEmpty { Text(message).font(.caption).foregroundColor(.secondary) }
         }
-        .task(id: scope + "|" + String(model.permissionRevision)) { authorized = await model.v33Capability("business_linked_edit_v61") }
+        .task(id: scope + "|" + String(model.permissionRevision)) {
+            authorized = await model.v33Capability("business_linked_edit_v61")
+            if autoStart && !attemptedAutoStart && enabled {
+                attemptedAutoStart = true
+                await load()
+            }
+        }
         .confirmationDialog("确认保存自然日及凌晨收款？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认保存") { Task { await submit() } }
             Button("取消", role: .cancel) {}
@@ -1185,10 +1193,15 @@ enum TXFormalBusinessWorkspaceMode: String, CaseIterable, Identifiable {
         case .counts: return "客户数"
         }
     }
-    static func initial(_ available: [Self], billReservation: Bool, preferred: Self? = nil) -> Self? {
+    static func initial(_ available: [Self], billReservation: Bool, preferred: Self? = nil,
+                        receiptEditable: Bool? = nil) -> Self? {
         if billReservation { return available.contains(.bill) ? .bill : nil }
         if let preferred, available.contains(preferred) { return preferred }
+        // A verified locked receipt must not open a read-only amount form
+        // when the revision-bound NATURAL correction route is authorized.
+        if receiptEditable == false && available.contains(.linked) { return .linked }
         if available.contains(.unified) { return .unified }
+        if available.contains(.linked) { return .linked }
         return nil
     }
 }
@@ -1227,11 +1240,17 @@ private struct TXFormalBusinessWorkspace: View {
         if reserved || billEligible { result.append(.bill) }
         if await model.v33Capability("business_details_v58") { result.append(.details) }
         if await model.v33Capability("business_counts_v57") { result.append(.counts) }
-        guard !Task.isCancelled, scope == original, model.selectedBookID == bookID else { return }
+        var receiptEditable: Bool?
+        if !reserved, preferredMode == nil, result.contains(.unified), result.contains(.linked), let row {
+            receiptEditable = await model.v60UnifiedEligibility(date: date, recordID: row.syncId, version: row.rowVersion)
+        }
+        guard !Task.isCancelled, scope == original, model.selectedBookID == bookID,
+              model.snapshot.records["store_daily_record|" + record.syncId]?.rowVersion == row?.rowVersion else { return }
         modes = result; billReservation = reserved
         if active == nil && !model.v33HasPending {
             // Locked bill recovery takes priority over an optional navigation request.
-            active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode)
+            active = TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode,
+                receiptEditable: receiptEditable)
         }
     }
     @ViewBuilder private func editor(_ mode: TXFormalBusinessWorkspaceMode) -> some View {
@@ -1239,7 +1258,7 @@ private struct TXFormalBusinessWorkspace: View {
         case .unified:
             TXFormalBusinessUnifiedPanel(record: record, bookID: bookID, date: date, autoStart: true, onSaved: onSaved)
         case .linked:
-            TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date, onSaved: onSaved)
+            TXFormalLinkedBusinessEditPanel(record: record, bookID: bookID, date: date, onSaved: onSaved, autoStart: true)
         case .bill:
             TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)
         case .details:
