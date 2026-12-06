@@ -19,6 +19,8 @@ import com.tianxian.fruit.data.*
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val locationGreen = Color(0xFF13865A)
 private val locationGray = Color(0xFFA4AFB9)
@@ -122,21 +124,34 @@ internal fun CustomerLocationHistoryContent(
                     selectedPlatform.name == group.platform)
         }
     }
-    val report = remember(ownRows, sessions, selectedDate, storeId, selectedPlatform) {
-        CustomerLocationHistoryAnalyzer.analyze(
-            ownRows, sessions, selectedDate, storeId, selectedPlatform.name
-        )
+    val reportState = remember(ownRows, sessions, selectedDate, storeId, selectedPlatform) {
+        mutableStateOf<LocationHistoryAnalysis?>(null)
     }
-    val customReport = remember(ownRows, sessions, storeId, selectedDate,
+    LaunchedEffect(reportState) {
+        reportState.value = withContext(Dispatchers.Default) {
+            CustomerLocationHistoryAnalyzer.analyze(
+                ownRows, sessions, selectedDate, storeId, selectedPlatform.name
+            )
+        }
+    }
+    val report = reportState.value
+    val customState = remember(ownRows, sessions, storeId, selectedDate,
         selectedPlatform, compareMode, referenceDate, currentStart, currentEnd,
         referenceStart, referenceEnd, comparisonCount) {
-        if (compareMode == LocationCompareMode.SMART) null
-        else CustomerLocationManualAnalyzer.analyze(ownRows, sessions, storeId,
-            selectedPlatform.name, LocationManualRequest(compareMode, selectedDate,
-                referenceDate, minOf(currentStart, currentEnd), maxOf(currentStart, currentEnd),
-                minOf(referenceStart, referenceEnd), maxOf(referenceStart, referenceEnd),
-                comparisonCount))
+        mutableStateOf<LocationManualResult?>(null)
     }
+    LaunchedEffect(customState) {
+        if (compareMode != LocationCompareMode.SMART) {
+            customState.value = withContext(Dispatchers.Default) {
+                CustomerLocationManualAnalyzer.analyze(ownRows, sessions, storeId,
+                    selectedPlatform.name, LocationManualRequest(compareMode, selectedDate,
+                        referenceDate, minOf(currentStart, currentEnd), maxOf(currentStart, currentEnd),
+                        minOf(referenceStart, referenceEnd), maxOf(referenceStart, referenceEnd),
+                        comparisonCount))
+            }
+        }
+    }
+    val customReport = customState.value
     var hourlyAmount by remember { mutableStateOf(false) }
     var selectedHour by remember(storeId, selectedDate) { mutableIntStateOf(19) }
     var expandedHour by remember(storeId, selectedDate) { mutableStateOf(false) }
@@ -165,7 +180,8 @@ internal fun CustomerLocationHistoryContent(
     fun baselineText(value: Double?, isAmount: Boolean): String =
         value?.let { "历史" + metricText(it, isAmount) } ?: "历史不足"
 
-    val chartHours: List<LocationShownHour> = if (customReport != null)
+    val chartHours: List<LocationShownHour> = if (compareMode != LocationCompareMode.SMART && customReport == null) emptyList()
+    else if (customReport != null)
         customReport.hours.map { hour ->
             LocationShownHour(hour.hour, hour.currentCount, hour.currentAmount,
                 hour.referenceCount.takeIf { customReport.comparable },

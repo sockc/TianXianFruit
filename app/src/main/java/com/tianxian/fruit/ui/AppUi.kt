@@ -6931,6 +6931,7 @@ private fun InventoryScreen(
     val lossInputs = remember(date) { mutableStateMapOf<String, String>() }
     val remainingBaseline = remember(date) { mutableMapOf<String, String>() }
     val lossBaseline = remember(date) { mutableMapOf<String, String>() }
+    val editEvidence = remember(date) { mutableStateMapOf<String, InventoryDayItemRecord>() }
     var costEditItem by remember { mutableStateOf<InventoryDayItemRecord?>(null) }
     var costEditValue by remember { mutableStateOf("") }
     var retailEditItem by remember { mutableStateOf<InventoryDayItemRecord?>(null) }
@@ -6952,12 +6953,16 @@ private fun InventoryScreen(
 
     LaunchedEffect(dataVersion, date) {
         val latest = db.getInventoryDayItems(date)
+        val retainedRemaining = remainingInputs.filterKeys { it in editEvidence }
+        val retainedLoss = lossInputs.filterKeys { it in editEvidence }
         DraftRefreshPolicy.merge(remainingInputs, remainingBaseline, latest.associate {
             itemKey(it) to if (it.remainingQuantity == 0.0) "0" else fmt(it.remainingQuantity)
         })
         DraftRefreshPolicy.merge(lossInputs, lossBaseline, latest.associate {
             itemKey(it) to if (it.lossQuantity == 0.0) "0" else fmt(it.lossQuantity)
         })
+        remainingInputs.putAll(retainedRemaining)
+        lossInputs.putAll(retainedLoss)
     }
 
     val purchasedKinds = inventoryItems.count { it.purchasedQuantity > 0.000001 }
@@ -6967,11 +6972,11 @@ private fun InventoryScreen(
     val savedCount = inventoryItems.count { it.saved }
     // Use the exact same weighted inventory cost basis as the operating analysis.
     // This can query years of purchases, so never execute it during composition.
-    val costAnalysis by produceState<OperatingAnalysisRecord?>(
-        initialValue = null, db, dataVersion, date
-    ) {
-        value = withContext(Dispatchers.IO) { db.getOperatingAnalysis(date) }
+    val costState = remember(db, dataVersion, date) { mutableStateOf<OperatingAnalysisRecord?>(null) }
+    LaunchedEffect(costState) {
+        costState.value = withContext(Dispatchers.IO) { db.getOperatingAnalysis(date) }
     }
+    val costAnalysis = costState.value
     val weightedCosts = remember(costAnalysis) {
         costAnalysis?.items?.associateBy { it.fruitId to it.unit }.orEmpty()
     }
@@ -6988,7 +6993,7 @@ private fun InventoryScreen(
     }
 
     fun inventoryDirty(): Boolean =
-        remainingInputs.keys.any { it !in remainingBaseline } ||
+        editEvidence.isNotEmpty() || remainingInputs.keys.any { it !in remainingBaseline } ||
         lossInputs.keys.any { it !in lossBaseline } || inventoryItems.any { item ->
         val key = itemKey(item)
         val values = InventoryAutoSavePolicy.validate(
@@ -7033,29 +7038,27 @@ private fun InventoryScreen(
                 )
             }
         }
-        val saved = db.saveInventoryDay(date, inputs)
+        val originals = targets.map { item -> editEvidence[itemKey(item)] ?: item }
+        val saved = db.saveInventoryDay(date, inputs, originals)
         if (saved) {
+            targets.forEach { item ->
+                val key = itemKey(item)
+                editEvidence.remove(key)
+                remainingBaseline[key] = remainingInputs[key].orEmpty()
+                lossBaseline[key] = lossInputs[key].orEmpty()
+            }
             message = ""
             isError = false
             onChanged()
             return true
         }
-        message = "库存自动保存失败，请重试"
+        message = "库存自动保存失败或其他设备已修改库存/采购来源，草稿保留；请重新核对"
         isError = true
         return false
     }
 
     fun autoSaveInventoryItem(item: InventoryDayItemRecord) {
-        val key = itemKey(item)
-        val values = InventoryAutoSavePolicy.validate(
-            remainingInputs[key].orEmpty(),
-            lossInputs[key].orEmpty(),
-            item.openingQuantity + item.purchasedQuantity
-        )
-        if (values != null && item.saved &&
-            kotlin.math.abs(values.remaining - item.remainingQuantity) < 0.000001 &&
-            kotlin.math.abs(values.loss - item.lossQuantity) < 0.000001
-        ) return
+        if (itemKey(item) !in editEvidence) return
         saveInventoryItems(listOf(item))
     }
 
@@ -7067,7 +7070,7 @@ private fun InventoryScreen(
                 lossInputs[key].orEmpty(),
                 item.openingQuantity + item.purchasedQuantity
             )
-            values == null ||
+            key in editEvidence || values == null ||
                 kotlin.math.abs(values.remaining - item.remainingQuantity) > 0.000001 ||
                 kotlin.math.abs(values.loss - item.lossQuantity) > 0.000001
         }
@@ -7082,6 +7085,7 @@ private fun InventoryScreen(
 
     fun discardInventoryEdits() {
         val latest = db.getInventoryDayItems(date)
+        editEvidence.clear()
         remainingInputs.clear()
         lossInputs.clear()
         remainingBaseline.clear()
@@ -7295,7 +7299,11 @@ private fun InventoryScreen(
                                 value = lossInput,
                                 defaultValue = "0",
                                 stateKey = "inventory-loss-$date-$key",
-                                onValue = { lossInputs[key] = it },
+                                onValue = {
+                                    if (key !in editEvidence) editEvidence[key] = item
+                                    if (key !in remainingInputs) remainingInputs[key] = fmt(item.remainingQuantity)
+                                    lossInputs[key] = it
+                                },
                                 modifier = Modifier.weight(1f),
                                 onFocusLost = { autoSaveInventoryItem(item) }
                             )
@@ -7304,7 +7312,11 @@ private fun InventoryScreen(
                                 value = input,
                                 defaultValue = "0",
                                 stateKey = "inventory-remaining-$date-$key",
-                                onValue = { remainingInputs[key] = it },
+                                onValue = {
+                                    if (key !in editEvidence) editEvidence[key] = item
+                                    if (key !in lossInputs) lossInputs[key] = fmt(item.lossQuantity)
+                                    remainingInputs[key] = it
+                                },
                                 modifier = Modifier.weight(1f),
                                 onFocusLost = { autoSaveInventoryItem(item) }
                             )
