@@ -1458,7 +1458,11 @@ fun TianXianApp(
                                     moreTarget = MorePage.HISTORY
                                     page = AppPage.MORE
                                 }
-                            }
+                            },
+                            canOpenCollaboration =
+                                hasPermission(BookPermissions.PURCHASE_ACTIVITY_VIEW) ||
+                                    hasPermission(BookPermissions.PURCHASE_VIEW),
+                            onOpenCollaboration = { page = AppPage.PLAN }
                         )
                     AppPage.PLAN ->
                         CollaborativePurchaseContent(
@@ -7824,7 +7828,9 @@ private fun PurchaseScreen(
     onRequestLeave: ((() -> Unit) -> Unit),
     protectHistoricalAction:
         (String, String, () -> Unit) -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    canOpenCollaboration: Boolean,
+    onOpenCollaboration: () -> Unit
 ) {
     val dbContext = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -8807,6 +8813,21 @@ private fun PurchaseScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Shortcut into the same ledger plan; protect unsaved purchase drafts.
+        if (editingOrderId == null && canOpenCollaboration) {
+            item {
+                TextButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onRequestLeave { onOpenCollaboration() }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    Text("👥 协同采购 · 查看待采购及成员进度")
                 }
             }
         }
