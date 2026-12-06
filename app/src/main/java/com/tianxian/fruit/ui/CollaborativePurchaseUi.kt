@@ -217,7 +217,10 @@ internal fun CollaborativePurchaseContent(
 
     LaunchedEffect(
         currentBook.id,
-        currentBook.cloudEnabled
+        currentBook.cloudEnabled,
+        currentBook.permission,
+        session?.username,
+        session?.baseUrl
     ) {
         if (
             session != null &&

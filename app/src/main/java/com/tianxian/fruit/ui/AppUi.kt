@@ -924,7 +924,7 @@ fun TianXianApp(
     }
 
     val authSession =
-        remember(authVersion) {
+        remember(authVersion, syncRefreshVersion) {
             cloudSyncManager.session()
         }
 
@@ -7000,28 +7000,26 @@ private fun InventoryScreen(
     }
     val remainingEstimatedValue = inventoryItems.sumOf { item ->
         val key = itemKey(item)
-        val remaining = remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity
+        val remaining = if (key in editEvidence) remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity else item.remainingQuantity
         val weighted = weightedCosts[item.fruitId to item.unit]
         remaining.coerceAtLeast(0.0) * (weighted?.averageUnitCost ?: 0.0)
     }
     val remainingMissingCostCount = if (costAnalysis == null) 0 else inventoryItems.count { item ->
         val key = itemKey(item)
-        val remaining = remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity
+        val remaining = if (key in editEvidence) remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity else item.remainingQuantity
         remaining > 0.000001 && weightedCosts[item.fruitId to item.unit]?.averageUnitCost == null
     }
 
-    fun inventoryDirty(): Boolean =
-        editEvidence.isNotEmpty() || remainingInputs.keys.any { it !in remainingBaseline } ||
-        lossInputs.keys.any { it !in lossBaseline } || inventoryItems.any { item ->
+    // Only user-edited rows are drafts; a refreshed/initially empty field is not.
+    fun inventoryDirty(): Boolean = editEvidence.isNotEmpty()
+
+    fun beginInventoryEdit(item: InventoryDayItemRecord) {
         val key = itemKey(item)
-        val values = InventoryAutoSavePolicy.validate(
-            remainingInputs[key].orEmpty(),
-            lossInputs[key].orEmpty(),
-            item.openingQuantity + item.purchasedQuantity
-        )
-        values == null ||
-            kotlin.math.abs(values.remaining - item.remainingQuantity) > 0.000001 ||
-            kotlin.math.abs(values.loss - item.lossQuantity) > 0.000001
+        if (key !in editEvidence) {
+            editEvidence[key] = item
+            remainingInputs[key] = fmt(item.remainingQuantity)
+            lossInputs[key] = fmt(item.lossQuantity)
+        }
     }
 
     fun saveInventoryItems(targets: List<InventoryDayItemRecord>): Boolean {
@@ -7081,19 +7079,9 @@ private fun InventoryScreen(
     }
 
     fun saveInventoryEdits(): Boolean {
-        val changed = inventoryItems.filter { item ->
-            val key = itemKey(item)
-            val values = InventoryAutoSavePolicy.validate(
-                remainingInputs[key].orEmpty(),
-                lossInputs[key].orEmpty(),
-                item.openingQuantity + item.purchasedQuantity
-            )
-            key in editEvidence || values == null ||
-                kotlin.math.abs(values.remaining - item.remainingQuantity) > 0.000001 ||
-                kotlin.math.abs(values.loss - item.lossQuantity) > 0.000001
-        }
+        val changed = inventoryItems.filter { itemKey(it) in editEvidence }
         val activeKeys = inventoryItems.map(::itemKey).toSet()
-        if (remainingInputs.keys.any { it !in activeKeys } || lossInputs.keys.any { it !in activeKeys }) {
+        if (editEvidence.keys.any { it !in activeKeys }) {
             message = "有正在编辑的商品已在云端删除，请核对后重试"
             isError = true
             return false
@@ -7232,8 +7220,8 @@ private fun InventoryScreen(
                 key = { "${it.fruitId}|${it.unit}" }
             ) { item ->
                 val key = itemKey(item)
-                val input = remainingInputs[key].orEmpty()
-                val lossInput = lossInputs[key].orEmpty()
+                val input = if (key in editEvidence) remainingInputs[key].orEmpty() else fmt(item.remainingQuantity)
+                val lossInput = if (key in editEvidence) lossInputs[key].orEmpty() else fmt(item.lossQuantity)
                 // 空白也按默认 0 处理；界面正常情况下会直接显示 0。
                 val remaining = input.toDoubleOrNull() ?: 0.0
                 val loss = lossInput.toDoubleOrNull() ?: 0.0
@@ -7318,8 +7306,7 @@ private fun InventoryScreen(
                                 defaultValue = "0",
                                 stateKey = "inventory-loss-$date-$key",
                                 onValue = {
-                                    if (key !in editEvidence) editEvidence[key] = item
-                                    if (key !in remainingInputs) remainingInputs[key] = fmt(item.remainingQuantity)
+                                    beginInventoryEdit(item)
                                     lossInputs[key] = it
                                 },
                                 modifier = Modifier.weight(1f),
@@ -7331,8 +7318,7 @@ private fun InventoryScreen(
                                 defaultValue = "0",
                                 stateKey = "inventory-remaining-$date-$key",
                                 onValue = {
-                                    if (key !in editEvidence) editEvidence[key] = item
-                                    if (key !in lossInputs) lossInputs[key] = fmt(item.lossQuantity)
+                                    beginInventoryEdit(item)
                                     remainingInputs[key] = it
                                 },
                                 modifier = Modifier.weight(1f),
