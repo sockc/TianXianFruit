@@ -367,6 +367,7 @@ class CloudSyncManager(
         // If registration fails, do not overwrite the old local login.
         registerDevice(result)
 
+        synchronized(autoQueueLock) { autoQueue.clear() }
         // Never let a newly logged-in account inherit cached
         // OWNER/EDITOR permissions from the previously used account.
         // listCloudBooks() below restores only books this account can access.
@@ -476,6 +477,7 @@ class CloudSyncManager(
     }
 
     fun logout() {
+        synchronized(autoQueueLock) { autoQueue.clear() }
         synchronized(renewalLock) {
             replacedAccessTokens.clear()
             refreshTokenStore.clear()
@@ -1362,7 +1364,7 @@ class CloudSyncManager(
     private fun startAutoWorkerLocked() {
         if (closed || autoQueue.isEmpty() || !autoRunning.compareAndSet(false, true)) return
         autoExecutor.execute {
-            var lastBookId: String? = null
+            val processedBookIds = linkedSetOf<String>()
             try {
                 while (!closed) {
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -1373,7 +1375,7 @@ class CloudSyncManager(
                         Thread.sleep(delay.coerceIn(1L, 200L))
                         continue
                     }
-                    lastBookId = next.key.bookId
+                    processedBookIds += next.key.bookId
                     val active = session()
                     if (active == null || active.username != next.key.username ||
                         active.baseUrl != next.key.baseUrl) continue
@@ -1421,7 +1423,7 @@ class CloudSyncManager(
                     autoRunning.set(false)
                     startAutoWorkerLocked()
                 }
-                lastBookId?.let { id -> runCatching { autoSyncListener?.invoke(id, emptySet()) } }
+                processedBookIds.forEach { id -> runCatching { autoSyncListener?.invoke(id, emptySet()) } }
             }
         }
     }
@@ -2388,7 +2390,8 @@ class CloudSyncManager(
         if (expectedAutoKey != null) check(expectedAutoKey == AutoSyncBookKey(current.baseUrl, current.username, book.id)) {
             "自动同步账号或账本已切换，本机修改保留"
         }
-        verifyLogin()
+        val verifiedSession = verifyLogin()
+        if (current.systemRole != verifiedSession.systemRole) fullRefresh = true
         if (expectedAutoKey != null) check(session()?.let { AutoSyncBookKey(it.baseUrl, it.username, book.id) } == expectedAutoKey) {
             "自动同步账号已切换，本机修改保留"
         }
@@ -2476,19 +2479,16 @@ class CloudSyncManager(
             }
         }.toSet()
 
-        if (canEdit) {
+        if (canEdit && conflictCount == 0) {
             while (true) {
-                // A manual conflict never permits a financial or dependent business write.
-                val allowedNow = AndroidConflictIsolationPolicy.allowedOperations(
-                    allowedOperations, db.getManualSyncConflicts().map { it.tableName }.toSet()
-                )
-                if (allowedNow.isEmpty()) break
+                // Do not push a partial dependency chain while any manual conflict exists.
+                if (db.getManualSyncConflictCount() > 0) break
                 val pending =
                     db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
                         limit = 100,
-                        allowedOperations = allowedNow
+                        allowedOperations = allowedOperations
                     )
 
                 if (pending.isEmpty()) {
@@ -2615,8 +2615,6 @@ class CloudSyncManager(
                     db.getManualSyncConflictCount()
 
                 if (conflictCount > 0) {
-                    // Do not replay a conflicting batch in the same pass. The next sync
-                    // may send only the independently allowed plan UPSERTs.
                     break
                 }
 

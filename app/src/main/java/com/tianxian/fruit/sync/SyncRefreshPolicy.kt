@@ -10,10 +10,10 @@ internal object SyncRefreshPolicy {
         val affected = linkedSetOf<String>()
         for (table in tables) {
             when (table) {
-                CUSTOMER_SOURCE -> affected.addAll(setOf("HOME", "SESSION", "MORE"))
+                CUSTOMER_SOURCE -> affected.addAll(setOf("HOME", "SESSION", "SETTLEMENT", "MORE"))
                 "business_weather_history" -> affected.addAll(setOf("HOME", "SESSION", "MORE"))
                 "daily_retail_price", "product_cost_reference", "inventory_snapshot" ->
-                    affected.addAll(setOf("HOME", "INVENTORY", "PURCHASE", "SESSION", "MORE"))
+                    affected.addAll(setOf("HOME", "INVENTORY", "PURCHASE", "PLAN", "SESSION", "SETTLEMENT", "MORE"))
                 else -> return modules
             }
         }
