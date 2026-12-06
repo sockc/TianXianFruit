@@ -911,6 +911,9 @@ final class LedgerViewModel: ObservableObject {
             count += try TXInventoryLocalSyncStore.dates(account: user.username, book: book).count
             let activeHistory = try TXLedgerV33Store.load(user.username, book)
             if activeHistory?.localDispatchState != nil { count += 1 }
+            if let activeHistory, activeHistory.localDispatchState == "rejected", !localWriteSyncBusy {
+                localWriteSyncIssue = activeHistory.rejectionDescription
+            }
             count += try TXMasterCreationQueue.load(user.username, book).filter {
                 $0.body.operation_id != activeHistory?.body.operation_id
             }.count
@@ -2681,7 +2684,7 @@ extension LedgerViewModel {
         case "sending":
             result = try await v33Run(proposal, recovering: true, queryOnly: true)
         case "rejected":
-            throw CloudAPIError(status: 409, message: "服务器已拒绝原修改，请核对后取消待同步修改")
+            throw CloudAPIError(status: 409, message: proposal.rejectionDescription)
         default: throw TXSettlementAtomicError.scope
         }
         guard result == "服务端提交成功，已同步核对全部变更记录" else {
@@ -3007,6 +3010,7 @@ extension LedgerViewModel {
                         if [400, 403, 409, 422].contains(error.status) {
                             var rejected = p
                             rejected.localDispatchState = "rejected"
+                            rejected.localRejectionMessage = String((error.errorDescription ?? "HTTP " + String(error.status)).prefix(300))
                             try TXLedgerV33Store.save(rejected)
                         }
                     } else if storedPlan == nil { try TXLedgerV33Store.clear(p) }
