@@ -18,6 +18,26 @@ final class TXDirectPurchaseRouteTests: XCTestCase {
             XCTAssertNil(TXDirectPurchaseRoute.classify(ambiguous))
         }
     }
+    func testSimpleHistoryPreferenceRespectsDependenciesAndAuthorization() {
+        let date = "2026-11-25"
+        var snapshot = ReadOnlySnapshot()
+        XCTAssertTrue(TXDirectPurchaseRoute.preferSimpleHistory(date: date, snapshot: snapshot, financeProofAllowed: false))
+        XCTAssertEqual(TXDirectPurchaseRoute.editor(kind: .temporary, history: true, items: true, plan: false, preferHistory: true), .history)
+        XCTAssertEqual(TXDirectPurchaseRoute.editor(kind: .temporary, history: false, items: true, plan: false, preferHistory: true), .items)
+        snapshot.apply([SyncEvent(tableName: "daily_cash_settlement", syncId: "d", rowVersion: 1,
+            operation: "UPSERT", payload: ["date": .string(date)])])
+        XCTAssertFalse(TXDirectPurchaseRoute.preferSimpleHistory(date: date, snapshot: snapshot, financeProofAllowed: false))
+        XCTAssertTrue(TXDirectPurchaseRoute.preferSimpleHistory(date: date, snapshot: snapshot, financeProofAllowed: true))
+        XCTAssertEqual(TXDirectPurchaseRoute.editor(kind: .planned, history: true, items: true, plan: true, preferHistory: true), .planned)
+    }
+    func testBusinessEditorPrefersAuthorizedLinkedReceiptCorrection() {
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.unified,.linked], billReservation: false, receiptEditable: false), .linked)
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.unified,.linked], billReservation: false, receiptEditable: true), .unified)
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.linked], billReservation: false), .linked)
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.unified,.linked,.bill], billReservation: true, receiptEditable: false), .bill)
+        XCTAssertEqual(TXFormalBusinessWorkspaceMode.initial([.unified,.linked,.counts], billReservation: false, preferred: .counts, receiptEditable: false), .counts)
+        XCTAssertNil(TXFormalBusinessWorkspaceMode.initial([.linked], billReservation: true))
+    }
     func testDirectEditorKeepsPlanProtocolAndPermission() {
         XCTAssertEqual(TXDirectPurchaseRoute.editor(kind: .temporary, history: true, items: true, plan: true), .items)
         XCTAssertEqual(TXDirectPurchaseRoute.editor(kind: .temporary, history: true, items: false, plan: false), .history)
