@@ -1072,7 +1072,7 @@ print("Build 114 isolated linked edit and dual readback guard PASS")
 assert 'TXFormalBusinessWorkspace(record: record' in swift["BusinessCloudDetailView.swift"]
 assert 'editor(active).id(active)' in swift["BusinessCloudDetailView.swift"]
 assert 'TXHistoryBillPreview(recordSyncID: record.syncId, bookID: bookID, inline: true)' in swift["BusinessCloudDetailView.swift"]
-assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode)' in swift["BusinessCloudDetailView.swift"]
+assert 'TXFormalBusinessWorkspaceMode.initial(result, billReservation: reserved, preferred: preferredMode,' in swift["BusinessCloudDetailView.swift"]
 assert '!model.v33HasPending && !model.isLedgerV33Busy && !model.isBusinessCommitBusy' in historybill
 assert 'if inline {' in historybill and 'Form { content }' in historybill
 print("Build 115 single-editor workspace and reused V4 bill operation PASS")
@@ -1656,3 +1656,12 @@ assert 'TXDailySettlement092Policy.evaluate' not in saved9
 assert 'v33SubmitDaily' not in saved9
 assert (root.parent / "Tests" / "TXSavedDailyReadTests.swift").exists()
 print("Shared core phase 9 saved daily routing and original transfer linkage PASS")
+
+# Direct history hotfix: ordinary edits route to the existing guarded APIs.
+assert 'receiptEditable == false && available.contains(.linked)' in swift["BusinessCloudDetailView.swift"]
+assert 'await model.v60UnifiedEligibility(date: date, recordID: row.syncId, version: row.rowVersion)' in swift["BusinessCloudDetailView.swift"]
+assert 'preferHistory: TXDirectPurchaseRoute.preferSimpleHistory' in swift["TXDirectPurchaseHistoryEditor.swift"]
+assert 'localRejectionMessage = String(' in swift["LedgerViewModel.swift"]
+assert 'proposal.rejectionDescription' in swift["LedgerViewModel.swift"]
+assert 'a.localRejectionMessage = nil; b.localRejectionMessage = nil' in swift["TXLedgerV33.swift"]
+print("Direct history edit routing and preserved rejection diagnostics PASS")
