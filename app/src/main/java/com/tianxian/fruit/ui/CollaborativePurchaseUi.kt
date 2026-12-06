@@ -464,7 +464,11 @@ internal fun CollaborativePurchaseContent(
                                 inlineCompletionId = null
                                 message = it
                                 onChanged()
-                                scope.launch { refreshCloud() }
+                                // Local write is authoritative for immediate UI feedback.
+                                // Let RC5's shared queue silently coalesce network sync.
+                                if (currentBook.cloudEnabled && currentBook.permission != "REVOKED") {
+                                    cloudSyncManager.scheduleAutoSync(currentBook)
+                                }
                             }
                         )
                     }
