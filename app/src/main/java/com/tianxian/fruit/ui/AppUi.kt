@@ -909,18 +909,14 @@ fun TianXianApp(
         action?.invoke()
     }
 
-    val syncRefreshVersion =
-        SyncUiRefreshBus.version.intValue
+    val syncRefreshVersion = SyncUiRefreshBus.version.intValue
+    // Local writes still invalidate all dependent views. Remote changes use
+    // per-module generations; unknown/finance changes fall back to all modules.
+    val activeModule = if (weatherDetailVisible || businessAdviceVisible) AppPage.HOME else page
+    val pageDataVersion = dataVersion + SyncUiRefreshBus.dataVersion(currentBook.id, activeModule.name)
 
-    LaunchedEffect(
-        syncRefreshVersion
-    ) {
-        if (syncRefreshVersion > 0) {
-            // 自动同步结束（成功或失败）后刷新状态与当前页面缓存。
-            syncRequested = false
-            // 不调用 notifyDataChanged()，避免再次调度云同步。
-            dataVersion++
-        }
+    LaunchedEffect(syncRefreshVersion) {
+        if (syncRefreshVersion > 0) syncRequested = false
     }
 
     var authVersion by remember {
@@ -1261,7 +1257,7 @@ fun TianXianApp(
                     ) {
                         WeatherDetailContent(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             initialDate = weatherDetailDate,
@@ -1278,7 +1274,7 @@ fun TianXianApp(
                     ) {
                         BusinessAdviceDetailContent(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             initialDate = businessAdviceDate,
@@ -1289,7 +1285,7 @@ fun TianXianApp(
                 } else when (page) {
                     AppPage.HOME -> HomeScreen(
                         db = db,
-                        dataVersion = dataVersion,
+                        dataVersion = pageDataVersion,
                         ledgerManager =
                             ledgerManager,
                         currentBook =
@@ -1434,7 +1430,7 @@ fun TianXianApp(
                     AppPage.INVENTORY ->
                         InventoryScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             workDate = workDate,
@@ -1446,7 +1442,7 @@ fun TianXianApp(
                         PurchaseScreen(
                             db = db,
                             dataVersion =
-                                dataVersion,
+                                pageDataVersion,
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             onChanged = {
@@ -1468,7 +1464,7 @@ fun TianXianApp(
                         CollaborativePurchaseContent(
                             db = db,
                             dataVersion =
-                                dataVersion,
+                                pageDataVersion,
                             currentBook =
                                 liveCurrentBook,
                             cloudSyncManager =
@@ -1480,7 +1476,7 @@ fun TianXianApp(
                     AppPage.SESSION ->
                         SessionScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
                             workDate = workDate,
@@ -1515,7 +1511,7 @@ fun TianXianApp(
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             protectHistoricalAction = protectHistoricalAction,
@@ -1526,7 +1522,7 @@ fun TianXianApp(
                         )
                     AppPage.MORE -> MoreScreen(
                         db = db,
-                        dataVersion = dataVersion,
+                        dataVersion = pageDataVersion,
                         initialSub = moreTarget,
                         customerInitialDate = customerOpenDate,
                         customerInitialStoreId = customerOpenStoreId,

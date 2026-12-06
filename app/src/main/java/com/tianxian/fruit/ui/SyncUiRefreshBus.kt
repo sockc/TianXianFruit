@@ -1,13 +1,23 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import com.tianxian.fruit.sync.SyncRefreshPolicy
 
-/**
- * 云端自动同步完成后的轻量 UI 刷新信号。
- *
- * 只递增 Compose 状态，通知当前页面重新读取本地数据库；
- * 不会主动发起新的云同步，因此不会形成同步循环。
- */
+/** UI-thread-only publication. Each ledger/module keeps its own monotonic
+ * generation so conflated callbacks cannot lose an earlier invalidation. */
 object SyncUiRefreshBus {
     val version = mutableIntStateOf(0)
+    private val moduleVersions = mutableStateMapOf<Pair<String, String>, Int>()
+
+    fun dataVersion(bookId: String, module: String): Int =
+        moduleVersions[bookId to module] ?: 0
+
+    fun publish(bookId: String, changedTables: Set<String>? = null) {
+        SyncRefreshPolicy.affected(changedTables).forEach { module ->
+            val key = bookId to module
+            moduleVersions[key] = (moduleVersions[key] ?: 0) + 1
+        }
+        version.intValue++
+    }
 }

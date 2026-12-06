@@ -201,9 +201,11 @@ internal fun CollaborativePurchaseContent(
         result
             .onSuccess {
                 refreshVersion++
-                // A cloud refresh is not a local edit. Do not schedule another upload.
+                // Notify all dependent pages without scheduling a second upload.
+                SyncUiRefreshBus.publish(currentBook.id, it.changedTables)
             }
             .onFailure {
+                SyncUiRefreshBus.publish(currentBook.id)
                 message =
                     "刷新失败：" +
                         (

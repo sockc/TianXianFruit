@@ -59,9 +59,9 @@ class MainActivity : FragmentActivity() {
             )
 
         cloudSyncManager
-            .setAutoSyncListener {
+            .setAutoSyncListener { bookId, tables ->
                 runOnUiThread {
-                    SyncUiRefreshBus.version.intValue++
+                    if (!isDestroyed && bookId == currentBook.id) SyncUiRefreshBus.publish(bookId, tables)
                 }
             }
 
@@ -155,7 +155,7 @@ class MainActivity : FragmentActivity() {
                     runOnUiThread { recreate() }
                 } else if (downloaded > 0) {
                     runOnUiThread {
-                        SyncUiRefreshBus.version.intValue++
+                        if (!isDestroyed) SyncUiRefreshBus.publish(currentBook.id)
                     }
                 }
             }.start()

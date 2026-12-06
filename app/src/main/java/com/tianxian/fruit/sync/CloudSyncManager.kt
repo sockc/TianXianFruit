@@ -117,7 +117,9 @@ data class CloudSyncResult(
     val downloaded: Int,
     val conflicts: Int,
     val serverCursor: Long,
-    val message: String
+    val message: String,
+    // null = conservative full refresh; empty = status only.
+    val changedTables: Set<String>? = null
 )
 
 class CloudApiException(
@@ -161,12 +163,12 @@ class CloudSyncManager(
 
     @Volatile
     private var autoSyncListener:
-        (() -> Unit)? =
+        ((String, Set<String>?) -> Unit)? =
         null
 
     fun setAutoSyncListener(
         listener:
-            (() -> Unit)?
+            ((String, Set<String>?) -> Unit)?
     ) {
         autoSyncListener = listener
     }
@@ -1419,11 +1421,12 @@ class CloudSyncManager(
                         )
 
                     var retryDelay: Long? = null
+                    var changedTables: Set<String>? = null
                     try {
-                        syncCurrentBook(
+                        changedTables = syncCurrentBook(
                             db = localDb,
                             book = liveBook
-                        )
+                        ).changedTables
                         retryAttempt = 0
                     } catch (
                         error: Throwable
@@ -1442,7 +1445,7 @@ class CloudSyncManager(
                         // 成功或失败都刷新前台同步状态，避免页面长期停留在旧状态。
                         runCatching {
                             autoSyncListener
-                                ?.invoke()
+                                ?.invoke(liveBook.id, changedTables)
                         }
                     }
                     // Re-enter ordinary versioned sync, never a financial operation endpoint.
@@ -1459,6 +1462,8 @@ class CloudSyncManager(
                 }
             } finally {
                 autoRunning.set(false)
+                // The completion callback above may run before the worker becomes idle.
+                runCatching { autoSyncListener?.invoke(book.id, emptySet()) }
 
                 if (
                     autoPending &&
@@ -2417,6 +2422,10 @@ class CloudSyncManager(
     ): CloudSyncResult {
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
+        val changedTables = linkedSetOf<String>()
+        val priorFinance = db.v64FinanceCorrection()
+        val hadConflicts = db.getSyncConflictCount() > 0
+        var fullRefresh = hadConflicts
         val current =
             requireSession()
 
@@ -2457,6 +2466,8 @@ class CloudSyncManager(
         if (permissionChanged) {
             db.setServerCursor(0L)
         }
+        if (permissionChanged || book.name != cloudBook.name ||
+            !book.cloudEnabled || book.cloudBookId != cloudBook.id) fullRefresh = true
 
         val canEdit =
             cloudBook.role ==
@@ -2491,6 +2502,7 @@ class CloudSyncManager(
             cloudBook = cloudBook
         )
 
+        if (priorFinance != db.v64FinanceCorrection()) fullRefresh = true
         var uploadedCount = 0
         var conflictCount =
             db.getManualSyncConflictCount()
@@ -2502,17 +2514,19 @@ class CloudSyncManager(
             }
         }.toSet()
 
-        if (
-            canEdit &&
-            conflictCount == 0
-        ) {
+        if (canEdit) {
             while (true) {
+                // A manual conflict never permits a financial or dependent business write.
+                val allowedNow = AndroidConflictIsolationPolicy.allowedOperations(
+                    allowedOperations, db.getManualSyncConflicts().map { it.tableName }.toSet()
+                )
+                if (allowedNow.isEmpty()) break
                 val pending =
                     db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
                         limit = 100,
-                        allowedOperations = allowedOperations
+                        allowedOperations = allowedNow
                     )
 
                 if (pending.isEmpty()) {
@@ -2639,6 +2653,8 @@ class CloudSyncManager(
                     db.getManualSyncConflictCount()
 
                 if (conflictCount > 0) {
+                    // Do not replay a conflicting batch in the same pass. The next sync
+                    // may send only the independently allowed plan UPSERTs.
                     break
                 }
 
@@ -2668,6 +2684,7 @@ class CloudSyncManager(
                 )
 
             if (needsStoreDailyBackfill) {
+                fullRefresh = true
                 storeDailyBackfill =
                     backfillStoreDailyRecords(
                         session = current,
@@ -2688,6 +2705,7 @@ class CloudSyncManager(
                 !isPurchaseActivityBackfillDone(
                     book.id
                 )
+            if (needsActivityBackfill) fullRefresh = true
 
             val pulled =
                 pullAll(
@@ -2701,7 +2719,8 @@ class CloudSyncManager(
                             0L
                         } else {
                             cursor
-                        }
+                        },
+                    changedTables = changedTables
                 )
 
             downloadedCount =
@@ -2801,6 +2820,9 @@ class CloudSyncManager(
         val canViewCustomer = cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
             "stats.view" in cloudBook.permissions
         if (canViewCustomer) {
+            // This bridge can reconcile local overnight provenance even on an empty pull.
+            // Treat it as a customer/business UI invalidation, not an inventory/plan change.
+            changedTables += SyncRefreshPolicy.CUSTOMER_SOURCE
             val customer = runCatching {
                 CustomerCloudBridge.sync(
                     context = appContext,
@@ -2858,7 +2880,10 @@ class CloudSyncManager(
             serverCursor =
                 cursor,
             message = if (customerSyncNote.isBlank()) message
-                else "$message；$customerSyncNote"
+                else "$message；$customerSyncNote",
+            changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
+                blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
+                else changedTables.toSet()
         )
     }
 
@@ -2947,7 +2972,8 @@ class CloudSyncManager(
         session: CloudSession,
         db: AppDatabase,
         book: LedgerBook,
-        startCursor: Long
+        startCursor: Long,
+        changedTables: MutableSet<String>? = null
     ): Pair<Int, Long> {
         var count = 0
         var cursor =
@@ -2973,6 +2999,7 @@ class CloudSyncManager(
             }
             pull.events.forEach {
                 event ->
+                if (!SyncTablePolicy.isLocalOnly(event.tableName)) changedTables?.add(event.tableName)
                 if (event.operation == "DELETE" && event.tableName in V64FinanceCorrection.tables &&
                     db.applyV64FinanceTombstone(event.tableName, event.syncId, event.rowVersion, event.payload, event.modifiedBy)) {
                     pendingRemoteDeletes.remove(event.tableName + "|" + event.syncId)
@@ -3093,7 +3120,9 @@ class CloudSyncManager(
         // V1.4.7.59: source rows and old settlement snapshots can arrive in
         // different cloud-event order. Reconcile after the complete pull so an
         // obsolete, not-yet-paid cash settlement cannot survive silently.
-        db.invalidateStaleUnsettledCashSettlements()
+        if (db.invalidateStaleUnsettledCashSettlements() > 0) {
+            changedTables?.add("daily_cash_settlement")
+        }
 
         return count to cursor
     }
