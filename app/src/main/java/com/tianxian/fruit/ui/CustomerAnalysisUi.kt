@@ -1794,10 +1794,12 @@ private fun CustomerPaymentRecordsContent(
             }
         }
                 items(
-                    count = minOf(pageSize, visible.size),
-                    key = { index -> visible[index].id }
-                ) { index ->
-                    val record = visible[index]
+                    visible.take(pageSize),
+                    key = {
+                        it.id
+                    }
+                ) {
+                    record ->
                     val excluded =
                         record.id in
                             excludedIds

@@ -19,3 +19,6 @@ RC3 Python run: 91/93 passed, two legacy source-contract tests errored because s
 
 ## RC5 checkpoint
 RC4 Python 93/93 passed, Kotlin compile failed in CustomerAnalysisUi due to missing effect block delimiters. Fix both. Replace global pending boolean with account/server/book queue, coalescing repeated requests and avoiding a delayed retry blocking another ready ledger. Session identity checked again at entry to ordinary sync; existing authorization/finance protections retained. Add queue JVM tests. Receipt list now indexed lazy display with filter-keyed page size; not SQL-level pagination. Position comparison no longer falls back to smart report while custom calculation is pending. CI and device acceptance remain required.
+
+## RC5.1 build correction
+RC5 Python checks: 92/93 passed; the single failing scroll contract requires the existing keyed LazyColumn `visible.take(pageSize)` structure. Restore that structure rather than changing the regression test. Retain background sorting/filtering, filter-keyed page size and other RC5 changes. Gradle was skipped on RC5; verification still required.
