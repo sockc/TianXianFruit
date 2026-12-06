@@ -552,18 +552,22 @@ internal fun CustomerAnalysisContent(
         )
     }
 
-    val analysis =
-        remember(allRecords, dateRange, today, tab) {
-            if (tab == CustomerAnalysisTab.OVERVIEW ||
-                tab == CustomerAnalysisTab.CUSTOMERS) {
+    val analysisState = remember(allRecords, dateRange, today, tab) {
+        mutableStateOf<CustomerAnalysisResult?>(null)
+    }
+    LaunchedEffect(analysisState) {
+        if (tab == CustomerAnalysisTab.OVERVIEW || tab == CustomerAnalysisTab.CUSTOMERS) {
+            analysisState.value = withContext(Dispatchers.Default) {
                 CustomerAnalyticsEngine.analyze(
                     allRecords = allRecords,
                     startDate = dateRange.first,
                     endDate = dateRange.second,
                     today = today
                 )
-            } else null
+            }
         }
+    }
+    val analysis = analysisState.value
 
     val periodPayments = remember(allRecords, dateRange) {
         allRecords.filter {
@@ -1166,7 +1170,11 @@ internal fun CustomerAnalysisContent(
                 else ->
                     when (tab) {
                         CustomerAnalysisTab.OVERVIEW ->
-                            CustomerOverview(
+                            if (analysis == null) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else CustomerOverview(
                                 result =
                                     requireNotNull(analysis),
                                 hourlyTraffic =
@@ -1248,7 +1256,11 @@ internal fun CustomerAnalysisContent(
                             )
 
                         CustomerAnalysisTab.CUSTOMERS ->
-                            CustomerDetailsContent(
+                            if (analysis == null) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else CustomerDetailsContent(
                                 result = requireNotNull(analysis),
                                 section = customerSection,
                                 onSectionChange = { customerSection = it },
@@ -1664,10 +1676,9 @@ private fun CustomerPaymentRecordsContent(
     var selectedBatchKeys by remember { mutableStateOf(emptySet<String>()) }
     var batchSaveError by remember { mutableStateOf(false) }
 
-    val payments =
-        remember(
-            records
-        ) {
+    val paymentsState = remember(records) { mutableStateOf<List<CustomerPaymentRecord>?>(null) }
+    LaunchedEffect(paymentsState) {
+        paymentsState.value = withContext(Dispatchers.Default) {
             records
                 .filter {
                     it.amount >
@@ -1683,6 +1694,11 @@ private fun CustomerPaymentRecordsContent(
                 )
         }
 
+    val payments = paymentsState.value
+    if (payments == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
     val visible =
         remember(
             payments,

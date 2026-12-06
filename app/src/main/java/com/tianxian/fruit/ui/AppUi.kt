@@ -5981,11 +5981,20 @@ private fun HomeScreen(
     val summary = remember(dataVersion, selectedDateString) {
         db.getDailySummary(selectedDateString)
     }
-    val operatingAnalysis = remember(dataVersion, selectedDateString) {
-        db.getOperatingAnalysis(selectedDateString)
+    val homeProfitState = remember(db, dataVersion, selectedDateString, canViewBusiness) {
+        mutableStateOf<OperatingAnalysisRecord?>(null)
     }
-    val profitOpportunity = remember(operatingAnalysis) {
-        ProfitOpportunityCalculator.calculate(operatingAnalysis.items.map(::opportunityInput))
+    LaunchedEffect(homeProfitState) {
+        if (canViewBusiness) {
+            homeProfitState.value = withContext(Dispatchers.IO) {
+                db.getOperatingAnalysis(selectedDateString)
+            }
+        }
+    }
+    val profitOpportunity = remember(homeProfitState.value) {
+        homeProfitState.value?.let {
+            ProfitOpportunityCalculator.calculate(it.items.map(::opportunityInput))
+        }
     }
     val records = remember(dataVersion, selectedDateString) {
         db.getDailyRecords(selectedDateString)
@@ -6460,6 +6469,7 @@ private fun HomeScreen(
                                     "🧮",
                                     "预估利润",
                                     when {
+                                        profitOpportunity == null -> "计算中…"
                                         !profitOpportunity.hasAvailableGoods -> "—"
                                         profitOpportunity.missingAvailable > 0 -> "缺资料${profitOpportunity.missingAvailable}种"
                                         else -> wholeMoney(profitOpportunity.knownAvailableProfit)

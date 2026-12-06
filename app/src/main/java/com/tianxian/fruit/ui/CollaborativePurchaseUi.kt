@@ -201,7 +201,7 @@ internal fun CollaborativePurchaseContent(
         result
             .onSuccess {
                 refreshVersion++
-                onChanged()
+                // A cloud refresh is not a local edit. Do not schedule another upload.
             }
             .onFailure {
                 message =
@@ -223,8 +223,9 @@ internal fun CollaborativePurchaseContent(
             currentBook.permission != "REVOKED"
         ) {
             while (true) {
-                delay(15_000L)
-                refreshCloud()
+                delay(30_000L)
+                // Shared scheduler coalesces collaboration and normal business requests.
+                if (!cloudSyncManager.isSyncRunning()) cloudSyncManager.scheduleAutoSync(currentBook)
             }
         }
     }
@@ -631,10 +632,7 @@ internal fun CollaborativePurchaseContent(
                 completingItem = null
                 editingCompletedPurchase = false
                 message = it
-                onChanged()
-                scope.launch {
-                    refreshCloud()
-                }
+                onChanged() // Parent already schedules ordinary background sync.
             }
         )
     }
@@ -651,7 +649,6 @@ internal fun CollaborativePurchaseContent(
                 message = result.message
                 if (result.success) {
                     onChanged()
-                    scope.launch { refreshCloud() }
                 }
             }
         )
@@ -670,7 +667,6 @@ internal fun CollaborativePurchaseContent(
                 message = result.message
                 if (result.success) {
                     onChanged()
-                    scope.launch { refreshCloud() }
                 }
             }
         )

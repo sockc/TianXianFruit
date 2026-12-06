@@ -1357,6 +1357,7 @@ class CloudSyncManager(
             return
         }
 
+        val scheduledSession = session() ?: return
         autoPending = true
 
         if (
@@ -1369,6 +1370,7 @@ class CloudSyncManager(
         }
 
         autoExecutor.execute {
+            var retryAttempt = 0
             try {
                 while (
                     !closed &&
@@ -1386,6 +1388,12 @@ class CloudSyncManager(
                         return@execute
                     }
 
+                    val activeSession = session()
+                    if (closed || activeSession?.username != scheduledSession.username ||
+                        activeSession?.baseUrl != scheduledSession.baseUrl) {
+                        autoPending = false
+                        break
+                    }
                     val liveBook =
                         ledgerManager
                             .getBook(
@@ -1410,14 +1418,18 @@ class CloudSyncManager(
                             seedDefaults = false
                         )
 
+                    var retryDelay: Long? = null
                     try {
                         syncCurrentBook(
                             db = localDb,
                             book = liveBook
                         )
+                        retryAttempt = 0
                     } catch (
                         error: Throwable
                     ) {
+                        retryDelay = AutoSyncRetryPolicy.delayMillis(error, retryAttempt)
+                        if (retryDelay != null) retryAttempt++
                         localDb.setLastCloudSync(
                             localDb
                                 .getLastCloudSyncAt(),
@@ -1432,6 +1444,17 @@ class CloudSyncManager(
                             autoSyncListener
                                 ?.invoke()
                         }
+                    }
+                    // Re-enter ordinary versioned sync, never a financial operation endpoint.
+                    // Do not discard queued local changes or bypass existing conflict gates.
+                    if (retryDelay != null && !closed) {
+                        try {
+                            Thread.sleep(retryDelay)
+                        } catch (_: InterruptedException) {
+                            return@execute
+                        }
+                        if (!closed && session()?.username == scheduledSession.username &&
+                            session()?.baseUrl == scheduledSession.baseUrl) autoPending = true
                     }
                 }
             } finally {
@@ -2747,7 +2770,7 @@ class CloudSyncManager(
         val message =
             when {
                 conflictCount > 0 ->
-                    "检测到 $conflictCount 条批量删除待确认；其余修改已按最新版本同步"
+                    "检测到 $conflictCount 条记录待人工确认；常规账本同步暂缓，未上传修改保留在本机"
 
                 storeDailyBackfill.unresolved > 0 ->
                     "营业历史重新校验后仍有 ${storeDailyBackfill.unresolved} 条有效记录未恢复；不会标记为完整同步，下次继续重试"
