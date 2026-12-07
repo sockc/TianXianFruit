@@ -7855,7 +7855,6 @@ private fun PurchaseScreen(
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
-    var ownBuyerMenu by remember(buyerKey) { mutableStateOf(false) }
     var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -8249,7 +8248,7 @@ private fun PurchaseScreen(
         val sharing = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
             dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
         if (sharing && pending.isNotEmpty() && partners.none { it.id == ownBuyerId }) {
-            message = "请先选择本人采购人，再一键完成本人负责的商品"
+            message = "请先在共享采购管理中选择本人采购人，再一键完成本人负责的商品"
             return
         }
         if (sharing && dailyShared.stale && dailyShared.rows.any { it.item.mine && it.item.status == "PENDING" }) {
@@ -8876,28 +8875,12 @@ private fun PurchaseScreen(
         if (editingOrderId == null && sharedSession != null) {
             item(key = "inline_shared_purchase") {
                 SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
-                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() }, sharedState = dailyShared)
-            }
-            if (dailyShared.enabled && partners.isNotEmpty()) {
-                item(key = "shared_own_buyer") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("待采购 · 本人优先", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Box {
-                            TextButton(onClick = { ownBuyerMenu = true }) {
-                                Text(partners.firstOrNull { it.id == ownBuyerId }?.let { "本人：${it.name}" } ?: "选择本人采购人")
-                            }
-                            DropdownMenu(expanded = ownBuyerMenu, onDismissRequest = { ownBuyerMenu = false }) {
-                                partners.forEach { partner ->
-                                    DropdownMenuItem(text = { Text(partner.name) }, onClick = {
-                                        ownBuyerId = partner.id
-                                        sharedBuyerPrefs.edit().putLong(buyerKey, partner.id).apply()
-                                        ownBuyerMenu = false
-                                    })
-                                }
-                            }
-                        }
-                    }
-                }
+                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() },
+                    sharedState = dailyShared, ownBuyerId = ownBuyerId,
+                    onOwnBuyerChange = { selected ->
+                        ownBuyerId = selected
+                        sharedBuyerPrefs.edit().putLong(buyerKey, selected).apply()
+                    })
             }
             if (dailyShared.warning.isNotBlank()) item(key = "shared_warning") {
                 Text(dailyShared.warning, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
