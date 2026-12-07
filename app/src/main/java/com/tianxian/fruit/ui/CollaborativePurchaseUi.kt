@@ -155,6 +155,9 @@ internal fun CollaborativePurchaseContent(
     var showAdd by remember {
         mutableStateOf(false)
     }
+    var assigningBuyerItem by remember(currentBook.id) {
+        mutableStateOf<PurchasePlanItemRecord?>(null)
+    }
 
     var completingItem by remember {
         mutableStateOf<PurchasePlanItemRecord?>(
@@ -467,6 +470,17 @@ internal fun CollaborativePurchaseContent(
                         onRestoreCompleted = {},
                         onDeleteCompleted = {}
                     )
+                    if (canEditPlan) {
+                        TextButton(
+                            onClick = { assigningBuyerItem = item },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text(
+                                "采购人：" + item.buyerName.ifBlank { "未指定，点击选择" },
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                     if (inlineCompletionId == item.id) {
                         CollaborationInlineCompletionEditor(
                             db = db,
@@ -547,6 +561,38 @@ internal fun CollaborativePurchaseContent(
                 )
             }
         }
+    }
+
+    assigningBuyerItem?.let { item ->
+        val partnerOptions = db.getPartners()
+        AlertDialog(
+            onDismissRequest = { assigningBuyerItem = null },
+            title = { Text("指定采购人 · ${item.fruitName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("使用现有账本采购人。分配后，受邀账号的对应待采购会自动靠前。")
+                    partnerOptions.forEach { partner ->
+                        TextButton(onClick = {
+                            if (db.assignPendingCollaborationBuyer(item.id, partner)) {
+                                message = "已分配给 ${partner.name}"
+                                assigningBuyerItem = null
+                                onChanged()
+                                if (currentBook.cloudEnabled && currentBook.permission != "REVOKED") {
+                                    cloudSyncManager.scheduleAutoSync(currentBook)
+                                }
+                            } else {
+                                message = "分配失败，请刷新待采购状态后重试"
+                            }
+                        }) {
+                            Text(partner.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { assigningBuyerItem = null }) { Text("关闭") }
+            }
+        )
     }
 
     if (showCollaborationInfo) {
