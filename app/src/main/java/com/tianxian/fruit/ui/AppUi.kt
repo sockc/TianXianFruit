@@ -8938,7 +8938,8 @@ private fun PurchaseScreen(
         val remotePending = if (editingOrderId == null && dailyShared.enabled)
             dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.id }
         else emptyList()
-        val combined = if (editingOrderId == null && dailyShared.enabled) {
+        val combined: List<Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>> =
+            if (editingOrderId == null && dailyShared.enabled) {
             val ownRows = visiblePurchaseRows.filter { ownBuyerId > 0 && collaborationItemFor(it)?.status == 0 &&
                 collaborationItemFor(it)?.buyerId == ownBuyerId }
             val otherRows = visiblePurchaseRows.filterNot { it in ownRows }
