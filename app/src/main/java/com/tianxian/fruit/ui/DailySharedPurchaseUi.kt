@@ -30,11 +30,13 @@ import java.math.BigDecimal
 import java.util.UUID
 
 /** Remote rows are projections, never copied into the local financial tables. */
-internal class DailySharedPurchaseState {
+internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$sourceBookId|${item.syncId}"
+
+internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
-    var pendingSessions by mutableStateOf<Set<String>>(emptySet())
+    var pendingItems by mutableStateOf<Set<String>>(emptySet())
     var warning by mutableStateOf("")
     var deliveryWarning by mutableStateOf("")
     var stale by mutableStateOf(true)
@@ -52,7 +54,7 @@ internal data class DailyInviteSnapshot(
 
 private data class DailyLoad(
     val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
-    val pendingSessions: Set<String>, val deliveryWarning: String,
+    val pendingItems: Set<String>, val deliveryWarning: String,
     val invitations: DailyInviteSnapshot
 )
 
@@ -82,9 +84,14 @@ internal fun rememberDailySharedPurchaseState(
 ): DailySharedPurchaseState {
     val context = LocalContext.current
     val state = remember(session?.baseUrl, session?.username, session?.token, book.id, book.cloudBookId, book.cloudEnabled, date) {
-        DailySharedPurchaseState()
+        DailySharedPurchaseState(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
     }
     val journal = remember(context) { SimplePurchaseJournal(context) }
+    LaunchedEffect(session?.baseUrl, session?.username, session?.token) {
+        if (session != null && withContext(Dispatchers.IO) { journal.forCurrentAccount(session).isNotEmpty() }) {
+            runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+        }
+    }
     LaunchedEffect(state, state.refreshVersion) {
         if (session == null) return@LaunchedEffect
         val client = SimpleSharedPurchaseClient(session)
@@ -145,15 +152,18 @@ internal fun rememberDailySharedPurchaseState(
                         emptyList()
                     }
                     val operations = journal.forCurrentAccount(session)
-                    val relevant = operations.filter { op -> rows.any { row -> row.sessionId == op.sessionId } }
+                    val pending = rows.filter { row ->
+                        operations.any { op -> op.itemSyncId == row.item.syncId &&
+                            (op.sourceBookId?.let { it == row.sourceBookId } ?: (op.sessionId == row.sessionId)) }
+                    }.map { it.pendingKey() }.toSet()
                     stateForDelivery(operations, journal, session).let { delivery ->
-                        DailyLoad(enabled, rows, relevant.map { it.sessionId }.toSet(), delivery, latestInvites)
+                        DailyLoad(enabled, rows, pending, delivery, latestInvites)
                     }
                 }
                 state.invitations = result.invitations
                 state.enabled = result.enabled
                 state.rows = result.rows
-                state.pendingSessions = result.pendingSessions
+                state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
                 state.stale = false
@@ -227,7 +237,9 @@ internal fun DailySharedCompleteDialog(
     session: CloudSession,
     cloudSyncManager: CloudSyncManager,
     state: DailySharedPurchaseState,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit = onDismiss,
+    onSkip: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val journal = remember(context) { SimplePurchaseJournal(context) }
@@ -243,7 +255,9 @@ internal fun DailySharedCompleteDialog(
     val current = state.rows.firstOrNull {
         it.sourceBookId == row.sourceBookId && it.item.syncId == item.syncId && it.item.status == "PENDING"
     }
-    val unchanged = current == row && !state.stale && row.sessionId !in state.pendingSessions && row.expiresAtMillis > System.currentTimeMillis()
+    val unchanged = current != null && current.invitationId == row.invitationId &&
+        current.sessionId == row.sessionId && current.item == row.item && current.canComplete &&
+        !state.stale && row.pendingKey() !in state.pendingItems && row.expiresAtMillis > System.currentTimeMillis()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("完成采购 · ${item.name}") },
@@ -268,18 +282,24 @@ internal fun DailySharedCompleteDialog(
                         warning = "账号设备尚未同步"
                     } else {
                         val body = SimpleSharedPurchaseClient.Completion(
-                            row.sessionId, item.syncId, item.itemVersion, row.planVersion, item.collaborationVersion,
-                            UUID.randomUUID().toString(), device, quantity, amount, weight, row.invitationId, row.sourceBookId)
+                            row.sessionId, item.syncId, item.itemVersion, current?.planVersion ?: row.planVersion, item.collaborationVersion,
+                            UUID.randomUUID().toString(), device, quantity, amount, weight, row.invitationId, row.sourceBookId,
+                            state.purchaseDate, state.viewerBookId)
                         if (journal.save(session, body)) {
-                            state.pendingSessions = state.pendingSessions + row.sessionId
+                            state.pendingItems = state.pendingItems + row.pendingKey()
                             runCatching { SimplePurchaseSyncWorker.enqueue(context) }
                             state.refresh()
-                            onDismiss()
-                        } else warning = "本机已有待确认采购，请勿重复提交"
+                            onSaved()
+                        } else warning = "该商品已有本机待确认采购，请勿重复提交"
                     }
                 }) { Text("完成采购") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = {
+            Row {
+                if (onSkip != null) TextButton(onClick = onSkip) { Text("跳过") }
+                TextButton(onClick = onDismiss) { Text(if (onSkip != null) "结束" else "取消") }
+            }
+        }
     )
 }
 
@@ -310,7 +330,7 @@ internal fun DailySharedPurchaseOnlyScreen(
             val completed = state.rows.filter { it.item.status == "COMPLETED" }
             item { Text("待采购 · ${pending.size} 项", fontWeight = FontWeight.SemiBold) }
             items(pending, key = { "p_${it.sourceBookId}_${it.item.syncId}" }) {
-                DailySharedPurchaseRow(it, it.sessionId in state.pendingSessions, state.stale) { selected = it }
+                DailySharedPurchaseRow(it, it.pendingKey() in state.pendingItems, state.stale) { selected = it }
             }
             item { Text("已采购 · ${completed.size} 项", fontWeight = FontWeight.SemiBold) }
             items(completed, key = { "c_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) {
@@ -318,5 +338,5 @@ internal fun DailySharedPurchaseOnlyScreen(
             }
         }
     }
-    selected?.let { DailySharedCompleteDialog(it, session, cloudSyncManager, state) { selected = null } }
+    selected?.let { DailySharedCompleteDialog(it, session, cloudSyncManager, state, onDismiss = { selected = null }) }
 }
