@@ -3377,6 +3377,13 @@ class CloudSyncManager(
             .apply()
     }
 
+    /**
+     * Device identity already registered during account login.
+     * External V73 purchases must use this SAME scoped identity, never a
+     * random or unregistered device ID. Does not modify sync behavior.
+     */
+    fun scopedPurchaseDeviceId(): String? = session()?.let { serverDeviceId(it) }
+
     private fun serverDeviceId(
         session: CloudSession
     ): String =
