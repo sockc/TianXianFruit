@@ -15,7 +15,9 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
         val purchaseDate: String,
         val status: String,
         val revision: Long,
-        val expiresAt: String
+        val expiresAt: String,
+        val inviterUserId: String = "",
+        val recipientBookId: String? = null
     )
 
     private fun canonicalUuid(value: String): String =
@@ -105,7 +107,9 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
                     row.optString("purchase_date"),
                     status,
                     revision,
-                    row.optString("expires_at")
+                    row.optString("expires_at"),
+                    row.optString("inviter_user_id"),
+                    row.optString("recipient_book_id").takeIf { it.isNotBlank() && it != "null" }
                 )
             }.getOrNull()
         }

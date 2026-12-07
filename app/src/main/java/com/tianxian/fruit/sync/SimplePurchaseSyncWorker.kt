@@ -40,14 +40,25 @@ internal class SimplePurchaseSyncWorker(
                 val result = try {
                     client.receipt(op) ?: client.complete(op)
                 } catch (e: CloudApiException) {
-                    if (e.statusCode in listOf(401, 403, 409, 410, 422, 503)) continue
+                    if (e.statusCode in listOf(401, 403, 409, 410, 422, 503)) {
+                        journal.rememberFailure(current, op, when (e.statusCode) {
+                            409 -> "采购状态已变化，请核对双方清单；本机待确认数据仍保留"
+                            401, 403, 410 -> "账号或邀请授权已失效，待确认采购仍保留"
+                            422 -> "采购输入未通过服务器校验，待确认采购仍保留"
+                            else -> "共享采购暂不可用，待确认采购仍保留"
+                        })
+                        continue
+                    }
                     if (e.statusCode in 500..599 || e.statusCode in listOf(408, 429))
                         return@withContext Result.retry()
                     continue
                 }
                 if (!journal.clearWithReceipt(current, op, result) &&
                     journal.pending(current, op.sessionId) != null
-                ) return@withContext Result.retry()
+                ) {
+                    journal.rememberFailure(current, op, "尚未核对到对应正式采购回执，已保留本机数据")
+                    return@withContext Result.retry()
+                }
             }
             Result.success()
         } catch (_: IOException) {

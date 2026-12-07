@@ -1120,6 +1120,9 @@ fun TianXianApp(
             BookPermissions.PURCHASE_EDIT
         )
 
+    val purchaseCloudSession = cloudSyncManager.session()
+    val canOpenPurchase = canPurchaseEdit || purchaseCloudSession != null
+
     val canBusinessEdit =
         hasPermission(
             BookPermissions.BUSINESS_EDIT
@@ -1209,7 +1212,7 @@ fun TianXianApp(
                                 AppPage.MORE ->
                                     true
                                 AppPage.PURCHASE ->
-                                    canPurchaseEdit
+                                    canOpenPurchase
                                 AppPage.SESSION ->
                                     canBusinessEdit
                                 AppPage.SETTLEMENT ->
@@ -1315,7 +1318,7 @@ fun TianXianApp(
                                 AppPage.MORE
                         },
                         onPurchase = {
-                            if (canPurchaseEdit) {
+                            if (canOpenPurchase) {
                                 page =
                                     AppPage.PURCHASE
                             }
@@ -1438,8 +1441,8 @@ fun TianXianApp(
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
-                    AppPage.PURCHASE ->
-                        PurchaseScreen(
+                    AppPage.PURCHASE -> {
+                        if (canPurchaseEdit) PurchaseScreen(
                             db = db,
                             dataVersion =
                                 pageDataVersion,
@@ -1462,8 +1465,14 @@ fun TianXianApp(
                             canOpenCollaboration =
                                 hasPermission(BookPermissions.PURCHASE_ACTIVITY_VIEW) ||
                                     hasPermission(BookPermissions.PURCHASE_VIEW),
-                            onOpenCollaboration = { page = AppPage.PLAN }
-                        )
+                            onOpenCollaboration = { page = AppPage.PLAN },
+                            currentBook = liveCurrentBook,
+                            cloudSyncManager = cloudSyncManager
+                        ) else if (purchaseCloudSession != null) {
+                            DailySharedPurchaseOnlyScreen(purchaseCloudSession, liveCurrentBook, workDate,
+                                cloudSyncManager, onDate = { newDate -> requestLeave { workDate = newDate } })
+                        }
+                    }
                     AppPage.PLAN ->
                         CollaborativePurchaseContent(
                             db = db,
@@ -7830,13 +7839,27 @@ private fun PurchaseScreen(
         (String, String, () -> Unit) -> Unit,
     onOpenHistory: () -> Unit,
     canOpenCollaboration: Boolean,
-    onOpenCollaboration: () -> Unit
+    onOpenCollaboration: () -> Unit,
+    currentBook: LedgerBook,
+    cloudSyncManager: CloudSyncManager
 ) {
     val dbContext = LocalContext.current
     val focusManager = LocalFocusManager.current
     val date = workDate
     val fruits = remember(dataVersion) { db.getFruits() }
     val partners = remember(dataVersion) { db.getPartners() }
+    val sharedSession = cloudSyncManager.session()
+    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date)
+    val buyerKey = "${sharedSession?.baseUrl.orEmpty()}|${sharedSession?.username.orEmpty()}|${currentBook.id}"
+    val sharedBuyerPrefs = remember(buyerKey) {
+        dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
+    }
+    var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
+    var ownBuyerMenu by remember(buyerKey) { mutableStateOf(false) }
+    var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
+        mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
+    }
+
 
     // 新增采购时采购人属于“每一种商品”，不再使用整页单一采购人。
     // 只有编辑历史正式采购单时，才保留整单采购人选择。
@@ -8817,8 +8840,43 @@ private fun PurchaseScreen(
             }
         }
 
+        // Share invitations and data directly in the original purchase page.
+        if (editingOrderId == null && sharedSession != null) {
+            item(key = "inline_shared_purchase") {
+                SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
+                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() })
+            }
+            if (dailyShared.enabled && partners.isNotEmpty()) {
+                item(key = "shared_own_buyer") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("待采购 · 本人优先", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { ownBuyerMenu = true }) {
+                                Text(partners.firstOrNull { it.id == ownBuyerId }?.let { "本人：${it.name}" } ?: "选择本人采购人")
+                            }
+                            DropdownMenu(expanded = ownBuyerMenu, onDismissRequest = { ownBuyerMenu = false }) {
+                                partners.forEach { partner ->
+                                    DropdownMenuItem(text = { Text(partner.name) }, onClick = {
+                                        ownBuyerId = partner.id
+                                        sharedBuyerPrefs.edit().putLong(buyerKey, partner.id).apply()
+                                        ownBuyerMenu = false
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (dailyShared.warning.isNotBlank()) item(key = "shared_warning") {
+                Text(dailyShared.warning, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+            if (dailyShared.deliveryWarning.isNotBlank()) item(key = "shared_delivery_warning") {
+                DailyDeliveryWarning(dailyShared)
+            }
+        }
+
         // Shortcut into the same ledger plan; protect unsaved purchase drafts.
-        if (editingOrderId == null && canOpenCollaboration) {
+        if (editingOrderId == null && canOpenCollaboration && !dailyShared.enabled) {
             item {
                 TextButton(
                     onClick = {
@@ -8883,25 +8941,42 @@ private fun PurchaseScreen(
                 null
             }
 
+        val visiblePurchaseRows = rows.filterNot { row ->
+            editingOrderId == null && collaborationItemFor(row)?.status == 1
+        }
+        // Stable identity includes the source ledger. Remote rows never become local drafts.
+        val remotePending = if (editingOrderId == null && dailyShared.enabled)
+            dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.id }
+        else emptyList()
+        val combined: List<Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>> =
+            if (editingOrderId == null && dailyShared.enabled) {
+            val ownRows = visiblePurchaseRows.filter { ownBuyerId > 0 && collaborationItemFor(it)?.status == 0 &&
+                collaborationItemFor(it)?.buyerId == ownBuyerId }
+            val otherRows = visiblePurchaseRows.filterNot { it in ownRows }
+            ownRows.map { it to null } + remotePending.filter { it.item.mine }.map { null to it } +
+                otherRows.map { it to null } + remotePending.filterNot { it.item.mine }.map { null to it }
+        } else visiblePurchaseRows.map { it to null }
         val groupedPendingItems =
-            collaborationPlan
-                ?.items
-                .orEmpty()
-                .filter { it.status == 0 }
+            collaborationPlan?.items.orEmpty().filter { it.status == 0 }
                 .groupBy { it.buyerId to it.buyerName.ifBlank { "未指定采购人" } }
-        val pendingGroupFirstItemIds =
-            groupedPendingItems.values.mapNotNull { group -> group.firstOrNull()?.id }.toSet()
-
-        val visiblePurchaseRows =
-            rows.filterNot { row ->
-                editingOrderId == null &&
-                    collaborationItemFor(row)?.status == 1
-            }
+        val pendingGroupFirstItemIds = combined.mapNotNull { entry ->
+            entry.first?.let { collaborationItemFor(it) }?.takeIf { it.status == 0 }
+        }.groupBy { it.buyerId to it.buyerName.ifBlank { "未指定采购人" } }
+            .values.mapNotNull { it.firstOrNull()?.id }.toSet()
 
         items(
-            visiblePurchaseRows,
-            key = { row -> "purchase_draft_${row.rowId}" }
-        ) { row ->
+            combined,
+            key = { entry -> entry.first?.let { "purchase_draft_${it.rowId}" } ?:
+                "shared_pending_${entry.second!!.sourceBookId}_${entry.second!!.item.syncId}" }
+        ) { entry ->
+            val remote = entry.second
+            if (remote != null) {
+                DailySharedPurchaseRow(remote, remote.sessionId in dailyShared.pendingSessions, dailyShared.stale) {
+                    remoteCompletion = remote
+                }
+                return@items
+            }
+            val row = entry.first!!
             val collaborationItem = collaborationItemFor(row)
             val savedPending =
                 editingOrderId == null &&
@@ -9283,6 +9358,22 @@ private fun PurchaseScreen(
             }
         }
 
+        if (editingOrderId == null && dailyShared.enabled) {
+            val remoteCompleted = dailyShared.rows.filter { it.item.status == "COMPLETED" && it.sourceBookId != currentBook.id }
+            if (remoteCompleted.isNotEmpty()) {
+                item(key = "remote_completed_title") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("共享已采购", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("${remoteCompleted.size} 项 · 不计入本账本", color = Color.Gray,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
+                    DailySharedPurchaseRow(row, busy = false, stale = dailyShared.stale, onComplete = {})
+                }
+            }
+        }
+
         item {
             HorizontalDivider()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -9481,6 +9572,12 @@ private fun PurchaseScreen(
                 onChanged()
             }
         )
+    }
+
+    val selectedRemote = remoteCompletion
+    if (sharedSession != null && selectedRemote != null) {
+        DailySharedCompleteDialog(selectedRemote, sharedSession, cloudSyncManager, dailyShared,
+            onDismiss = { remoteCompletion = null })
     }
 
     if (addFruitDialog) {

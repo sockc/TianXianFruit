@@ -38,7 +38,9 @@ internal fun SimpleSharedPurchaseCard(
     currentBook: LedgerBook,
     date: String,
     partners: List<PartnerOption>,
-    cloudSyncManager: CloudSyncManager
+    cloudSyncManager: CloudSyncManager,
+    inlineBoard: Boolean = false,
+    onDailyChanged: () -> Unit = {}
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -48,29 +50,74 @@ internal fun SimpleSharedPurchaseCard(
     }
     val scope = rememberCoroutineScope()
     var serial by remember(session.token, currentBook.id, date) { mutableIntStateOf(0) }
-    var enabled by remember(session.token) { mutableStateOf(false) }
-    var ownerAllowed by remember(session.token, currentBook.id) { mutableStateOf(false) }
+    var enabled by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
+    var ownerAllowed by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
+    var dailySupported by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
     var working by remember(session.token) { mutableStateOf(false) }
     var message by remember(session.token) { mutableStateOf("") }
-    var incoming by remember(session.token) {
+    var incoming by remember(session.token, currentBook.id, date) {
         mutableStateOf<List<ScopedPurchaseInvitationClient.Invitation>>(emptyList())
     }
-    var outgoing by remember(session.token, date) {
+    var outgoing by remember(session.token, currentBook.id, date) {
         mutableStateOf<List<SimpleSharedPurchaseClient.Sent>>(emptyList())
     }
     var expanded by remember(session.token, currentBook.id) { mutableStateOf(false) }
-    var recipient by remember(session.token, currentBook.id) { mutableStateOf("") }
-    var buyerId by remember(session.token, currentBook.id) {
-        mutableStateOf(partners.firstOrNull()?.id ?: 0L)
+    val context = LocalContext.current
+    val prefs = remember(context, session.baseUrl, session.username, currentBook.id) {
+        context.getSharedPreferences("shared_purchase_invites", android.content.Context.MODE_PRIVATE)
+    }
+    val preferenceKey = remember(session.baseUrl, session.username, currentBook.id) {
+        "${session.baseUrl}|${session.username}|${currentBook.id}"
+    }
+    var recipient by remember(preferenceKey) { mutableStateOf(prefs.getString("$preferenceKey:recipient", "").orEmpty()) }
+    var buyerId by remember(preferenceKey) {
+        mutableStateOf(prefs.getLong("$preferenceKey:buyer", 0L).takeIf { saved ->
+            partners.any { it.id == saved }
+        } ?: partners.firstOrNull()?.id ?: 0L)
+    }
+    var accounts by remember(preferenceKey) {
+        mutableStateOf(runCatching {
+            val data = org.json.JSONArray(prefs.getString("$preferenceKey:accounts", "[]"))
+            (0 until data.length()).map { i ->
+                val row = data.getJSONObject(i)
+                SimpleSharedPurchaseClient.InviteAccount(row.getString("username"), row.optString("display_name"))
+            }
+        }.getOrDefault(emptyList()))
+    }
+    var accountMenu by remember(preferenceKey) { mutableStateOf(false) }
+    var loadingAccounts by remember(preferenceKey) { mutableStateOf(false) }
+    fun refreshAccounts() {
+        if (loadingAccounts) return
+        scope.launch {
+            loadingAccounts = true
+            try {
+                val loaded = withContext(Dispatchers.IO) { api.inviteAccounts(currentBook.id) }
+                accounts = loaded
+                val data = org.json.JSONArray()
+                loaded.forEach { data.put(org.json.JSONObject().put("username", it.username).put("display_name", it.displayName)) }
+                prefs.edit().putString("$preferenceKey:accounts", data.toString()).apply()
+                if (loaded.none { it.username == recipient }) recipient = ""
+                message = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "账号列表读取失败，请刷新；已记住的账号仍可邀请" }
+            finally { loadingAccounts = false }
+        }
+    }
+    LaunchedEffect(ownerAllowed, expanded, preferenceKey) {
+        if (ownerAllowed && expanded && accounts.isEmpty() && recipient.isBlank()) refreshAccounts()
     }
     var buyerMenu by remember { mutableStateOf(false) }
     var opened by remember(session.token) {
         mutableStateOf<ScopedPurchaseInvitationClient.Invitation?>(null)
     }
 
+    LaunchedEffect(session.token, currentBook.id, date) {
+        while (true) {
+            delay(15_000)
+            serial++
+        }
+    }
     LaunchedEffect(session.token, currentBook.id, date, serial) {
-        enabled = false
-        ownerAllowed = false
         try {
             val result = withContext<Triple<Boolean, List<ScopedPurchaseInvitationClient.Invitation>, List<SimpleSharedPurchaseClient.Sent>>?>(Dispatchers.IO) {
                 if (!api.enabled()) null
@@ -88,15 +135,26 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (result != null) {
+                dailySupported = withContext(Dispatchers.IO) { api.dailyEnabled() }
                 enabled = true
                 ownerAllowed = result.first
                 incoming = result.second
                 outgoing = result.third
+            } else {
+                enabled = false
+                ownerAllowed = false
+                incoming = emptyList()
+                outgoing = emptyList()
             }
-        } catch (_: Exception) {
-            enabled = false
-            incoming = emptyList()
-            outgoing = emptyList()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) {
+                enabled = false
+                ownerAllowed = false
+                incoming = emptyList()
+                outgoing = emptyList()
+            }
+            message = "共享采购同步暂不可用，稍后重试"
         }
     }
 
@@ -110,7 +168,7 @@ internal fun SimpleSharedPurchaseCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("共享待采购", fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f))
-                TextButton(onClick = { serial++ }, enabled = !working) {
+                TextButton(onClick = { serial++; onDailyChanged() }, enabled = !working) {
                     Text("刷新")
                 }
             }
@@ -119,15 +177,30 @@ internal fun SimpleSharedPurchaseCard(
                     onClick = { expanded = !expanded },
                     enabled = !working
                 ) {
-                    Text(if (expanded) "收起邀请" else "邀请其他账本账号协助采购")
+                    Text(if (expanded) "收起邀请" else if (recipient.isNotBlank()) "邀请 $recipient" else "邀请账号")
                 }
                 if (expanded) {
-                    OutlinedTextField(
-                        value = recipient,
-                        onValueChange = { recipient = it.take(64) },
-                        label = { Text("对方现有的登录账号") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(onClick = { accountMenu = true },
+                                enabled = !loadingAccounts, modifier = Modifier.fillMaxWidth()) {
+                                val account = accounts.firstOrNull { it.username == recipient }
+                                Text(account?.displayName?.takeIf { it.isNotBlank() }?.let { "$it · $recipient" }
+                                    ?: recipient.ifBlank { "选择邀请账号" })
+                            }
+                            DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                                accounts.forEach { account ->
+                                    DropdownMenuItem(
+                                        text = { Text(account.displayName.ifBlank { account.username } + " · " + account.username) },
+                                        onClick = { recipient = account.username; accountMenu = false }
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = { refreshAccounts() }, enabled = !loadingAccounts) {
+                            Text(if (loadingAccounts) "读取中" else "刷新账号")
+                        }
+                    }
                     Box {
                         OutlinedButton(onClick = { buyerMenu = true }) {
                             Text("对应本账本采购人：" +
@@ -151,7 +224,7 @@ internal fun SimpleSharedPurchaseCard(
                     Text("邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
                         style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     Button(
-                        enabled = !working && recipient.trim().isNotBlank() && buyerId > 0L,
+                        enabled = !working && recipient.trim().isNotBlank() && partners.any { it.id == buyerId },
                         onClick = {
                             scope.launch {
                                 working = true
@@ -160,7 +233,8 @@ internal fun SimpleSharedPurchaseCard(
                                         api.invite(currentBook.id, date, recipient, buyerId)
                                     }
                                     message = "已向 ${recipient.trim()} 发送采购邀请"
-                                    recipient = ""
+                                    prefs.edit().putString("$preferenceKey:recipient", recipient.trim())
+                                        .putLong("$preferenceKey:buyer", buyerId).apply()
                                     expanded = false
                                     serial++
                                 } catch (e: Exception) {
@@ -190,6 +264,7 @@ internal fun SimpleSharedPurchaseCard(
                                     working = true
                                     try {
                                         withContext(Dispatchers.IO) { api.revoke(inv) }
+                                        onDailyChanged()
                                         message = "已撤销邀请"
                                         serial++
                                     } catch (e: Exception) {
@@ -204,15 +279,46 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             incoming.forEach { inv ->
+                key(inv.invitationId) {
+                val mayShareOwn = dailySupported && currentBook.cloudEnabled &&
+                    currentBook.permission == "OWNER"
+                val reverseKey = "$preferenceKey:reverse:${inv.inviterUserId.ifBlank { inv.bookName }}"
+                var reverseBuyer by remember(reverseKey) {
+                    mutableLongStateOf(prefs.getLong(reverseKey, 0L))
+                }
+                var reverseMenu by remember(reverseKey) { mutableStateOf(false) }
+                val canBind = mayShareOwn && inv.recipientBookId == null
                 Column(Modifier.fillMaxWidth()) {
+                    if (canBind && inv.status in setOf("PENDING", "ACCEPTED") && partners.isNotEmpty()) {
+                        Box {
+                            TextButton(onClick = { reverseMenu = true }, enabled = !working) {
+                                Text("邀请方对应采购人：" +
+                                    (partners.firstOrNull { it.id == reverseBuyer }?.name ?: "未指定"))
+                            }
+                            DropdownMenu(expanded = reverseMenu, onDismissRequest = { reverseMenu = false }) {
+                                DropdownMenuItem(text = { Text("未指定") }, onClick = {
+                                    reverseBuyer = 0L
+                                    prefs.edit().remove(reverseKey).apply()
+                                    reverseMenu = false
+                                })
+                                partners.forEach { partner ->
+                                    DropdownMenuItem(text = { Text(partner.name) }, onClick = {
+                                        reverseBuyer = partner.id
+                                        prefs.edit().putLong(reverseKey, partner.id).apply()
+                                        reverseMenu = false
+                                    })
+                                }
+                            }
+                        }
+                    }
                     Text("${inv.bookName} · ${inv.purchaseDate}",
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") "可共同采购" else "等待接受",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        if (inv.status == "PENDING") {
-                            TextButton(enabled = !working, onClick = {
+                        if (inv.status == "PENDING" || (inv.status == "ACCEPTED" && canBind)) {
+                            if (inv.status == "PENDING") TextButton(enabled = !working, onClick = {
                                 scope.launch {
                                     working = true
                                     try {
@@ -226,16 +332,23 @@ internal fun SimpleSharedPurchaseCard(
                                 scope.launch {
                                     working = true
                                     try {
-                                        withContext(Dispatchers.IO) { invites.respond(inv, true) }
+                                        withContext(Dispatchers.IO) {
+                                            if (dailySupported) api.acceptDay(inv,
+                                                currentBook.id.takeIf { mayShareOwn },
+                                                reverseBuyer.takeIf { selected -> partners.any { it.id == selected } })
+                                            else invites.respond(inv, true)
+                                        }
+                                        onDailyChanged()
                                         serial++
                                     } catch(e:Exception){ message = e.message ?: "接受失败" }
                                     finally { working = false }
                                 }
-                            }) { Text("接受") }
-                        } else {
+                            }) { Text(if (inv.status == "ACCEPTED") "共享本账本" else if (mayShareOwn) "接受并共享本账本" else "接受") }
+                        } else if (!inlineBoard && !dailySupported) {
                             TextButton(onClick = { opened = inv }) { Text("查看采购清单") }
                         }
                     }
+                }
                 }
             }
             if (message.isNotBlank()) Text(message,
@@ -245,6 +358,13 @@ internal fun SimpleSharedPurchaseCard(
         }
     }
 
+    if (inlineBoard && !dailySupported) {
+        incoming.filter { it.status == "ACCEPTED" }.forEach { invitation ->
+            key(invitation.sessionId) {
+                SimpleSharedPurchaseBoard(session, invitation, cloudSyncManager, onDismiss = {}, inline = true)
+            }
+        }
+    }
     opened?.let { invitation ->
         SimpleSharedPurchaseBoard(
             session = session, invitation = invitation,
@@ -259,7 +379,8 @@ private fun SimpleSharedPurchaseBoard(
     session: CloudSession,
     invitation: ScopedPurchaseInvitationClient.Invitation,
     cloudSyncManager: CloudSyncManager,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    inline: Boolean = false
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -287,7 +408,9 @@ private fun SimpleSharedPurchaseBoard(
         try {
             board = withContext(Dispatchers.IO) { api.board(invitation.sessionId) }
             warning = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
+            if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) board = null
             warning = e.message ?: "无法查看共享采购清单"
         }
     }
@@ -304,14 +427,7 @@ private fun SimpleSharedPurchaseBoard(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("共享采购 · ${invitation.bookName}") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+    val boardContent: @Composable () -> Unit = {
                 if (pending != null) {
                     Text("本机已有一笔待服务器确认的采购（${pending!!.operationId.take(8)}），请勿重复提交。",
                         color = MaterialTheme.colorScheme.tertiary,
@@ -366,13 +482,25 @@ private fun SimpleSharedPurchaseBoard(
                 }
                 if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { serial++ }) { Text("刷新") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
-    )
+    }
+    if (inline) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("共享采购 · ${invitation.bookName}", fontWeight = FontWeight.SemiBold)
+            boardContent()
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("共享采购 · ${invitation.bookName}") },
+            text = {
+                Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) { boardContent() }
+            },
+            confirmButton = { TextButton(onClick = { serial++ }) { Text("刷新") } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+        )
+    }
 
     itemToComplete?.let { item ->
         val qtyValid = remember(quantity) {
