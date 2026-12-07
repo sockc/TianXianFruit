@@ -17,6 +17,7 @@ import com.tianxian.fruit.data.PartnerOption
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.SharedPurchaseBindingPolicy
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
@@ -382,13 +383,13 @@ internal fun SimpleSharedPurchaseCard(
                                                 val active = cloudSyncManager.session()
                                                 check(active?.username == session.username && active.baseUrl == session.baseUrl && active.token == session.token) { "登录账号已变化，请重新接受" }
                                                 val currentId = currentBook.cloudBookId.ifBlank { currentBook.id }
-                                                val bound = owned.firstOrNull { it.id == currentId }
-                                                if (bound == null && (mayShareOwn || owned.isNotEmpty())) {
+                                                val binding = SharedPurchaseBindingPolicy.resolve(currentId, owned.map { it.id }.toSet(), mayShareOwn)
+                                                if (binding.requiresLedger) {
                                                     if (mayShareOwn && owned.isEmpty()) cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
                                                     throw IllegalStateException("请先同步或切换到要共享的本人云端账本，再接受邀请；不会默认为单向共享")
                                                 }
-                                                api.acceptDay(inv, bound?.id,
-                                                    reverseBuyer.takeIf { selected -> bound != null && partners.any { it.id == selected } })
+                                                api.acceptDay(inv, binding.bookId,
+                                                    reverseBuyer.takeIf { selected -> binding.bookId != null && partners.any { it.id == selected } })
                                             } else invites.respond(inv, true)
                                         }
                                         onDailyChanged()
