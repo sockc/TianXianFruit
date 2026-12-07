@@ -34,9 +34,35 @@ internal class DailySharedPurchaseState {
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     var pendingSessions by mutableStateOf<Set<String>>(emptySet())
     var warning by mutableStateOf("")
+    var deliveryWarning by mutableStateOf("")
     var stale by mutableStateOf(true)
     var refreshVersion by mutableIntStateOf(0)
     fun refresh() { refreshVersion++ }
+}
+
+private data class DailyLoad(
+    val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
+    val pendingSessions: Set<String>, val deliveryWarning: String
+)
+
+private fun stateForDelivery(operations: List<SimpleSharedPurchaseClient.Completion>,
+    journal: SimplePurchaseJournal, session: CloudSession): String {
+    return operations.map { journal.failure(session, it) }.firstOrNull { it.isNotBlank() }.orEmpty()
+}
+
+@Composable
+internal fun DailyDeliveryWarning(state: DailySharedPurchaseState) {
+    val context = LocalContext.current
+    if (state.deliveryWarning.isNotBlank()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(state.deliveryWarning, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = {
+                runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+                state.refresh()
+            }) { Text("重试") }
+        }
+    }
 }
 
 @Composable
@@ -87,11 +113,16 @@ internal fun rememberDailySharedPurchaseState(
                         prefs.edit().remove(cacheKey).apply()
                         emptyList()
                     }
-                    Triple(enabled, rows, journal.forCurrentAccount(session).map { it.sessionId }.toSet())
+                    val operations = journal.forCurrentAccount(session)
+                    val relevant = operations.filter { op -> rows.any { row -> row.sessionId == op.sessionId } }
+                    stateForDelivery(relevant, journal, session).let { delivery ->
+                        DailyLoad(enabled, rows, relevant.map { it.sessionId }.toSet(), delivery)
+                    }
                 }
-                state.enabled = result.first
-                state.rows = result.second
-                state.pendingSessions = result.third
+                state.enabled = result.enabled
+                state.rows = result.rows
+                state.pendingSessions = result.pendingSessions
+                state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
                 state.stale = false
             } catch (e: CancellationException) { throw e }
@@ -224,6 +255,7 @@ internal fun DailySharedPurchaseOnlyScreen(
                 inlineBoard = true, onDailyChanged = { state.refresh() })
         }
         if (state.warning.isNotBlank()) item { Text(state.warning, color = Color.Gray) }
+        if (state.deliveryWarning.isNotBlank()) item { DailyDeliveryWarning(state) }
         if (state.enabled) {
             val pending = state.rows.filter { it.item.status == "PENDING" }
             val completed = state.rows.filter { it.item.status == "COMPLETED" }
