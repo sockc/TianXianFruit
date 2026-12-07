@@ -2540,6 +2540,17 @@ class CloudSyncManager(
                     } catch (
                         error: Throwable
                     ) {
+                        if (error is CloudApiException &&
+                            SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
+                        ) {
+                            // Server rejected the entire batch. Do not acknowledge, overwrite,
+                            // delete or retry a different order identity automatically. A local
+                            // purchase can already be referenced by inventory or settlement.
+                            val detail = SharedPurchaseCollisionPolicy.userMessage
+                            setTableSyncError(book.id, tableName, detail)
+                            db.setLastCloudSync(db.getLastCloudSyncAt(), detail)
+                            throw CloudApiException(409, detail)
+                        }
                         if (
                             isUnsupportedBusinessTableError(
                                 error
