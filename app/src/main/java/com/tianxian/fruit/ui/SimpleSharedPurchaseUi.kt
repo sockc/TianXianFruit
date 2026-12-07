@@ -39,7 +39,8 @@ internal fun SimpleSharedPurchaseCard(
     date: String,
     partners: List<PartnerOption>,
     cloudSyncManager: CloudSyncManager,
-    inlineBoard: Boolean = false
+    inlineBoard: Boolean = false,
+    onDailyChanged: () -> Unit = {}
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -51,6 +52,7 @@ internal fun SimpleSharedPurchaseCard(
     var serial by remember(session.token, currentBook.id, date) { mutableIntStateOf(0) }
     var enabled by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
     var ownerAllowed by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
+    var dailySupported by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
     var working by remember(session.token) { mutableStateOf(false) }
     var message by remember(session.token) { mutableStateOf("") }
     var incoming by remember(session.token, currentBook.id, date) {
@@ -133,6 +135,7 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (result != null) {
+                dailySupported = withContext(Dispatchers.IO) { api.dailyEnabled() }
                 enabled = true
                 ownerAllowed = result.first
                 incoming = result.second
@@ -165,7 +168,7 @@ internal fun SimpleSharedPurchaseCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("共享待采购", fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f))
-                TextButton(onClick = { serial++ }, enabled = !working) {
+                TextButton(onClick = { serial++; onDailyChanged() }, enabled = !working) {
                     Text("刷新")
                 }
             }
@@ -261,6 +264,7 @@ internal fun SimpleSharedPurchaseCard(
                                     working = true
                                     try {
                                         withContext(Dispatchers.IO) { api.revoke(inv) }
+                                        onDailyChanged()
                                         message = "已撤销邀请"
                                         serial++
                                     } catch (e: Exception) {
@@ -297,13 +301,18 @@ internal fun SimpleSharedPurchaseCard(
                                 scope.launch {
                                     working = true
                                     try {
-                                        withContext(Dispatchers.IO) { invites.respond(inv, true) }
+                                        withContext(Dispatchers.IO) {
+                                            if (dailySupported) api.acceptDay(inv,
+                                                currentBook.id.takeIf { currentBook.cloudEnabled && currentBook.permission == "OWNER" })
+                                            else invites.respond(inv, true)
+                                        }
+                                        onDailyChanged()
                                         serial++
                                     } catch(e:Exception){ message = e.message ?: "接受失败" }
                                     finally { working = false }
                                 }
-                            }) { Text("接受") }
-                        } else if (!inlineBoard) {
+                            }) { Text(if (dailySupported && currentBook.cloudEnabled && currentBook.permission == "OWNER") "接受并共享本账本" else "接受") }
+                        } else if (!inlineBoard && !dailySupported) {
                             TextButton(onClick = { opened = inv }) { Text("查看采购清单") }
                         }
                     }
@@ -316,7 +325,7 @@ internal fun SimpleSharedPurchaseCard(
         }
     }
 
-    if (inlineBoard) {
+    if (inlineBoard && !dailySupported) {
         incoming.filter { it.status == "ACCEPTED" }.forEach { invitation ->
             key(invitation.sessionId) {
                 SimpleSharedPurchaseBoard(session, invitation, cloudSyncManager, onDismiss = {}, inline = true)
