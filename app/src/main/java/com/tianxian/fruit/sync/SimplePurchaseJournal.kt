@@ -38,7 +38,7 @@ internal class SimplePurchaseJournal(context: Context) {
             .put("username", session.username)
             .put("base_url", session.baseUrl.trimEnd('/'))
             .put("session_id", body.sessionId)
-            .put("body", body.toJson()).toString()
+            .put("body", body.journalJson()).toString()
         // commit() must finish before displaying "本机已保存".
         return prefs.edit().putString(key, data).commit()
     }
@@ -71,6 +71,9 @@ internal class SimplePurchaseJournal(context: Context) {
             receipt.optString("item_sync_id") != body.itemSyncId ||
             receipt.optString("order_sync_id") != "collab-v73-order-${body.operationId}"
         ) return false
+        if (body.invitationId != null &&
+            (receipt.optString("invitation_id_v82") != body.invitationId ||
+                receipt.optString("source_book_id") != body.sourceBookId)) return false
         if (pending(session, body.sessionId) != body) return false
         return prefs.edit().remove(key(session, body.sessionId)).commit()
     }
