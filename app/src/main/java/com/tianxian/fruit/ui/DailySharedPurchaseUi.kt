@@ -1,0 +1,166 @@
+package com.tianxian.fruit.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.tianxian.fruit.sync.CloudApiException
+import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.SimplePurchaseJournal
+import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
+import com.tianxian.fruit.sync.SimpleSharedPurchaseClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.util.UUID
+
+/** Remote rows are projections, never copied into the local financial tables. */
+internal class DailySharedPurchaseState {
+    var enabled by mutableStateOf(false)
+    var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
+    var pendingSessions by mutableStateOf<Set<String>>(emptySet())
+    var warning by mutableStateOf("")
+    var stale by mutableStateOf(true)
+    var refreshVersion by mutableIntStateOf(0)
+    fun refresh() { refreshVersion++ }
+}
+
+@Composable
+internal fun rememberDailySharedPurchaseState(
+    session: CloudSession?, book: LedgerBook, date: String
+): DailySharedPurchaseState {
+    val context = LocalContext.current
+    val state = remember(session?.baseUrl, session?.username, session?.token, book.id, date) {
+        DailySharedPurchaseState()
+    }
+    val journal = remember(context) { SimplePurchaseJournal(context) }
+    LaunchedEffect(state, state.refreshVersion) {
+        if (session == null) return@LaunchedEffect
+        val client = SimpleSharedPurchaseClient(session)
+        while (true) {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val enabled = client.dailyEnabled()
+                    val rows = if (enabled) client.day(date, book.id.takeIf { book.cloudEnabled }) else emptyList()
+                    Triple(enabled, rows, journal.forCurrentAccount(session).map { it.sessionId }.toSet())
+                }
+                state.enabled = result.first
+                state.rows = result.second
+                state.pendingSessions = result.third
+                state.warning = ""
+                state.stale = false
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                state.stale = true
+                if (e is CloudApiException && e.statusCode in setOf(401,403,404,410,503)) {
+                    state.rows = emptyList()
+                    state.enabled = false
+                }
+                if (state.enabled) state.warning = "共享采购暂未同步 · 已显示上次读取结果"
+            }
+            delay(15_000)
+        }
+    }
+    return state
+}
+
+@Composable
+internal fun DailySharedPurchaseRow(
+    row: SimpleSharedPurchaseClient.DailyRow,
+    busy: Boolean,
+    stale: Boolean,
+    onComplete: () -> Unit
+) {
+    val item = row.item
+    val pending = item.status == "PENDING"
+    val canComplete = pending && row.canComplete && !busy && !stale
+    Card(modifier = Modifier.fillMaxWidth().then(
+        if (canComplete) Modifier.clickable(onClick = onComplete) else Modifier
+    )) {
+        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(item.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (!pending) Text(item.actualAmount, color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
+                else Text(if (busy) "待同步" else if (canComplete) "完成采购 ›" else if (stale) "待刷新" else "待采购",
+                    style = MaterialTheme.typography.labelMedium, color = Color(0xFF13A868))
+            }
+            Text("${item.quantity}${item.unit} · ${item.buyerName.ifBlank { "未指定采购人" }} · ${row.sourceBookName}（共享）",
+                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            if (item.remark.isNotBlank()) Text(item.remark, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+internal fun DailySharedCompleteDialog(
+    row: SimpleSharedPurchaseClient.DailyRow,
+    session: CloudSession,
+    cloudSyncManager: CloudSyncManager,
+    state: DailySharedPurchaseState,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val journal = remember(context) { SimplePurchaseJournal(context) }
+    val item = row.item
+    var quantity by remember(row) { mutableStateOf(item.quantity) }
+    var amount by remember(row) { mutableStateOf("") }
+    var weight by remember(row) { mutableStateOf("0") }
+    var warning by remember(row) { mutableStateOf("") }
+    fun valid(value: String, positive: Boolean, scale: Int) = runCatching {
+        val number = BigDecimal(value)
+        (if (positive) number > BigDecimal.ZERO else number >= BigDecimal.ZERO) && number.scale() <= scale
+    }.getOrDefault(false)
+    val current = state.rows.firstOrNull {
+        it.sourceBookId == row.sourceBookId && it.item.syncId == item.syncId && it.item.status == "PENDING"
+    }
+    val unchanged = current == row && !state.stale && row.sessionId !in state.pendingSessions
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("完成采购 · ${item.name}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("计入 ${row.sourceBookName} · ${item.buyerName}", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(quantity, { quantity = it.take(24) }, label = { Text("实际数量（${item.unit}）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                OutlinedTextField(amount, { amount = it.take(24) }, label = { Text("实购总价") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                OutlinedTextField(weight, { weight = it.take(24) }, label = { Text("每件重量（斤）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                if (!unchanged) Text("商品状态或共享授权已变化，请关闭后刷新", color = MaterialTheme.colorScheme.error)
+                if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            Button(enabled = unchanged && valid(quantity,true,3) && valid(amount,false,2) && valid(weight,false,3),
+                onClick = {
+                    val device = cloudSyncManager.simplePurchaseDeviceId()
+                    if (device == null) {
+                        warning = "账号设备尚未同步"
+                    } else {
+                        val body = SimpleSharedPurchaseClient.Completion(
+                            row.sessionId, item.syncId, item.itemVersion, row.planVersion, item.collaborationVersion,
+                            UUID.randomUUID().toString(), device, quantity, amount, weight, row.invitationId, row.sourceBookId)
+                        if (journal.save(session, body)) {
+                            state.pendingSessions = state.pendingSessions + row.sessionId
+                            runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+                            state.refresh()
+                            onDismiss()
+                        } else warning = "本机已有待确认采购，请勿重复提交"
+                    }
+                }) { Text("完成采购") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
