@@ -40,7 +40,8 @@ internal fun SimpleSharedPurchaseCard(
     partners: List<PartnerOption>,
     cloudSyncManager: CloudSyncManager,
     inlineBoard: Boolean = false,
-    onDailyChanged: () -> Unit = {}
+    onDailyChanged: () -> Unit = {},
+    sharedState: DailySharedPurchaseState? = null
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -50,17 +51,15 @@ internal fun SimpleSharedPurchaseCard(
     }
     val scope = rememberCoroutineScope()
     var serial by remember(session.token, currentBook.id, date) { mutableIntStateOf(0) }
-    var enabled by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
-    var ownerAllowed by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
-    var dailySupported by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
+    var standalone by remember(session.token, currentBook.id, date) { mutableStateOf(DailyInviteSnapshot()) }
+    val snapshot = sharedState?.invitations ?: standalone
+    val enabled = snapshot.enabled
+    val dailySupported = snapshot.daily
+    val ownerAllowed = snapshot.ownerAllowed
+    val incoming = snapshot.incoming
+    val outgoing = snapshot.outgoing
     var working by remember(session.token) { mutableStateOf(false) }
     var message by remember(session.token) { mutableStateOf("") }
-    var incoming by remember(session.token, currentBook.id, date) {
-        mutableStateOf<List<ScopedPurchaseInvitationClient.Invitation>>(emptyList())
-    }
-    var outgoing by remember(session.token, currentBook.id, date) {
-        mutableStateOf<List<SimpleSharedPurchaseClient.Sent>>(emptyList())
-    }
     var expanded by remember(session.token, currentBook.id) { mutableStateOf(false) }
     var managementOpen by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
     val context = LocalContext.current
@@ -92,7 +91,7 @@ internal fun SimpleSharedPurchaseCard(
         scope.launch {
             loadingAccounts = true
             try {
-                val loaded = withContext(Dispatchers.IO) { api.inviteAccounts(currentBook.id) }
+                val loaded = withContext(Dispatchers.IO) { api.inviteAccounts(currentBook.cloudBookId.ifBlank { currentBook.id }) }
                 accounts = loaded
                 val data = org.json.JSONArray()
                 loaded.forEach { data.put(org.json.JSONObject().put("username", it.username).put("display_name", it.displayName)) }
@@ -112,50 +111,33 @@ internal fun SimpleSharedPurchaseCard(
         mutableStateOf<ScopedPurchaseInvitationClient.Invitation?>(null)
     }
 
-    LaunchedEffect(session.token, currentBook.id, date) {
+    // The ordinary purchase page uses the hoisted coordinator. Only the old
+    // standalone screen needs its own invitation refresh.
+    LaunchedEffect(session.token, currentBook.id, currentBook.cloudBookId, date, serial, sharedState) {
+        if (sharedState != null) return@LaunchedEffect
         while (true) {
-            delay(15_000)
-            serial++
-        }
-    }
-    LaunchedEffect(session.token, currentBook.id, date, serial) {
-        try {
-            val result = withContext<Triple<Boolean, List<ScopedPurchaseInvitationClient.Invitation>, List<SimpleSharedPurchaseClient.Sent>>?>(Dispatchers.IO) {
-                if (!api.enabled()) null
-                else {
-                    val mine = currentBook.permission == "OWNER" &&
-                        currentBook.cloudEnabled &&
-                        invites.isOwnerInviteSupported(currentBook.id)
-                    Triple(
-                        mine,
-                        invites.listInvitations().filter { it.purchaseDate == date &&
-                            it.status in setOf("PENDING", "ACCEPTED")
-                        },
-                        if (mine) api.sent(currentBook.id, date) else emptyList()
-                    )
+            try {
+                standalone = withContext(Dispatchers.IO) {
+                    val caps = api.capabilities()
+                    if (!caps.enabled) DailyInviteSnapshot()
+                    else {
+                        val bookId = currentBook.cloudBookId.ifBlank { currentBook.id }
+                        val owner = currentBook.permission == "OWNER" && currentBook.cloudEnabled &&
+                            invites.isOwnerInviteSupported(bookId)
+                        DailyInviteSnapshot(true, caps.daily, owner,
+                            invites.listInvitations().filter {
+                                it.purchaseDate == date && it.status in setOf("PENDING", "ACCEPTED")
+                            }, if (owner) api.sent(bookId, date) else emptyList())
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) {
+                    standalone = DailyInviteSnapshot()
+                }
+                message = "共享采购同步暂不可用，稍后重试"
             }
-            if (result != null) {
-                dailySupported = withContext(Dispatchers.IO) { api.dailyEnabled() }
-                enabled = true
-                ownerAllowed = result.first
-                incoming = result.second
-                outgoing = result.third
-            } else {
-                enabled = false
-                ownerAllowed = false
-                incoming = emptyList()
-                outgoing = emptyList()
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) {
-            if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) {
-                enabled = false
-                ownerAllowed = false
-                incoming = emptyList()
-                outgoing = emptyList()
-            }
-            message = "共享采购同步暂不可用，稍后重试"
+            delay(30_000)
         }
     }
 
@@ -361,6 +343,7 @@ internal fun SimpleSharedPurchaseCard(
                                     try {
                                         withContext(Dispatchers.IO) { invites.respond(inv, false) }
                                         serial++
+                                        onDailyChanged()
                                     } catch(e:Exception){ message = e.message ?: "拒绝失败" }
                                     finally { working = false }
                                 }
