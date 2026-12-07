@@ -56,4 +56,23 @@ class SharedPurchaseV410PolicyTest {
         assertFalse(SharedPurchaseDispatchPolicy.canPrepare(body, body.copy(planVersion = 9, operationId = "other")))
         assertFalse(SharedPurchaseDispatchPolicy.canPrepare(body, body.copy(planVersion = 9, itemVersion = 6)))
     }
+
+    @Test fun consecutiveItemsRefreshOnlyTheirOwnPlanRevision() {
+        val second = body.copy(itemSyncId = "item-2", operationId = "operation-2")
+        val third = body.copy(itemSyncId = "item-3", operationId = "operation-3")
+        val secondRow = row.copy(item = row.item.copy(syncId = second.itemSyncId), planVersion = 10)
+        val thirdRow = row.copy(item = row.item.copy(syncId = third.itemSyncId), planVersion = 11)
+        assertTrue(SharedPurchaseDispatchPolicy.matches(body, row))
+        assertTrue(SharedPurchaseDispatchPolicy.matches(second, secondRow))
+        assertTrue(SharedPurchaseDispatchPolicy.matches(third, thirdRow))
+        assertFalse(SharedPurchaseDispatchPolicy.matches(second, row))
+        assertFalse(SharedPurchaseDispatchPolicy.sameSourceItem(second, third))
+        assertTrue(SharedPurchaseDispatchPolicy.canPrepare(second, second.copy(planVersion = secondRow.planVersion)))
+        assertTrue(SharedPurchaseDispatchPolicy.canPrepare(third, third.copy(planVersion = thirdRow.planVersion)))
+        assertFalse(SharedPurchaseDispatchPolicy.canPrepare(second, third.copy(planVersion = thirdRow.planVersion)))
+        // A later change to an individual item must not permit automatic rebasing.
+        assertFalse(SharedPurchaseDispatchPolicy.matches(second,
+            secondRow.copy(item = secondRow.item.copy(itemVersion = second.itemVersion + 1))))
+        assertTrue(SharedPurchaseDispatchPolicy.matches(third, thirdRow))
+    }
 }
