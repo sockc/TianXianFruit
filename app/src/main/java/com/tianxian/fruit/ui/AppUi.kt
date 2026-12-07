@@ -1462,7 +1462,9 @@ fun TianXianApp(
                             canOpenCollaboration =
                                 hasPermission(BookPermissions.PURCHASE_ACTIVITY_VIEW) ||
                                     hasPermission(BookPermissions.PURCHASE_VIEW),
-                            onOpenCollaboration = { page = AppPage.PLAN }
+                            onOpenCollaboration = { page = AppPage.PLAN },
+                            currentBook = liveCurrentBook,
+                            cloudSyncManager = cloudSyncManager
                         )
                     AppPage.PLAN ->
                         CollaborativePurchaseContent(
@@ -7830,7 +7832,9 @@ private fun PurchaseScreen(
         (String, String, () -> Unit) -> Unit,
     onOpenHistory: () -> Unit,
     canOpenCollaboration: Boolean,
-    onOpenCollaboration: () -> Unit
+    onOpenCollaboration: () -> Unit,
+    currentBook: LedgerBook,
+    cloudSyncManager: CloudSyncManager
 ) {
     val dbContext = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -8813,6 +8817,17 @@ private fun PurchaseScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Accepted invitations are displayed in the original purchase page.
+        if (editingOrderId == null) {
+            val sharedSession = cloudSyncManager.session()
+            if (sharedSession != null) {
+                item(key = "inline_shared_purchase") {
+                    SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
+                        cloudSyncManager, inlineBoard = true)
                 }
             }
         }
