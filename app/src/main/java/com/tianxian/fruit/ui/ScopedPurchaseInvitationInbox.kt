@@ -57,9 +57,11 @@ internal fun ScopedPurchaseInvitationInbox(
     var sentInvitations by remember(session?.token, currentBook.id, purchaseDate) {
         mutableStateOf<List<ScopedPurchaseInvitationClient.SentInvitation>>(emptyList())
     }
+    // Normal existing ledgers are eligible when the backend admits their
+    // exact UUID under V77. Never rely on the human-readable book name.
+    // All invite operations still undergo server-side OWNER and UUID checks.
     val canInvite = currentBook.cloudEnabled &&
-        currentBook.permission == "OWNER" &&
-        currentBook.name.startsWith("iOS_TEST_")
+        currentBook.permission == "OWNER"
 
     LaunchedEffect(client, revision, currentBook.id, purchaseDate, currentBook.permission) {
         if (client == null) {
@@ -144,7 +146,7 @@ internal fun ScopedPurchaseInvitationInbox(
                         singleLine = true
                     )
                     Text(
-                        "仅邀请协助采购，有效期 24 小时；不授予账本成员或财务权限。",
+                        "使用现有正常账号即可；须由服务端授权本账本。邀请有效期 24 小时，不共享财务权限。",
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
