@@ -51,11 +51,42 @@ internal fun rememberDailySharedPurchaseState(
     LaunchedEffect(state, state.refreshVersion) {
         if (session == null) return@LaunchedEffect
         val client = SimpleSharedPurchaseClient(session)
+        // Cache is scoped to server, account, login session, ledger and date.
+        // It is display-only and never inserted into SQLite accounting tables.
+        val prefs = context.applicationContext.getSharedPreferences("daily_shared_purchase_cache", android.content.Context.MODE_PRIVATE)
+        val cacheKey = java.security.MessageDigest.getInstance("SHA-256").digest(
+            "${session.baseUrl}|${session.username}|${session.token}|${book.id}|$date".toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }
+        val cached = withContext(Dispatchers.IO) {
+            val raw = prefs.getString(cacheKey, null)
+            if (raw == null) emptyList() else runCatching {
+                client.parseDay(raw, date)
+            }.getOrElse { emptyList() }
+        }
+        if (cached.isNotEmpty() && state.rows.isEmpty()) {
+            state.rows = cached
+            state.enabled = true
+            state.stale = true
+            state.warning = "共享采购 · 上次同步记录"
+        }
         while (true) {
             try {
                 val result = withContext(Dispatchers.IO) {
                     val enabled = client.dailyEnabled()
-                    val rows = if (enabled) client.day(date, book.id.takeIf { book.cloudEnabled }) else emptyList()
+                    val rows = if (enabled) {
+                        val raw = client.dayRaw(date, book.id.takeIf { book.cloudEnabled })
+                        val parsed = client.parseDay(raw, date)
+                        // Bound storage and remove expired/previous-session snapshots.
+                        val edit = prefs.edit()
+                        prefs.all.keys.filter { it != cacheKey }.forEach { edit.remove(it) }
+                        if (raw.length <= 2_000_000 && parsed.isNotEmpty()) edit.putString(cacheKey, raw)
+                        else edit.remove(cacheKey)
+                        edit.apply()
+                        parsed
+                    } else {
+                        prefs.edit().remove(cacheKey).apply()
+                        emptyList()
+                    }
                     Triple(enabled, rows, journal.forCurrentAccount(session).map { it.sessionId }.toSet())
                 }
                 state.enabled = result.first
@@ -69,6 +100,11 @@ internal fun rememberDailySharedPurchaseState(
                 if (e is CloudApiException && e.statusCode in setOf(401,403,404,410,503)) {
                     state.rows = emptyList()
                     state.enabled = false
+                    withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
+                } else {
+                    // Grant expiration is still enforced when the network is unavailable.
+                    state.rows = state.rows.filter { it.expiresAtMillis > System.currentTimeMillis() }
+                    if (state.rows.isEmpty()) withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
                 }
                 if (state.enabled) state.warning = "共享采购暂未同步 · 已显示上次读取结果"
             }
@@ -87,7 +123,7 @@ internal fun DailySharedPurchaseRow(
 ) {
     val item = row.item
     val pending = item.status == "PENDING"
-    val canComplete = pending && row.canComplete && !busy && !stale
+    val canComplete = pending && row.canComplete && !busy && !stale && row.expiresAtMillis > System.currentTimeMillis()
     Card(modifier = Modifier.fillMaxWidth().then(
         if (canComplete) Modifier.clickable(onClick = onComplete) else Modifier
     )) {
@@ -127,7 +163,7 @@ internal fun DailySharedCompleteDialog(
     val current = state.rows.firstOrNull {
         it.sourceBookId == row.sourceBookId && it.item.syncId == item.syncId && it.item.status == "PENDING"
     }
-    val unchanged = current == row && !state.stale && row.sessionId !in state.pendingSessions
+    val unchanged = current == row && !state.stale && row.sessionId !in state.pendingSessions && row.expiresAtMillis > System.currentTimeMillis()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("完成采购 · ${item.name}") },
