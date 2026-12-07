@@ -147,6 +147,24 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
     )
 
     /** V76 is a second, independently closed server gate. */
+    /**
+     * V77 scopes owner invitation controls to the *current* enrolled book.
+     * A global collaboration capability alone is insufficient.
+     * Old servers fail closed (no local name-prefix fallback).
+     */
+    fun isOwnerInviteSupported(hostBookId: String): Boolean = try {
+        val bookId = canonicalUuid(hostBookId)
+        val info = JSONObject(request(
+            "GET",
+            "/api/v1/purchase-collab/owner-invite-capabilities?host_book_id=${bookId}"
+        ))
+        info.optInt("version", 0) >= 5 &&
+            info.optBoolean("owner_invite_enabled", false)
+    } catch (error: CloudApiException) {
+        if (error.statusCode == 404 || error.statusCode == 503) false
+        else throw error
+    }
+
     fun isOwnerOutboxSupported(): Boolean = try {
         val flags = JSONObject(request(
             "GET", "/api/v1/purchase-collab/owner-outbox-capabilities"

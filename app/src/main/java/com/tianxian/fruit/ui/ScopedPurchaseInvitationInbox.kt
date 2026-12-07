@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.sp
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
+import com.tianxian.fruit.sync.ScopedPurchaseOwnerUiPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -57,9 +58,17 @@ internal fun ScopedPurchaseInvitationInbox(
     var sentInvitations by remember(session?.token, currentBook.id, purchaseDate) {
         mutableStateOf<List<ScopedPurchaseInvitationClient.SentInvitation>>(emptyList())
     }
-    val canInvite = currentBook.cloudEnabled &&
-        currentBook.permission == "OWNER" &&
-        currentBook.name.startsWith("iOS_TEST_")
+    // Normal existing ledgers are eligible when the backend admits their
+    // exact UUID under V77. Never rely on the human-readable book name.
+    // All invite operations still undergo server-side OWNER and UUID checks.
+    var ownerServerApproved by remember(session?.token, currentBook.id) {
+        mutableStateOf(false)
+    }
+    val ownerLocallyEligible = ScopedPurchaseOwnerUiPolicy.mayOfferInvites(
+        cloudEnabled = currentBook.cloudEnabled,
+        bookPermission = currentBook.permission
+    )
+    val canInvite = ownerLocallyEligible && ownerServerApproved
 
     LaunchedEffect(client, revision, currentBook.id, purchaseDate, currentBook.permission) {
         if (client == null) {
@@ -67,6 +76,7 @@ internal fun ScopedPurchaseInvitationInbox(
             invitations = emptyList()
             outboxSupported = false
             sentInvitations = emptyList()
+            ownerServerApproved = false
             return@LaunchedEffect
         }
         loading = true
@@ -80,10 +90,19 @@ internal fun ScopedPurchaseInvitationInbox(
             }
             supported = result.first
             invitations = result.second
+            // Global invitation inbox capability never authorizes sending
+            // from this particular host book. V77 checks its immutable UUID.
+            val ownerCan = result.first && ownerLocallyEligible &&
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        client.isOwnerInviteSupported(currentBook.id)
+                    }
+                }.getOrDefault(false)
+            ownerServerApproved = ownerCan
             // V76 outbox is optional, independently gated and OWNER-only.
             outboxSupported = false
             sentInvitations = emptyList()
-            if (result.first && canInvite) {
+            if (ownerCan) {
                 val enabledOutbox = runCatching {
                     withContext(Dispatchers.IO) { client.isOwnerOutboxSupported() }
                 }.getOrDefault(false)
@@ -102,6 +121,7 @@ internal fun ScopedPurchaseInvitationInbox(
             invitations = emptyList()
             outboxSupported = false
             sentInvitations = emptyList()
+            ownerServerApproved = false
         } finally {
             loading = false
         }
@@ -144,7 +164,7 @@ internal fun ScopedPurchaseInvitationInbox(
                         singleLine = true
                     )
                     Text(
-                        "仅邀请协助采购，有效期 24 小时；不授予账本成员或财务权限。",
+                        "使用现有正常账号即可；须由服务端授权本账本。邀请有效期 24 小时，不共享财务权限。",
                         color = Color.Gray,
                         fontSize = 11.sp
                     )
