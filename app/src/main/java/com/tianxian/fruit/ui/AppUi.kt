@@ -8870,6 +8870,9 @@ private fun PurchaseScreen(
             if (dailyShared.warning.isNotBlank()) item(key = "shared_warning") {
                 Text(dailyShared.warning, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
+            if (dailyShared.deliveryWarning.isNotBlank()) item(key = "shared_delivery_warning") {
+                DailyDeliveryWarning(dailyShared)
+            }
         }
 
         // Shortcut into the same ledger plan; protect unsaved purchase drafts.
