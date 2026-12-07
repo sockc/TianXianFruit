@@ -59,9 +59,9 @@ class MainActivity : FragmentActivity() {
             )
 
         cloudSyncManager
-            .setAutoSyncListener {
+            .setAutoSyncListener { bookId, tables ->
                 runOnUiThread {
-                    SyncUiRefreshBus.version.intValue++
+                    if (!isDestroyed && bookId == currentBook.id) SyncUiRefreshBus.publish(bookId, tables)
                 }
             }
 
@@ -153,9 +153,9 @@ class MainActivity : FragmentActivity() {
                     // A cloud rename into the dedicated test scope must not
                     // leave the normal business editor visible.
                     runOnUiThread { recreate() }
-                } else if (downloaded > 0) {
+                } else if (downloaded > 0 || liveBook != currentBook) {
                     runOnUiThread {
-                        SyncUiRefreshBus.version.intValue++
+                        if (!isDestroyed) SyncUiRefreshBus.publish(currentBook.id)
                     }
                 }
             }.start()

@@ -909,18 +909,14 @@ fun TianXianApp(
         action?.invoke()
     }
 
-    val syncRefreshVersion =
-        SyncUiRefreshBus.version.intValue
+    val syncRefreshVersion = SyncUiRefreshBus.version.intValue
+    // Local writes still invalidate all dependent views. Remote changes use
+    // per-module generations; unknown/finance changes fall back to all modules.
+    val activeModule = if (weatherDetailVisible || businessAdviceVisible) AppPage.HOME else page
+    val pageDataVersion = dataVersion + SyncUiRefreshBus.dataVersion(currentBook.id, activeModule.name)
 
-    LaunchedEffect(
-        syncRefreshVersion
-    ) {
-        if (syncRefreshVersion > 0) {
-            // 自动同步结束（成功或失败）后刷新状态与当前页面缓存。
-            syncRequested = false
-            // 不调用 notifyDataChanged()，避免再次调度云同步。
-            dataVersion++
-        }
+    LaunchedEffect(syncRefreshVersion) {
+        if (syncRefreshVersion > 0) syncRequested = false
     }
 
     var authVersion by remember {
@@ -928,7 +924,7 @@ fun TianXianApp(
     }
 
     val authSession =
-        remember(authVersion) {
+        remember(authVersion, syncRefreshVersion) {
             cloudSyncManager.session()
         }
 
@@ -1261,7 +1257,7 @@ fun TianXianApp(
                     ) {
                         WeatherDetailContent(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             initialDate = weatherDetailDate,
@@ -1278,7 +1274,7 @@ fun TianXianApp(
                     ) {
                         BusinessAdviceDetailContent(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             initialDate = businessAdviceDate,
@@ -1289,7 +1285,7 @@ fun TianXianApp(
                 } else when (page) {
                     AppPage.HOME -> HomeScreen(
                         db = db,
-                        dataVersion = dataVersion,
+                        dataVersion = pageDataVersion,
                         ledgerManager =
                             ledgerManager,
                         currentBook =
@@ -1434,7 +1430,7 @@ fun TianXianApp(
                     AppPage.INVENTORY ->
                         InventoryScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             workDate = workDate,
@@ -1446,7 +1442,7 @@ fun TianXianApp(
                         PurchaseScreen(
                             db = db,
                             dataVersion =
-                                dataVersion,
+                                pageDataVersion,
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             onChanged = {
@@ -1462,13 +1458,17 @@ fun TianXianApp(
                                     moreTarget = MorePage.HISTORY
                                     page = AppPage.MORE
                                 }
-                            }
+                            },
+                            canOpenCollaboration =
+                                hasPermission(BookPermissions.PURCHASE_ACTIVITY_VIEW) ||
+                                    hasPermission(BookPermissions.PURCHASE_VIEW),
+                            onOpenCollaboration = { page = AppPage.PLAN }
                         )
                     AppPage.PLAN ->
                         CollaborativePurchaseContent(
                             db = db,
                             dataVersion =
-                                dataVersion,
+                                pageDataVersion,
                             currentBook =
                                 liveCurrentBook,
                             cloudSyncManager =
@@ -1480,7 +1480,7 @@ fun TianXianApp(
                     AppPage.SESSION ->
                         SessionScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
                             workDate = workDate,
@@ -1515,7 +1515,7 @@ fun TianXianApp(
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
                             db = db,
-                            dataVersion = dataVersion,
+                            dataVersion = pageDataVersion,
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             protectHistoricalAction = protectHistoricalAction,
@@ -1526,7 +1526,7 @@ fun TianXianApp(
                         )
                     AppPage.MORE -> MoreScreen(
                         db = db,
-                        dataVersion = dataVersion,
+                        dataVersion = pageDataVersion,
                         initialSub = moreTarget,
                         customerInitialDate = customerOpenDate,
                         customerInitialStoreId = customerOpenStoreId,
@@ -5981,11 +5981,20 @@ private fun HomeScreen(
     val summary = remember(dataVersion, selectedDateString) {
         db.getDailySummary(selectedDateString)
     }
-    val operatingAnalysis = remember(dataVersion, selectedDateString) {
-        db.getOperatingAnalysis(selectedDateString)
+    val homeProfitState = remember(db, dataVersion, selectedDateString, canViewBusiness) {
+        mutableStateOf<OperatingAnalysisRecord?>(null)
     }
-    val profitOpportunity = remember(operatingAnalysis) {
-        ProfitOpportunityCalculator.calculate(operatingAnalysis.items.map(::opportunityInput))
+    LaunchedEffect(homeProfitState) {
+        if (canViewBusiness) {
+            homeProfitState.value = withContext(Dispatchers.IO) {
+                db.getOperatingAnalysis(selectedDateString)
+            }
+        }
+    }
+    val profitOpportunity = remember(homeProfitState.value) {
+        homeProfitState.value?.let {
+            ProfitOpportunityCalculator.calculate(it.items.map(::opportunityInput))
+        }
     }
     val records = remember(dataVersion, selectedDateString) {
         db.getDailyRecords(selectedDateString)
@@ -6034,21 +6043,37 @@ private fun HomeScreen(
                 it.actualAmount
             }
 
-    val trend = remember(dataVersion, selectedDateString) {
-        (6 downTo 0).map { offset ->
-            val d = selectedDate.minusDays(offset.toLong())
-            d to db.getDailySummary(d.toString()).revenue
+    val trendState = remember(db, dataVersion, selectedDateString, canViewStats, canViewBusiness) {
+        mutableStateOf<List<Pair<LocalDate, Double>>?>(null)
+    }
+    LaunchedEffect(trendState) {
+        if (canViewStats && canViewBusiness) {
+            val anchor = LocalDate.parse(selectedDateString)
+            trendState.value = withContext(Dispatchers.IO) {
+                (6 downTo 0).map { offset ->
+                    val d = anchor.minusDays(offset.toLong())
+                    d to db.getDailySummary(d.toString()).revenue
+                }
+            }
         }
     }
+    val trend = trendState.value.orEmpty()
 
     val monthRange = remember(selectedDate) {
         selectedDate.withDayOfMonth(1).toString() to
             selectedDate.withDayOfMonth(selectedDate.lengthOfMonth()).toString()
     }
-    val rankings = remember(dataVersion, monthRange) {
-        db.getRankings(monthRange.first, monthRange.second)
-            .sortedByDescending { it.revenue }
+    val rankingsState = remember(db, dataVersion, monthRange, canViewStats, canViewBusiness) {
+        mutableStateOf<List<RankingRecord>?>(null)
     }
+    LaunchedEffect(rankingsState) {
+        if (canViewStats && canViewBusiness) {
+            rankingsState.value = withContext(Dispatchers.IO) {
+                db.getRankings(monthRange.first, monthRange.second).sortedByDescending { it.revenue }
+            }
+        }
+    }
+    val rankings = rankingsState.value.orEmpty()
 
     val locationText =
         if (!canViewBusiness) {
@@ -6460,6 +6485,7 @@ private fun HomeScreen(
                                     "🧮",
                                     "预估利润",
                                     when {
+                                        profitOpportunity == null -> "计算中…"
                                         !profitOpportunity.hasAvailableGoods -> "—"
                                         profitOpportunity.missingAvailable > 0 -> "缺资料${profitOpportunity.missingAvailable}种"
                                         else -> wholeMoney(profitOpportunity.knownAvailableProfit)
@@ -6750,7 +6776,9 @@ private fun HomeScreen(
                                         }
                                     }
     
-                                    RevenueTrendChart(trend)
+                                    if (trendState.value == null) {
+                                        Text("正在读取近7天营业额…", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                    } else RevenueTrendChart(trend)
     
                                     Row(Modifier.fillMaxWidth()) {
                                         trend.forEach { (d, _) ->
@@ -6925,6 +6953,7 @@ private fun InventoryScreen(
     val lossInputs = remember(date) { mutableStateMapOf<String, String>() }
     val remainingBaseline = remember(date) { mutableMapOf<String, String>() }
     val lossBaseline = remember(date) { mutableMapOf<String, String>() }
+    val editEvidence = remember(date) { mutableStateMapOf<String, InventoryDayItemRecord>() }
     var costEditItem by remember { mutableStateOf<InventoryDayItemRecord?>(null) }
     var costEditValue by remember { mutableStateOf("") }
     var retailEditItem by remember { mutableStateOf<InventoryDayItemRecord?>(null) }
@@ -6946,12 +6975,16 @@ private fun InventoryScreen(
 
     LaunchedEffect(dataVersion, date) {
         val latest = db.getInventoryDayItems(date)
+        val retainedRemaining = remainingInputs.filterKeys { it in editEvidence }
+        val retainedLoss = lossInputs.filterKeys { it in editEvidence }
         DraftRefreshPolicy.merge(remainingInputs, remainingBaseline, latest.associate {
             itemKey(it) to if (it.remainingQuantity == 0.0) "0" else fmt(it.remainingQuantity)
         })
         DraftRefreshPolicy.merge(lossInputs, lossBaseline, latest.associate {
             itemKey(it) to if (it.lossQuantity == 0.0) "0" else fmt(it.lossQuantity)
         })
+        remainingInputs.putAll(retainedRemaining)
+        lossInputs.putAll(retainedLoss)
     }
 
     val purchasedKinds = inventoryItems.count { it.purchasedQuantity > 0.000001 }
@@ -6961,38 +6994,36 @@ private fun InventoryScreen(
     val savedCount = inventoryItems.count { it.saved }
     // Use the exact same weighted inventory cost basis as the operating analysis.
     // This can query years of purchases, so never execute it during composition.
-    val costAnalysis by produceState<OperatingAnalysisRecord?>(
-        initialValue = null, db, dataVersion, date
-    ) {
-        value = withContext(Dispatchers.IO) { db.getOperatingAnalysis(date) }
+    val costState = remember(db, dataVersion, date) { mutableStateOf<OperatingAnalysisRecord?>(null) }
+    LaunchedEffect(costState) {
+        costState.value = withContext(Dispatchers.IO) { db.getOperatingAnalysis(date) }
     }
+    val costAnalysis = costState.value
     val weightedCosts = remember(costAnalysis) {
         costAnalysis?.items?.associateBy { it.fruitId to it.unit }.orEmpty()
     }
     val remainingEstimatedValue = inventoryItems.sumOf { item ->
         val key = itemKey(item)
-        val remaining = remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity
+        val remaining = if (key in editEvidence) remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity else item.remainingQuantity
         val weighted = weightedCosts[item.fruitId to item.unit]
         remaining.coerceAtLeast(0.0) * (weighted?.averageUnitCost ?: 0.0)
     }
     val remainingMissingCostCount = if (costAnalysis == null) 0 else inventoryItems.count { item ->
         val key = itemKey(item)
-        val remaining = remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity
+        val remaining = if (key in editEvidence) remainingInputs[key]?.toDoubleOrNull() ?: item.remainingQuantity else item.remainingQuantity
         remaining > 0.000001 && weightedCosts[item.fruitId to item.unit]?.averageUnitCost == null
     }
 
-    fun inventoryDirty(): Boolean =
-        remainingInputs.keys.any { it !in remainingBaseline } ||
-        lossInputs.keys.any { it !in lossBaseline } || inventoryItems.any { item ->
+    // Only user-edited rows are drafts; a refreshed/initially empty field is not.
+    fun inventoryDirty(): Boolean = editEvidence.isNotEmpty()
+
+    fun beginInventoryEdit(item: InventoryDayItemRecord) {
         val key = itemKey(item)
-        val values = InventoryAutoSavePolicy.validate(
-            remainingInputs[key].orEmpty(),
-            lossInputs[key].orEmpty(),
-            item.openingQuantity + item.purchasedQuantity
-        )
-        values == null ||
-            kotlin.math.abs(values.remaining - item.remainingQuantity) > 0.000001 ||
-            kotlin.math.abs(values.loss - item.lossQuantity) > 0.000001
+        if (key !in editEvidence) {
+            editEvidence[key] = item
+            remainingInputs[key] = fmt(item.remainingQuantity)
+            lossInputs[key] = fmt(item.lossQuantity)
+        }
     }
 
     fun saveInventoryItems(targets: List<InventoryDayItemRecord>): Boolean {
@@ -7027,46 +7058,34 @@ private fun InventoryScreen(
                 )
             }
         }
-        val saved = db.saveInventoryDay(date, inputs)
+        val originals = targets.map { item -> editEvidence[itemKey(item)] ?: item }
+        val saved = db.saveInventoryDay(date, inputs, originals)
         if (saved) {
+            targets.forEach { item ->
+                val key = itemKey(item)
+                editEvidence.remove(key)
+                remainingBaseline[key] = remainingInputs[key].orEmpty()
+                lossBaseline[key] = lossInputs[key].orEmpty()
+            }
             message = ""
             isError = false
             onChanged()
             return true
         }
-        message = "库存自动保存失败，请重试"
+        message = "库存自动保存失败或其他设备已修改库存/采购来源，草稿保留；请重新核对"
         isError = true
         return false
     }
 
     fun autoSaveInventoryItem(item: InventoryDayItemRecord) {
-        val key = itemKey(item)
-        val values = InventoryAutoSavePolicy.validate(
-            remainingInputs[key].orEmpty(),
-            lossInputs[key].orEmpty(),
-            item.openingQuantity + item.purchasedQuantity
-        )
-        if (values != null && item.saved &&
-            kotlin.math.abs(values.remaining - item.remainingQuantity) < 0.000001 &&
-            kotlin.math.abs(values.loss - item.lossQuantity) < 0.000001
-        ) return
+        if (itemKey(item) !in editEvidence) return
         saveInventoryItems(listOf(item))
     }
 
     fun saveInventoryEdits(): Boolean {
-        val changed = inventoryItems.filter { item ->
-            val key = itemKey(item)
-            val values = InventoryAutoSavePolicy.validate(
-                remainingInputs[key].orEmpty(),
-                lossInputs[key].orEmpty(),
-                item.openingQuantity + item.purchasedQuantity
-            )
-            values == null ||
-                kotlin.math.abs(values.remaining - item.remainingQuantity) > 0.000001 ||
-                kotlin.math.abs(values.loss - item.lossQuantity) > 0.000001
-        }
+        val changed = inventoryItems.filter { itemKey(it) in editEvidence }
         val activeKeys = inventoryItems.map(::itemKey).toSet()
-        if (remainingInputs.keys.any { it !in activeKeys } || lossInputs.keys.any { it !in activeKeys }) {
+        if (editEvidence.keys.any { it !in activeKeys }) {
             message = "有正在编辑的商品已在云端删除，请核对后重试"
             isError = true
             return false
@@ -7076,6 +7095,7 @@ private fun InventoryScreen(
 
     fun discardInventoryEdits() {
         val latest = db.getInventoryDayItems(date)
+        editEvidence.clear()
         remainingInputs.clear()
         lossInputs.clear()
         remainingBaseline.clear()
@@ -7204,8 +7224,8 @@ private fun InventoryScreen(
                 key = { "${it.fruitId}|${it.unit}" }
             ) { item ->
                 val key = itemKey(item)
-                val input = remainingInputs[key].orEmpty()
-                val lossInput = lossInputs[key].orEmpty()
+                val input = if (key in editEvidence) remainingInputs[key].orEmpty() else fmt(item.remainingQuantity)
+                val lossInput = if (key in editEvidence) lossInputs[key].orEmpty() else fmt(item.lossQuantity)
                 // 空白也按默认 0 处理；界面正常情况下会直接显示 0。
                 val remaining = input.toDoubleOrNull() ?: 0.0
                 val loss = lossInput.toDoubleOrNull() ?: 0.0
@@ -7289,7 +7309,10 @@ private fun InventoryScreen(
                                 value = lossInput,
                                 defaultValue = "0",
                                 stateKey = "inventory-loss-$date-$key",
-                                onValue = { lossInputs[key] = it },
+                                onValue = {
+                                    beginInventoryEdit(item)
+                                    lossInputs[key] = it
+                                },
                                 modifier = Modifier.weight(1f),
                                 onFocusLost = { autoSaveInventoryItem(item) }
                             )
@@ -7298,7 +7321,10 @@ private fun InventoryScreen(
                                 value = input,
                                 defaultValue = "0",
                                 stateKey = "inventory-remaining-$date-$key",
-                                onValue = { remainingInputs[key] = it },
+                                onValue = {
+                                    beginInventoryEdit(item)
+                                    remainingInputs[key] = it
+                                },
                                 modifier = Modifier.weight(1f),
                                 onFocusLost = { autoSaveInventoryItem(item) }
                             )
@@ -7802,7 +7828,9 @@ private fun PurchaseScreen(
     onRequestLeave: ((() -> Unit) -> Unit),
     protectHistoricalAction:
         (String, String, () -> Unit) -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    canOpenCollaboration: Boolean,
+    onOpenCollaboration: () -> Unit
 ) {
     val dbContext = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -8785,6 +8813,21 @@ private fun PurchaseScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Shortcut into the same ledger plan; protect unsaved purchase drafts.
+        if (editingOrderId == null && canOpenCollaboration) {
+            item {
+                TextButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onRequestLeave { onOpenCollaboration() }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    Text("👥 协同采购 · 查看待采购及成员进度")
                 }
             }
         }
@@ -10974,7 +11017,7 @@ private fun PurchaseDraftRowEditor(
                 )
                 CompactNumberField(
                     label = "总价", value = row.totalCost, onValue = { updateTotal(it) },
-                    modifier = Modifier.weight(25f)
+                    modifier = Modifier.weight(25f), nextField = true
                 )
             }
         }
@@ -11584,6 +11627,12 @@ private fun SessionScreen(
             return false
         }
 
+        if (listOf(expense, openingStock, closingStock).any { it.isNotBlank() && it.toDoubleOrNull()?.let { number -> !number.isFinite() || number < 0 } != false } ||
+            listOf(newCustomer, oldCustomer).any { it.isNotBlank() && it.toIntOrNull()?.let { number -> number < 0 } != false }) {
+            message = "请检查尚未填完的金额、库存估值或客户人数"
+            isError = true
+            return false
+        }
         val (effectiveRows, overnightError) = effectiveReceiptRows()
         if (overnightError != null) {
             message = overnightError
@@ -12370,7 +12419,7 @@ private fun SessionScreen(
                     "日常开销",
                     expense,
                     { expense = it },
-                    Modifier.weight(1f)
+                    Modifier.weight(1f), nextField = true
                 )
 
                 Box(Modifier.weight(1f)) {
@@ -12449,8 +12498,8 @@ private fun SessionScreen(
 
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactIntegerField("新客", newCustomer, { newCustomer = it }, Modifier.weight(1f))
-                CompactIntegerField("老客", oldCustomer, { oldCustomer = it }, Modifier.weight(1f))
+                CompactIntegerField("新客", newCustomer, { newCustomer = it }, Modifier.weight(1f), nextField = true)
+                CompactIntegerField("老客", oldCustomer, { oldCustomer = it }, Modifier.weight(1f), nextField = true)
                 CompactReadOnlyField(
                     label = "客户合计",
                     value = BusinessManualCustomerTotals.total(newCustomer, oldCustomer)?.toString() ?: "—",
@@ -15947,6 +15996,7 @@ private fun MoreScreen(
                         }
 
                         if (
+                            cloudSyncManager.session() != null ||
                             allowed(
                                 BookPermissions.PURCHASE_ACTIVITY_VIEW
                             ) ||
@@ -29005,14 +29055,15 @@ private fun CompactDateSelector(
 }
 
 @Composable
-private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
         modifier = modifier,
         keyboardType = KeyboardType.Decimal,
         accept = { it.matches(Regex("^\\d*(\\.\\d{0,2})?$")) },
-        onValue = onValue
+        onValue = onValue,
+        nextField = nextField
     )
 }
 
@@ -29073,9 +29124,9 @@ private fun PurchaseDefaultNumberField(
         )
     }
     var defaultSelectionPending by remember(stateKey) { mutableStateOf(true) }
-    var firstEditPending by remember(stateKey) { mutableStateOf(true) }
     var wasFocused by remember(stateKey) { mutableStateOf(false) }
     val latestFocusLost by rememberUpdatedState(onFocusLost)
+    val inputFocus = LocalFocusManager.current
 
     LaunchedEffect(value) {
         if (fieldValue.text != value) {
@@ -29107,39 +29158,19 @@ private fun PurchaseDefaultNumberField(
             BasicTextField(
                 value = fieldValue,
                 onValueChange = { next ->
-                    val candidate =
-                        if (
-                            firstEditPending &&
-                            fieldValue.text == defaultValue &&
-                            next.text != defaultValue
-                        ) {
-                            when {
-                                next.text.length > defaultValue.length &&
-                                    next.text.startsWith(defaultValue) ->
-                                    next.text.removePrefix(defaultValue)
-
-                                next.text.length > defaultValue.length &&
-                                    next.text.endsWith(defaultValue) ->
-                                    next.text.removeSuffix(defaultValue)
-
-                                else -> next.text
-                            }
-                        } else {
-                            next.text
-                        }
-
-                    if (candidate.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
-                        firstEditPending = false
-                        fieldValue =
-                            TextFieldValue(
-                                text = candidate,
-                                selection = TextRange(candidate.length)
-                            )
-                        onValue(candidate)
+                    // The actual selected range is handled by the IME. Never
+                    // strip a prefix/suffix that may be an intentionally typed digit.
+                    if (next.text.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
+                        val changed = next.text != fieldValue.text
+                        fieldValue = next
+                        if (changed) onValue(next.text)
                     }
                 },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = androidx.compose.ui.text.input.ImeAction.Next),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onNext = {
+                    if (!inputFocus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) inputFocus.clearFocus()
+                }),
                 textStyle =
                     MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.sp,
@@ -29168,14 +29199,15 @@ private fun PurchaseDefaultNumberField(
 }
 
 @Composable
-private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
         modifier = modifier,
         keyboardType = KeyboardType.Number,
         accept = { it.all(Char::isDigit) },
-        onValue = onValue
+        onValue = onValue,
+        nextField = nextField
     )
 }
 
@@ -29186,8 +29218,10 @@ private fun CompactBasicField(
     modifier: Modifier,
     keyboardType: KeyboardType,
     accept: (String) -> Boolean,
-    onValue: (String) -> Unit
+    onValue: (String) -> Unit,
+    nextField: Boolean = false
 ) {
+    val inputFocus = LocalFocusManager.current
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray, maxLines = 1)
         Box(
@@ -29204,7 +29238,10 @@ private fun CompactBasicField(
                 value = value,
                 onValueChange = { if (accept(it)) onValue(it) },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                keyboardOptions = if (nextField) KeyboardOptions(keyboardType = keyboardType, imeAction = androidx.compose.ui.text.input.ImeAction.Next) else KeyboardOptions(keyboardType = keyboardType),
+                keyboardActions = if (nextField) androidx.compose.foundation.text.KeyboardActions(onNext = {
+                    if (!inputFocus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) inputFocus.clearFocus()
+                }) else androidx.compose.foundation.text.KeyboardActions.Default,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = Color(0xFF222222)),
                 modifier = Modifier.fillMaxWidth()
             )

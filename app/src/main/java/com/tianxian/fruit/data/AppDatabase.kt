@@ -7787,6 +7787,47 @@ class AppDatabase(
         return resolvedItemId
     }
 
+    /**
+     * Assign the ORIGINAL pending purchase record to an existing book partner.
+     * Not a claim and not a separate collaborative task or ledger member.
+     * Existing purchases/settlements are never changed.
+     */
+    fun assignPendingCollaborationBuyer(itemId: Long, buyer: PartnerOption): Boolean {
+        val actual = getPartnerById(buyer.id) ?: return false
+        if (actual.name != buyer.name || buyer.id <= 0L) return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val sid = db.rawQuery(
+                """
+                SELECT ppi.sync_id
+                  FROM purchase_plan_item ppi
+                  JOIN purchase_plan pp ON pp.id=ppi.plan_id
+                 WHERE ppi.id=? AND ppi.status=0 AND ppi.deleted=0 AND pp.deleted=0
+                 LIMIT 1
+                """.trimIndent(), arrayOf(itemId.toString())
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: return false
+            val changed = db.update(
+                "purchase_collaboration",
+                ContentValues().apply {
+                    put("buyer_id", actual.id)
+                    put("buyer_name", actual.name)
+                    put("sync_status", 2)
+                    put("updated_at", System.currentTimeMillis())
+                },
+                "plan_item_sync_id=? AND deleted=0",
+                arrayOf(sid)
+            )
+            if (changed != 1) return false
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun updatePurchasePlanNote(
         date: String,
         note: String
@@ -11715,7 +11756,8 @@ class AppDatabase(
 
     fun saveInventoryDay(
         date: String,
-        items: List<InventorySaveInput>
+        items: List<InventorySaveInput>,
+        expected: List<InventoryDayItemRecord>? = null
     ): Boolean {
         if (runCatching { LocalDate.parse(date) }.isFailure) return false
         if (
@@ -11737,6 +11779,18 @@ class AppDatabase(
         val now = System.currentTimeMillis()
         db.beginTransaction()
         try {
+            if (expected != null) {
+                val live = getInventoryDayItems(date).associateBy { it.fruitId to it.unit }
+                val originals = expected.associateBy { it.fruitId to it.unit }
+                if (items.any { item ->
+                    val key = item.fruitId to item.unit
+                    val old = originals[key]
+                    val latest = live[key]
+                    old == null || latest == null || !InventoryEditEvidencePolicy.sameSource(old, latest) ||
+                        !InventoryEditEvidencePolicy.validQuantity(item.remainingQuantity, item.lossQuantity,
+                            latest.openingQuantity + latest.purchasedQuantity)
+                }) return false
+            }
             items.forEach { item ->
                 val cleanName = item.fruitName.trim()
                 val cleanUnit = item.unit.trim().ifBlank { "件" }

@@ -112,7 +112,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
                 key.substring(sep + 1).toLongOrNull() else null
         }.toSet()
 
-    fun acknowledgeReview(date: String, partner: Long): Boolean {
+    fun acknowledgeReview(date: String, partner: Long): Boolean = synchronized(prefs) {
         val all = reviewSet()
         if (!all.remove(reviewKey(date, partner))) return true
         val ok = prefs.edit().putStringSet("needs_review", all).commit()
@@ -120,7 +120,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
         return ok
     }
 
-    fun saveSnapshot(s: OvernightReceiptSnapshot): Boolean {
+    fun saveSnapshot(s: OvernightReceiptSnapshot): Boolean = synchronized(prefs) {
         val old = snapshots().firstOrNull {
             it.calendarDate == s.calendarDate && it.partnerId == s.partnerId
         }
@@ -154,6 +154,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
     }
 
     fun saveNatural(s: NaturalDayReceiptDraft): Boolean {
+        return synchronized(prefs) {
         if (runCatching { LocalDate.parse(s.businessDate) }.getOrNull()==null ||
             s.storeId<=0 || s.partnerId<=0 ||
             listOf(s.wechat,s.alipay,s.cash).any { !it.isFinite() || it<0.0 }) return false
@@ -202,6 +203,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
         val saved = prefs.edit().putString("natural",a.toString()).commit()
         if (saved) OvernightReceiptRefresh.changed()
         return saved
+        }
     }
 
     /**
@@ -212,7 +214,7 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
     fun clearForDeletedBusiness(
         businessDate: String,
         storeId: Long
-    ): Boolean {
+    ): Boolean = synchronized(prefs) {
         if (storeId <= 0L || runCatching {
                 LocalDate.parse(businessDate)
             }.isFailure) return false
@@ -221,18 +223,28 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
             OvernightReceiptDeletionPolicy.clearedNatural(it, businessDate, storeId)
         }
         if (after == before) return true
+        val original = runCatching { JSONArray(prefs.getString("natural", "[]")) }
+            .getOrElse { return false }
         val json = JSONArray()
-        after.forEach { row ->
-            json.put(JSONObject().put("date", row.businessDate)
-                .put("store", row.storeId).put("partner", row.partnerId)
-                .put("wechat", row.wechat).put("alipay", row.alipay)
-                .put("cash", row.cash)
-                .put("deduct_wechat", row.deductWechat)
-                .put("deduct_alipay", row.deductAlipay)
-                .put("deduct_cash", row.deductCash)
-                .put("saved_wechat", row.savedWechat)
-                .put("saved_alipay", row.savedAlipay)
-                .put("saved_cash", row.savedCash))
+        for (index in 0 until original.length()) {
+            val raw = original.optJSONObject(index)
+            if (raw == null || raw.optString("date") != businessDate || raw.optLong("store") != storeId) {
+                json.put(original.opt(index))
+                continue
+            }
+            val cleared = after.firstOrNull {
+                it.businessDate == businessDate && it.storeId == storeId &&
+                    it.partnerId == raw.optLong("partner")
+            }
+            if (cleared != null) {
+                raw.put("wechat", cleared.wechat).put("alipay", cleared.alipay)
+                    .put("cash", cleared.cash).put("deduct_wechat", cleared.deductWechat)
+                    .put("deduct_alipay", cleared.deductAlipay).put("deduct_cash", cleared.deductCash)
+                raw.remove("saved_wechat")
+                raw.remove("saved_alipay")
+                raw.remove("saved_cash")
+            }
+            json.put(raw)
         }
         val flags = reviewSet()
         before.filter { row ->
