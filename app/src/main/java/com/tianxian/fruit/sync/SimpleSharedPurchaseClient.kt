@@ -149,6 +149,12 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         }
     }
 
+    fun dailyEnabled(): Boolean {
+        val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
+        return caps.optInt("version") >= 2 && caps.optBoolean("enabled") &&
+            caps.optBoolean("daily_shared_purchase")
+    }
+
     /** False for an older production server; no UI or write fallback. */
     fun enabled(): Boolean {
         val caps = JSONObject(wire.request(
@@ -259,6 +265,6 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     fun complete(body: Completion): JSONObject = JSONObject(wire.request(
         "POST", if (body.invitationId == null) "/api/v1/purchase-collab/simple/complete/${id(body.sessionId)}"
         else "/api/v1/purchase-collab/simple/complete-day/${id(body.invitationId)}",
-        body.toJson()
+        body.toJson().apply { if (body.invitationId != null) put("source_book_id", requireNotNull(body.sourceBookId)) }
     ))
 }
