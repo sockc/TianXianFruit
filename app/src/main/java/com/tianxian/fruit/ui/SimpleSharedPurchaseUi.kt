@@ -73,6 +73,37 @@ internal fun SimpleSharedPurchaseCard(
             partners.any { it.id == saved }
         } ?: partners.firstOrNull()?.id ?: 0L)
     }
+    var accounts by remember(preferenceKey) {
+        mutableStateOf(runCatching {
+            val data = org.json.JSONArray(prefs.getString("$preferenceKey:accounts", "[]"))
+            (0 until data.length()).map { i ->
+                val row = data.getJSONObject(i)
+                SimpleSharedPurchaseClient.InviteAccount(row.getString("username"), row.optString("display_name"))
+            }
+        }.getOrDefault(emptyList()))
+    }
+    var accountMenu by remember(preferenceKey) { mutableStateOf(false) }
+    var loadingAccounts by remember(preferenceKey) { mutableStateOf(false) }
+    fun refreshAccounts() {
+        if (loadingAccounts) return
+        scope.launch {
+            loadingAccounts = true
+            try {
+                val loaded = withContext(Dispatchers.IO) { api.inviteAccounts(currentBook.id) }
+                accounts = loaded
+                val data = org.json.JSONArray()
+                loaded.forEach { data.put(org.json.JSONObject().put("username", it.username).put("display_name", it.displayName)) }
+                prefs.edit().putString("$preferenceKey:accounts", data.toString()).apply()
+                if (loaded.none { it.username == recipient }) recipient = ""
+                message = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "账号列表读取失败，请刷新；已记住的账号仍可邀请" }
+            finally { loadingAccounts = false }
+        }
+    }
+    LaunchedEffect(ownerAllowed, expanded, preferenceKey) {
+        if (ownerAllowed && expanded && accounts.isEmpty() && recipient.isBlank()) refreshAccounts()
+    }
     var buyerMenu by remember { mutableStateOf(false) }
     var opened by remember(session.token) {
         mutableStateOf<ScopedPurchaseInvitationClient.Invitation?>(null)
@@ -106,8 +137,20 @@ internal fun SimpleSharedPurchaseCard(
                 ownerAllowed = result.first
                 incoming = result.second
                 outgoing = result.third
+            } else {
+                enabled = false
+                ownerAllowed = false
+                incoming = emptyList()
+                outgoing = emptyList()
             }
-        } catch (_: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) {
+                enabled = false
+                ownerAllowed = false
+                incoming = emptyList()
+                outgoing = emptyList()
+            }
             message = "共享采购同步暂不可用，稍后重试"
         }
     }
@@ -131,15 +174,30 @@ internal fun SimpleSharedPurchaseCard(
                     onClick = { expanded = !expanded },
                     enabled = !working
                 ) {
-                    Text(if (expanded) "收起邀请" else "邀请其他账本账号协助采购")
+                    Text(if (expanded) "收起邀请" else if (recipient.isNotBlank()) "邀请 $recipient" else "邀请账号")
                 }
                 if (expanded) {
-                    OutlinedTextField(
-                        value = recipient,
-                        onValueChange = { recipient = it.take(64) },
-                        label = { Text("对方现有的登录账号") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            OutlinedButton(onClick = { accountMenu = true },
+                                enabled = !loadingAccounts, modifier = Modifier.fillMaxWidth()) {
+                                val account = accounts.firstOrNull { it.username == recipient }
+                                Text(account?.displayName?.takeIf { it.isNotBlank() }?.let { "$it · $recipient" }
+                                    ?: recipient.ifBlank { "选择邀请账号" })
+                            }
+                            DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                                accounts.forEach { account ->
+                                    DropdownMenuItem(
+                                        text = { Text(account.displayName.ifBlank { account.username } + " · " + account.username) },
+                                        onClick = { recipient = account.username; accountMenu = false }
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(onClick = { refreshAccounts() }, enabled = !loadingAccounts) {
+                            Text(if (loadingAccounts) "读取中" else "刷新账号")
+                        }
+                    }
                     Box {
                         OutlinedButton(onClick = { buyerMenu = true }) {
                             Text("对应本账本采购人：" +
@@ -308,7 +366,9 @@ private fun SimpleSharedPurchaseBoard(
         try {
             board = withContext(Dispatchers.IO) { api.board(invitation.sessionId) }
             warning = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) {
+            if (e is com.tianxian.fruit.sync.CloudApiException && e.statusCode in setOf(401, 403, 404, 410, 503)) board = null
             warning = e.message ?: "无法查看共享采购清单"
         }
     }
