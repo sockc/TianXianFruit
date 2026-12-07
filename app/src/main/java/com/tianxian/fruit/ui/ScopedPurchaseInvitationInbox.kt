@@ -12,6 +12,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.ScopedPurchaseWorkClient
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.ScopedPurchaseOwnerUiPolicy
@@ -30,10 +32,14 @@ import kotlinx.coroutines.withContext
 internal fun ScopedPurchaseInvitationInbox(
     session: CloudSession?,
     currentBook: LedgerBook,
-    purchaseDate: String
+    purchaseDate: String,
+    cloudSyncManager: CloudSyncManager
 ) {
     val client = remember(session?.baseUrl, session?.username, session?.token) {
         session?.let { ScopedPurchaseInvitationClient(it) }
+    }
+    val workClient = remember(session?.baseUrl, session?.username, session?.token) {
+        session?.let { ScopedPurchaseWorkClient(it) }
     }
     val scope = rememberCoroutineScope()
     var revision by remember(session?.token) { mutableIntStateOf(0) }
@@ -51,6 +57,14 @@ internal fun ScopedPurchaseInvitationInbox(
         mutableStateOf<List<ScopedPurchaseInvitationClient.Task>>(emptyList())
     }
     var inviteExpanded by remember(currentBook.id) { mutableStateOf(false) }
+    var taskActionsAvailable by remember(session?.token) { mutableStateOf(false) }
+    var formalCompleteAvailable by remember(session?.token) { mutableStateOf(false) }
+    var ownerGrantTarget by remember(session?.token) {
+        mutableStateOf<ScopedPurchaseInvitationClient.SentInvitation?>(null)
+    }
+    var ownerGrantState by remember(session?.token) {
+        mutableStateOf<ScopedPurchaseWorkClient.GrantState?>(null)
+    }
     var recipientName by remember(currentBook.id) { mutableStateOf("") }
     var outboxSupported by remember(session?.token, currentBook.id, purchaseDate) {
         mutableStateOf(false)
@@ -77,6 +91,8 @@ internal fun ScopedPurchaseInvitationInbox(
             outboxSupported = false
             sentInvitations = emptyList()
             ownerServerApproved = false
+            taskActionsAvailable = false
+            formalCompleteAvailable = false
             return@LaunchedEffect
         }
         loading = true
@@ -99,6 +115,18 @@ internal fun ScopedPurchaseInvitationInbox(
                     }
                 }.getOrDefault(false)
             ownerServerApproved = ownerCan
+            taskActionsAvailable = false
+            formalCompleteAvailable = false
+            if (ownerCan && workClient != null) {
+                taskActionsAvailable = runCatching {
+                    withContext(Dispatchers.IO) { workClient.capabilities() }
+                }.getOrDefault(false)
+                if (taskActionsAvailable) {
+                    formalCompleteAvailable = runCatching {
+                        withContext(Dispatchers.IO) { workClient.completionEnabled() }
+                    }.getOrDefault(false)
+                }
+            }
             // V76 outbox is optional, independently gated and OWNER-only.
             outboxSupported = false
             sentInvitations = emptyList()
@@ -122,6 +150,8 @@ internal fun ScopedPurchaseInvitationInbox(
             outboxSupported = false
             sentInvitations = emptyList()
             ownerServerApproved = false
+            taskActionsAvailable = false
+            formalCompleteAvailable = false
         } finally {
             loading = false
         }
@@ -216,6 +246,23 @@ internal fun ScopedPurchaseInvitationInbox(
                             modifier = Modifier.weight(1f),
                             fontSize = 12.sp
                         )
+                        if (sent.status == "ACCEPTED" && taskActionsAvailable && workClient != null) {
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        ownerGrantState = withContext(Dispatchers.IO) {
+                                            workClient.grantState(sent.invitationId)
+                                        }
+                                        ownerGrantTarget = sent
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "读取邀请权限失败"
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }) { Text("授权", fontSize = 12.sp) }
+                        }
                         if (sent.status == "PENDING" || sent.status == "ACCEPTED") {
                             TextButton(
                                 enabled = !working,
@@ -326,29 +373,70 @@ internal fun ScopedPurchaseInvitationInbox(
         }
     }
 
+    ownerGrantTarget?.let { target ->
+        val grant = ownerGrantState
+        val wantsClaim = grant != null && grant.status == "ACCEPTED" &&
+            !grant.claimGranted
+        val wantsComplete = grant != null && grant.status == "ACCEPTED" &&
+            grant.claimGranted && !grant.completionGranted && formalCompleteAvailable
+        AlertDialog(
+            onDismissRequest = { ownerGrantTarget = null; ownerGrantState = null },
+            title = { Text("采购协作权限 · ${target.recipientUsername}") },
+            text = {
+                Text(when {
+                    wantsClaim -> "允许此受邀账号认领本日采购商品。不会自动授予正式入账权限。"
+                    wantsComplete -> "允许此受邀账号把自己认领的商品正式完成采购。确认后会通过服务器事务写入发起账本，请核对原付款合伙人和采购计划。"
+                    grant?.completionGranted == true -> "该账号已具有认领及正式完成权限。"
+                    grant?.claimGranted == true -> "认领已授权，正式采购接口尚未开放，暂不能授权完成。"
+                    else -> "邀请状态已改变，请刷新。"
+                })
+            },
+            confirmButton = {
+                if ((wantsClaim || wantsComplete) && workClient != null) {
+                    TextButton(enabled = !working, onClick = {
+                        scope.launch {
+                            working = true
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    if (wantsClaim) workClient.authorizeClaim(
+                                        target.invitationId, grant!!.revision
+                                    ) else workClient.authorizeCompletion(
+                                        target.invitationId, grant!!.revision
+                                    )
+                                }
+                                message = if (wantsClaim) "已授予认领权限" else "已单独授予正式完成权限"
+                                ownerGrantTarget = null
+                                ownerGrantState = null
+                                revision++
+                            } catch (e: Exception) {
+                                message = e.message ?: "授权失败，请刷新"
+                            } finally {
+                                working = false
+                            }
+                        }
+                    }) { Text(if (wantsClaim) "允许认领" else "允许正式完成") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    ownerGrantTarget = null
+                    ownerGrantState = null
+                }) { Text("关闭") }
+            }
+        )
+    }
+
     selected?.let { invite ->
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text("受邀采购 · ${invite.bookName}") },
             text = {
-                Column(
-                    Modifier.heightIn(max = 370.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (tasks.isEmpty()) Text("暂无可查看的商品")
-                    tasks.forEach { item ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(item.name, modifier = Modifier.weight(1f))
-                            Text("${item.quantity}${item.unit} · " +
-                                if (item.status == "COMPLETED") "已完成" else "待采购")
-                        }
-                    }
-                    Text(
-                        "当前仅支持接受邀请及查看清单；认领与实购提交需通过服务端并发验收后开放。",
-                        color = Color.Gray,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+                ScopedPurchaseWorkPanel(
+                    session = session,
+                    invitation = invite,
+                    fallbackTasks = tasks,
+                    cloudSyncManager = cloudSyncManager
+                )
             },
             confirmButton = {
                 TextButton(onClick = { selected = null }) { Text("关闭") }
