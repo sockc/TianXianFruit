@@ -15996,6 +15996,7 @@ private fun MoreScreen(
                         }
 
                         if (
+                            cloudSyncManager.session() != null ||
                             allowed(
                                 BookPermissions.PURCHASE_ACTIVITY_VIEW
                             ) ||
