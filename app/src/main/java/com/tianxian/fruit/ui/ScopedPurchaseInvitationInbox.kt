@@ -1,0 +1,209 @@
+package com.tianxian.fruit.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Invited-task inbox. Not part of the host book's local ledger data.
+ *
+ * Never shown on servers without an authenticated V71 capability. No claim,
+ * completion, owner invitation, or monetary write operation is exposed until
+ * the backend's isolated PostgreSQL race acceptance is complete.
+ */
+@Composable
+internal fun ScopedPurchaseInvitationInbox(session: CloudSession?) {
+    val client = remember(session?.baseUrl, session?.username, session?.token) {
+        session?.let { ScopedPurchaseInvitationClient(it) }
+    }
+    val scope = rememberCoroutineScope()
+    var revision by remember(session?.token) { mutableIntStateOf(0) }
+    var supported by remember(session?.token) { mutableStateOf(false) }
+    var loading by remember(session?.token) { mutableStateOf(false) }
+    var working by remember(session?.token) { mutableStateOf(false) }
+    var invitations by remember(session?.token) {
+        mutableStateOf<List<ScopedPurchaseInvitationClient.Invitation>>(emptyList())
+    }
+    var message by remember(session?.token) { mutableStateOf("") }
+    var selected by remember(session?.token) {
+        mutableStateOf<ScopedPurchaseInvitationClient.Invitation?>(null)
+    }
+    var tasks by remember(session?.token) {
+        mutableStateOf<List<ScopedPurchaseInvitationClient.Task>>(emptyList())
+    }
+
+    LaunchedEffect(client, revision) {
+        if (client == null) {
+            supported = false
+            invitations = emptyList()
+            return@LaunchedEffect
+        }
+        loading = true
+        try {
+            val result = withContext(Dispatchers.IO) {
+                if (client.isSupported()) {
+                    Pair(true, client.listInvitations())
+                } else {
+                    Pair(false, emptyList())
+                }
+            }
+            supported = result.first
+            invitations = result.second
+        } catch (error: Exception) {
+            // Old/disabled servers should not clutter the ordinary book UI.
+            supported = false
+            invitations = emptyList()
+        } finally {
+            loading = false
+        }
+    }
+
+    if (!supported || session == null || client == null) return
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "其他账本邀请我采购",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { revision++ }, enabled = !loading && !working) {
+                    Text(if (loading) "查询中" else "刷新", fontSize = 12.sp)
+                }
+            }
+            if (invitations.isEmpty()) {
+                Text("暂无其他账本的采购邀请", style = MaterialTheme.typography.bodySmall)
+            }
+            invitations.take(10).forEach { invitation ->
+                val statusName = when (invitation.status) {
+                    "PENDING" -> "待接受"
+                    "ACCEPTED" -> "已接受"
+                    "REVOKED" -> "已撤销"
+                    "REJECTED" -> "已拒绝"
+                    "EXPIRED" -> "已过期"
+                    else -> "不可用"
+                }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "${invitation.bookName} · ${invitation.purchaseDate}",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            statusName,
+                            color = Color.Gray,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (invitation.status == "PENDING") {
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        withContext(Dispatchers.IO) { client.respond(invitation, false) }
+                                        message = "已拒绝邀请"
+                                        revision++
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "拒绝失败，请刷新"
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }) { Text("拒绝", fontSize = 12.sp) }
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        withContext(Dispatchers.IO) { client.respond(invitation, true) }
+                                        message = "已接受邀请"
+                                        revision++
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "接受失败，请刷新"
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }) { Text("接受", fontSize = 12.sp) }
+                        }
+                        if (invitation.status == "ACCEPTED") {
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        tasks = withContext(Dispatchers.IO) {
+                                            client.listTasks(invitation)
+                                        }
+                                        selected = invitation
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "清单读取失败，请刷新"
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }) { Text("查看商品", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+            if (message.isNotBlank()) {
+                Text(message, color = Color.Gray, fontSize = 12.sp)
+            }
+            Text(
+                "仅显示受邀商品，不共享发起账本的营业、利润或结算资料",
+                color = Color.Gray,
+                fontSize = 11.sp
+            )
+        }
+    }
+
+    selected?.let { invite ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text("受邀采购 · ${invite.bookName}") },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 370.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (tasks.isEmpty()) Text("暂无可查看的商品")
+                    tasks.forEach { item ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(item.name, modifier = Modifier.weight(1f))
+                            Text("${item.quantity}${item.unit} · " +
+                                if (item.status == "COMPLETED") "已完成" else "待采购")
+                        }
+                    }
+                    Text(
+                        "当前仅支持接受邀请及查看清单；认领与实购提交需通过服务端并发验收后开放。",
+                        color = Color.Gray,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selected = null }) { Text("关闭") }
+            }
+        )
+    }
+}
