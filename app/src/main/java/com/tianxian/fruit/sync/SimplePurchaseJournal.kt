@@ -61,6 +61,17 @@ internal class SimplePurchaseJournal(context: Context) {
         return list
     }
 
+    fun failure(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): String =
+        prefs.getString("error:${key(session, body.sessionId)}:${body.operationId}", "").orEmpty()
+
+    @Synchronized
+    fun rememberFailure(session: CloudSession, body: SimpleSharedPurchaseClient.Completion, message: String) {
+        if (pending(session, body.sessionId) == body) {
+            prefs.edit().putString("error:${key(session, body.sessionId)}:${body.operationId}",
+                message.take(160)).commit()
+        }
+    }
+
     @Synchronized
     fun clearWithReceipt(
         session: CloudSession, body: SimpleSharedPurchaseClient.Completion,
@@ -75,6 +86,7 @@ internal class SimplePurchaseJournal(context: Context) {
             (receipt.optString("invitation_id_v82") != body.invitationId ||
                 receipt.optString("source_book_id") != body.sourceBookId)) return false
         if (pending(session, body.sessionId) != body) return false
-        return prefs.edit().remove(key(session, body.sessionId)).commit()
+        return prefs.edit().remove(key(session, body.sessionId))
+            .remove("error:${key(session, body.sessionId)}:${body.operationId}").commit()
     }
 }
