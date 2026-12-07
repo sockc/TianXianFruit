@@ -10740,73 +10740,17 @@ private fun PurchasePlanStatusCard(
         }
     val buyer = item.buyerName.ifBlank { "未指定采购人" }
 
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors =
-            CardDefaults.cardColors(
-                containerColor =
-                    if (completed) Color(0xFFE7F7ED)
-                    else Color(0xFFF7F5F8)
-            )
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (completed) "✓" else "○",
-                    color = if (completed) BrandGreen else Color(0xFF8A6D00),
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    item.fruitName,
-                    fontWeight = FontWeight.Bold
-                )
-                if (!completed) {
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "剩余库存 " +
-                            (inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—"),
-                        color = Color(0xFFD32F2F),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (completed) "已完成采购" else "待采购  ›",
-                    color = if (completed) BrandGreen else Color(0xFF8A6D00),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            val detailText =
-                if (completed) {
-                    "数量 ${fmt(quantity)}${item.unit}   " +
-                        "单价 ${money(unitPrice)}/${item.unit}   " +
-                        "总价 ${money(amount)}" + if (showBuyer) "   $buyer" else ""
-                } else {
-                    "计划数量 ${fmt(quantity)}${item.unit}   " +
-                        "单价 ${money(unitPrice)}/${item.unit}   " +
-                        "计划总额 ${money(amount)}" + if (showBuyer) "   $buyer" else ""
-                }
-
-            Text(
-                detailText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (completed) Color(0xFF35624A) else Color.DarkGray
-            )
-        }
-    }
+    CompactPurchaseStatusCard(
+        name = item.fruitName,
+        completed = completed,
+        quantity = fmt(quantity),
+        unit = item.unit,
+        amount = money(amount),
+        unitPrice = money(unitPrice),
+        buyer = buyer.takeIf { showBuyer },
+        stock = if (!completed) inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—" else null,
+        onClick = onClick
+    )
 }
 
 @Composable
