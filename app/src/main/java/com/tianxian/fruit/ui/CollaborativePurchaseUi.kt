@@ -370,7 +370,8 @@ internal fun CollaborativePurchaseContent(
                 ScopedPurchaseInvitationInbox(
                     session = session,
                     currentBook = currentBook,
-                    purchaseDate = date
+                    purchaseDate = date,
+                    cloudSyncManager = cloudSyncManager
                 )
             }
         }
