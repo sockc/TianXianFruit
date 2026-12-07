@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.sp
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
+import com.tianxian.fruit.sync.ScopedPurchaseOwnerUiPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,8 +61,10 @@ internal fun ScopedPurchaseInvitationInbox(
     // Normal existing ledgers are eligible when the backend admits their
     // exact UUID under V77. Never rely on the human-readable book name.
     // All invite operations still undergo server-side OWNER and UUID checks.
-    val canInvite = currentBook.cloudEnabled &&
-        currentBook.permission == "OWNER"
+    val canInvite = ScopedPurchaseOwnerUiPolicy.mayOfferInvites(
+        cloudEnabled = currentBook.cloudEnabled,
+        bookPermission = currentBook.permission
+    )
 
     LaunchedEffect(client, revision, currentBook.id, purchaseDate, currentBook.permission) {
         if (client == null) {
