@@ -8726,8 +8726,22 @@ private fun PurchaseScreen(
             }
     }
 
+    // A successful pull can change the plan while the purchase page remains open.
+    // Never rebuild over an in-progress edit; apply the new plan once editing ends.
     LaunchedEffect(date, editingOrderId) {
         if (editingOrderId == null) loadRowsFromCollaborationPlan()
+    }
+    LaunchedEffect(dataVersion, date, purchaseDirtyNow, editingOrderId, editingPlanItemId) {
+        if (!purchaseDirtyNow && editingOrderId == null && editingPlanItemId == null) {
+            val currentIds = db.getPurchasePlan(date)?.items.orEmpty()
+                .filter { it.status != 2 }.map { it.id }.toSet()
+            val displayedIds = rows.mapNotNull { it.planItemId }.toSet()
+            // Also refresh existing changed quantities, buyers and completed states.
+            if (currentIds != displayedIds || currentIds.isNotEmpty()) {
+                loadRowsFromCollaborationPlan()
+            }
+            dailyShared.refresh()
+        }
     }
 
     LazyColumn(
@@ -8946,7 +8960,7 @@ private fun PurchaseScreen(
         }
         // Stable identity includes the source ledger. Remote rows never become local drafts.
         val remotePending = if (editingOrderId == null && dailyShared.enabled)
-            dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.id }
+            dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } }
         else emptyList()
         val combined: List<Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>> =
             if (editingOrderId == null && dailyShared.enabled) {
@@ -9303,7 +9317,10 @@ private fun PurchaseScreen(
                     .orEmpty()
                     .filter { it.status == 1 }
 
-            if (completedItems.isNotEmpty()) {
+            val sharedCompletedCount = if (dailyShared.enabled) dailyShared.rows.count {
+                it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id }
+            } else 0
+            if (completedItems.isNotEmpty() || sharedCompletedCount > 0) {
                 item {
                     HorizontalDivider()
                     Row(
@@ -9317,7 +9334,7 @@ private fun PurchaseScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            "${completedItems.size} 项",
+                            "${completedItems.size + sharedCompletedCount} 项",
                             style = MaterialTheme.typography.bodySmall,
                             color = BrandGreen
                         )
@@ -9358,12 +9375,12 @@ private fun PurchaseScreen(
             }
         }
 
-        if (editingOrderId == null && dailyShared.enabled) {
-            val remoteCompleted = dailyShared.rows.filter { it.item.status == "COMPLETED" && it.sourceBookId != currentBook.id }
+        if (editingOrderId == null && dailyShared.enabled && completedPurchasesExpanded) {
+            val remoteCompleted = dailyShared.rows.filter { it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } }
             if (remoteCompleted.isNotEmpty()) {
                 item(key = "remote_completed_title") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("共享已采购", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("其他账本", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         Text("${remoteCompleted.size} 项 · 不计入本账本", color = Color.Gray,
                             style = MaterialTheme.typography.bodySmall)
                     }
