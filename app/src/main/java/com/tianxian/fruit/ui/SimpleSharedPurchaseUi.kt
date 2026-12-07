@@ -72,7 +72,7 @@ internal fun SimpleSharedPurchaseCard(
         enabled = false
         ownerAllowed = false
         try {
-            val result = withContext(Dispatchers.IO) {
+            val result = withContext<Triple<Boolean, List<ScopedPurchaseInvitationClient.Invitation>, List<SimpleSharedPurchaseClient.Sent>>?>(Dispatchers.IO) {
                 if (!api.enabled()) null
                 else {
                     val mine = currentBook.permission == "OWNER" &&
