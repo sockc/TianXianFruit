@@ -70,7 +70,7 @@ internal fun rememberDailySharedPurchaseState(
     session: CloudSession?, book: LedgerBook, date: String
 ): DailySharedPurchaseState {
     val context = LocalContext.current
-    val state = remember(session?.baseUrl, session?.username, session?.token, book.id, date) {
+    val state = remember(session?.baseUrl, session?.username, session?.token, book.id, book.cloudBookId, book.cloudEnabled, date) {
         DailySharedPurchaseState()
     }
     val journal = remember(context) { SimplePurchaseJournal(context) }
@@ -95,12 +95,16 @@ internal fun rememberDailySharedPurchaseState(
             state.stale = true
             state.warning = "共享采购 · 上次同步记录"
         }
+        var lastCapability: Boolean? = null
+        var lastCapabilityCheck = 0L
         while (true) {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val enabled = client.dailyEnabled()
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val enabled = if (lastCapability == true && now - lastCapabilityCheck < 120_000L) true
+                    else client.dailyEnabled().also { lastCapability = it; lastCapabilityCheck = now }
                     val rows = if (enabled) {
-                        val raw = client.dayRaw(date, book.id.takeIf { book.cloudEnabled })
+                        val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
                         val parsed = client.parseDay(raw, date)
                         // Bound storage and remove expired/previous-session snapshots.
                         val edit = prefs.edit()
@@ -129,6 +133,7 @@ internal fun rememberDailySharedPurchaseState(
             catch (e: Exception) {
                 state.stale = true
                 if (e is CloudApiException && e.statusCode in setOf(401,403,404,410,503)) {
+                    lastCapability = null
                     state.rows = emptyList()
                     state.enabled = false
                     withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
@@ -158,16 +163,29 @@ internal fun DailySharedPurchaseRow(
     Card(modifier = Modifier.fillMaxWidth().then(
         if (canComplete) Modifier.clickable(onClick = onComplete) else Modifier
     )) {
-        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val amount = if (pending) item.estimatedAmount else item.actualAmount
+            val unitPrice = runCatching {
+                BigDecimal(amount).divide(BigDecimal(item.quantity), 2, java.math.RoundingMode.HALF_UP)
+                    .stripTrailingZeros().toPlainString()
+            }.getOrNull()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(item.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (!pending) Text(item.actualAmount, color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
-                else Text(if (busy) "待同步" else if (canComplete) "完成采购 ›" else if (stale) "待刷新" else "待采购",
-                    style = MaterialTheme.typography.labelMedium, color = Color(0xFF13A868))
+                Text(item.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
+                Text("${item.quantity}${item.unit}", style = MaterialTheme.typography.bodyMedium)
+                if (amount.isNotBlank()) Text("  $amount", color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
+                if (canComplete) Text("  ›", color = Color.Gray)
             }
-            Text("${item.quantity}${item.unit} · ${item.buyerName.ifBlank { "未指定采购人" }} · ${row.sourceBookName}（共享）",
-                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-            if (item.remark.isNotBlank()) Text(item.remark, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(item.buyerName.ifBlank { "未指定采购人" }, style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray, maxLines = 1)
+                Text(" · 共享", style = MaterialTheme.typography.labelSmall, color = Color(0xFF13A868))
+                if (unitPrice != null) Text(" · $unitPrice/${item.unit}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Spacer(Modifier.weight(1f))
+                if (busy || stale) Text(if (busy) "待同步" else "待刷新",
+                    style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+            if (item.remark.isNotBlank()) Text(item.remark, style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }
     }
 }
