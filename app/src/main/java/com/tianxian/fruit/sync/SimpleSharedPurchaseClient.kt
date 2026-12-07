@@ -49,19 +49,21 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val sourceBookId: String, val sourceBookName: String,
         val invitationId: String, val sessionId: String,
         val item: Item, val planVersion: Long,
-        val orderSyncId: String = "", val canComplete: Boolean = false
+        val orderSyncId: String = "", val canComplete: Boolean = false,
+        val expiresAtMillis: Long = 0L
     )
 
-    fun acceptDay(invitation: ScopedPurchaseInvitationClient.Invitation, ownBookId: String?) {
+    fun acceptDay(invitation: ScopedPurchaseInvitationClient.Invitation, ownBookId: String?, inviterBuyerId: Long? = null) {
         val body = JSONObject().put("expected_revision", invitation.revision)
         if (ownBookId != null) body.put("recipient_book_id", id(ownBookId))
+        if (ownBookId != null && inviterBuyerId != null && inviterBuyerId > 0L) body.put("inviter_buyer_id", inviterBuyerId)
         wire.request("POST", "/api/v1/purchase-collab/simple/accept-day/${id(invitation.invitationId)}", body)
     }
 
-    fun day(date: String, bookId: String?): List<DailyRow> {
+    fun dayRaw(date: String, bookId: String?): String {
         require(java.time.LocalDate.parse(date).toString() == date)
         val query = if (bookId == null) "" else "&current_book_id=${id(bookId)}"
-        return parseDay(wire.request("GET", "/api/v1/purchase-collab/simple/day?purchase_date=$date$query"), date)
+        return wire.request("GET", "/api/v1/purchase-collab/simple/day?purchase_date=$date$query")
     }
 
     internal fun parseDay(raw: String, date: String): List<DailyRow> {
@@ -76,6 +78,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             val iid = id(source.getString("invitation_id"))
             val sid = id(source.getString("session_id"))
             val allowed = source.optBoolean("can_complete")
+            val expiry = runCatching { java.time.OffsetDateTime.parse(source.getString("expires_at")).toInstant().toEpochMilli() }.getOrDefault(0L)
+            if (expiry <= System.currentTimeMillis()) continue
             for (status in listOf("PENDING", "COMPLETED")) {
                 val rows = source.getJSONArray(if (status == "PENDING") "pending" else "completed")
                 for (n in 0 until rows.length()) {
@@ -92,7 +96,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                         row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"))
                     val version = row.optLong("expected_plan_version")
                     result.add(DailyRow(bid, name, iid, sid, item, version, order,
-                        allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0))
+                        allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0, expiry))
                 }
             }
         }
