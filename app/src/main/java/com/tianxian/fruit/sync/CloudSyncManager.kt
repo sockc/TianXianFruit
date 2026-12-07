@@ -1350,13 +1350,14 @@ class CloudSyncManager(
         role == "SUPERADMIN" ||
             role == "OWNER"
 
-    fun scheduleAutoSync(book: LedgerBook) {
+    fun scheduleAutoSync(book: LedgerBook, purchasePriority: Boolean = false) {
         if (V69ReadOnlyPolicy.isDedicated(book.name)) return
         val current = session() ?: return
         val key = AutoSyncBookKey(current.baseUrl, current.username, book.id)
         synchronized(autoQueueLock) {
             if (closed) return
-            autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() + AUTO_SYNC_DEBOUNCE_MS)
+            autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() +
+                if (purchasePriority) 0L else AUTO_SYNC_DEBOUNCE_MS)
             startAutoWorkerLocked()
         }
     }
