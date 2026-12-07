@@ -45,6 +45,62 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val items: List<Item>
     )
 
+    data class DailyRow(
+        val sourceBookId: String, val sourceBookName: String,
+        val invitationId: String, val sessionId: String,
+        val item: Item, val planVersion: Long,
+        val orderSyncId: String = "", val canComplete: Boolean = false
+    )
+
+    fun acceptDay(invitation: ScopedPurchaseInvitationClient.Invitation, ownBookId: String?) {
+        val body = JSONObject().put("expected_revision", invitation.revision)
+        if (ownBookId != null) body.put("recipient_book_id", id(ownBookId))
+        wire.request("POST", "/api/v1/purchase-collab/simple/accept-day/${id(invitation.invitationId)}", body)
+    }
+
+    fun day(date: String, bookId: String?): List<DailyRow> {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        val query = if (bookId == null) "" else "&current_book_id=${id(bookId)}"
+        return parseDay(wire.request("GET", "/api/v1/purchase-collab/simple/day?purchase_date=$date$query"), date)
+    }
+
+    internal fun parseDay(raw: String, date: String): List<DailyRow> {
+        val data = JSONObject(raw)
+        require(data.getString("purchase_date") == date)
+        val sources = data.getJSONArray("sources")
+        val result = mutableListOf<DailyRow>()
+        for (i in 0 until sources.length()) {
+            val source = sources.getJSONObject(i)
+            val bid = id(source.getString("book_id"))
+            val name = source.optString("book_name").take(120)
+            val iid = id(source.getString("invitation_id"))
+            val sid = id(source.getString("session_id"))
+            val allowed = source.optBoolean("can_complete")
+            for (status in listOf("PENDING", "COMPLETED")) {
+                val rows = source.getJSONArray(if (status == "PENDING") "pending" else "completed")
+                for (n in 0 until rows.length()) {
+                    val row = rows.getJSONObject(n)
+                    val syncId = row.getString("item_sync_id")
+                    require(syncId.isNotBlank() && syncId.length <= 80)
+                    val order = row.optString("order_sync_id")
+                    if (status == "COMPLETED") require(order.isNotBlank())
+                    val item = Item(syncId, row.optString("fruit_name").take(160),
+                        row.optString("quantity"), row.optString("unit"), row.optString("remark").take(1000),
+                        row.optString("buyer_name").take(100), status,
+                        if (status == "COMPLETED") row.optString("quantity") else "",
+                        row.optString("amount"), row.optString("completed_by").take(100), row.optBoolean("mine"),
+                        row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"))
+                    val version = row.optLong("expected_plan_version")
+                    result.add(DailyRow(bid, name, iid, sid, item, version, order,
+                        allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0))
+                }
+            }
+        }
+        return result.distinctBy { listOf(it.sourceBookId, it.item.status, it.item.syncId) }
+            .sortedWith(compareBy<DailyRow> { it.item.status != "PENDING" }
+                .thenBy { !it.item.mine }.thenBy { it.sourceBookName }.thenBy { it.item.name })
+    }
+
     data class Completion(
         val sessionId: String,
         val itemSyncId: String,
@@ -55,7 +111,9 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val deviceId: String,
         val quantity: String,
         val amount: String,
-        val weight: String
+        val weight: String,
+        val invitationId: String? = null,
+        val sourceBookId: String? = null
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("item_sync_id", itemSyncId)
@@ -68,6 +126,11 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             .put("actual_amount", amount)
             .put("unit_weight_jin", weight)
 
+        fun journalJson(): JSONObject = toJson().apply {
+            if (invitationId != null) put("invitation_id_v82", invitationId)
+            if (sourceBookId != null) put("source_book_id", sourceBookId)
+        }
+
         companion object {
             fun fromJson(sessionId: String, json: JSONObject): Completion = Completion(
                 sessionId,
@@ -79,7 +142,9 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 json.getString("device_id"),
                 json.getString("actual_quantity"),
                 json.getString("actual_amount"),
-                json.optString("unit_weight_jin", "0")
+                json.optString("unit_weight_jin", "0"),
+                json.optString("invitation_id_v82").takeIf { it.isNotBlank() },
+                json.optString("source_book_id").takeIf { it.isNotBlank() }
             )
         }
     }
@@ -182,7 +247,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     fun receipt(body: Completion): JSONObject? {
         return try {
             val json = JSONObject(wire.request("GET",
-                "/api/v1/purchase-collab/simple/complete-operations/${id(body.sessionId)}/${id(body.operationId)}"
+                if (body.invitationId == null) "/api/v1/purchase-collab/simple/complete-operations/${id(body.sessionId)}/${id(body.operationId)}"
+                else "/api/v1/purchase-collab/simple/complete-day-operations/${id(body.invitationId)}/${id(body.operationId)}"
             ))
             if (json.optBoolean("official_purchase_created", false)) json else null
         } catch (error: CloudApiException) {
@@ -191,7 +257,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     }
 
     fun complete(body: Completion): JSONObject = JSONObject(wire.request(
-        "POST", "/api/v1/purchase-collab/simple/complete/${id(body.sessionId)}",
+        "POST", if (body.invitationId == null) "/api/v1/purchase-collab/simple/complete/${id(body.sessionId)}"
+        else "/api/v1/purchase-collab/simple/complete-day/${id(body.invitationId)}",
         body.toJson()
     ))
 }
