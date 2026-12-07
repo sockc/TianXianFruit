@@ -124,6 +124,12 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         }
     }
 
+    fun revoke(invitation: Sent) {
+        wire.request("POST",
+            "/api/v1/purchase-collab/invitations/${id(invitation.id)}/revoke",
+            JSONObject().put("expected_revision", invitation.revision))
+    }
+
     fun board(sessionId: String): Board {
         val sid = id(sessionId)
         val json = JSONObject(wire.request(
