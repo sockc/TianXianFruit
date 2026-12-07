@@ -64,9 +64,15 @@ internal class ScopedPurchaseCompletionJournal(context: Context) {
     fun clearConfirmed(session: CloudSession,
                        body: ScopedPurchaseWorkClient.CompleteRequest,
                        receipt: JSONObject): Boolean {
-        if (!receipt.optBoolean("official_purchase_created", false) ||
-            receipt.optString("item_sync_id") != body.itemSyncId ||
-            receipt.optString("session_id") != body.sessionId
+        if (!ScopedPurchaseReceiptPolicy.confirmed(
+                created = receipt.optBoolean("official_purchase_created", false),
+                receiptSessionId = receipt.optString("session_id"),
+                receiptItemSyncId = receipt.optString("item_sync_id"),
+                receiptOrderSyncId = receipt.optString("order_sync_id"),
+                expectedSessionId = body.sessionId,
+                expectedItemSyncId = body.itemSyncId,
+                expectedOperationId = body.operationId
+            )
         ) return false
         val current = pending(session, body.sessionId) ?: return false
         if (current != body) return false
