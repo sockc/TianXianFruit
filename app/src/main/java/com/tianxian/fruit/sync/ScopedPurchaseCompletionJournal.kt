@@ -43,6 +43,33 @@ internal class ScopedPurchaseCompletionJournal(context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Enumerate this *currently authenticated* account only. Never sweep
+     * another signed-in account's retained journal or load server credentials
+     * from an old record.
+     */
+    fun pendingForAccount(session: CloudSession): List<ScopedPurchaseWorkClient.CompleteRequest> {
+        val base = session.baseUrl.trimEnd('/')
+        return prefs.all.values.asSequence().filterIsInstance<String>()
+            .mapNotNull { raw ->
+                runCatching {
+                    val root = JSONObject(raw)
+                    if (root.optString("account") != session.username ||
+                        root.optString("base_url") != base) null
+                    else {
+                        val sid = root.getString("session_id")
+                        val expectedKey = key(session, sid)
+                        if (prefs.getString(expectedKey, null) != raw) null
+                        else ScopedPurchaseWorkClient.CompleteRequest.fromJson(
+                            sid, root.getJSONObject("request")
+                        )
+                    }
+                }.getOrNull()
+            }
+            .take(20)
+            .toList()
+    }
+
     @Synchronized
     fun save(session: CloudSession, body: ScopedPurchaseWorkClient.CompleteRequest): Boolean {
         val id = key(session, body.sessionId)
