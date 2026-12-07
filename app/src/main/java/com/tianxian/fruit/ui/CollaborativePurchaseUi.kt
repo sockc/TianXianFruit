@@ -363,6 +363,14 @@ internal fun CollaborativePurchaseContent(
             }
         }
 
+        // Separate server-scoped invitation inbox; never import another ledger.
+        // Unsupported / disabled servers remain on the existing purchase UI.
+        if (session != null && currentBook.cloudEnabled) {
+            item(key = "scoped_purchase_invitations") {
+                ScopedPurchaseInvitationInbox(session)
+            }
+        }
+
         item {
             Row(
                 Modifier.fillMaxWidth(),
