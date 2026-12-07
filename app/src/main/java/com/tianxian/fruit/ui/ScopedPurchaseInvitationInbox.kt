@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -25,7 +26,11 @@ import kotlinx.coroutines.withContext
  * the backend's isolated PostgreSQL race acceptance is complete.
  */
 @Composable
-internal fun ScopedPurchaseInvitationInbox(session: CloudSession?) {
+internal fun ScopedPurchaseInvitationInbox(
+    session: CloudSession?,
+    currentBook: LedgerBook,
+    purchaseDate: String
+) {
     val client = remember(session?.baseUrl, session?.username, session?.token) {
         session?.let { ScopedPurchaseInvitationClient(it) }
     }
@@ -44,6 +49,11 @@ internal fun ScopedPurchaseInvitationInbox(session: CloudSession?) {
     var tasks by remember(session?.token) {
         mutableStateOf<List<ScopedPurchaseInvitationClient.Task>>(emptyList())
     }
+    var inviteExpanded by remember(currentBook.id) { mutableStateOf(false) }
+    var recipientName by remember(currentBook.id) { mutableStateOf("") }
+    val canInvite = currentBook.cloudEnabled &&
+        currentBook.permission == "OWNER" &&
+        currentBook.name.startsWith("iOS_TEST_")
 
     LaunchedEffect(client, revision) {
         if (client == null) {
@@ -89,6 +99,52 @@ internal fun ScopedPurchaseInvitationInbox(session: CloudSession?) {
                 )
                 TextButton(onClick = { revision++ }, enabled = !loading && !working) {
                     Text(if (loading) "查询中" else "刷新", fontSize = 12.sp)
+                }
+            }
+            if (canInvite) {
+                TextButton(
+                    onClick = { inviteExpanded = !inviteExpanded },
+                    enabled = !working
+                ) {
+                    Text(if (inviteExpanded) "收起邀请" else "邀请其他账本账号", fontSize = 13.sp)
+                }
+                if (inviteExpanded) {
+                    OutlinedTextField(
+                        value = recipientName,
+                        onValueChange = { recipientName = it.take(64) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("对方的登录账号") },
+                        placeholder = { Text("输入其他账本账号") },
+                        singleLine = true
+                    )
+                    Text(
+                        "仅邀请协助采购，有效期 24 小时；不授予账本成员或财务权限。",
+                        color = Color.Gray,
+                        fontSize = 11.sp
+                    )
+                    Button(
+                        enabled = !working && recipientName.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                working = true
+                                val name = recipientName.trim()
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        client.inviteAccount(
+                                            currentBook.id, purchaseDate, name
+                                        )
+                                    }
+                                    message = "已向 ${name} 发送采购邀请（24 小时内有效）"
+                                    recipientName = ""
+                                    inviteExpanded = false
+                                } catch (e: Exception) {
+                                    message = e.message ?: "邀请发送失败，请确认账号后重试"
+                                } finally {
+                                    working = false
+                                }
+                            }
+                        }
+                    ) { Text(if (working) "发送中" else "发送邀请") }
                 }
             }
             if (invitations.isEmpty()) {

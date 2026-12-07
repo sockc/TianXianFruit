@@ -367,7 +367,11 @@ internal fun CollaborativePurchaseContent(
         // Unsupported / disabled servers remain on the existing purchase UI.
         if (session != null && currentBook.cloudEnabled) {
             item(key = "scoped_purchase_invitations") {
-                ScopedPurchaseInvitationInbox(session)
+                ScopedPurchaseInvitationInbox(
+                    session = session,
+                    currentBook = currentBook,
+                    purchaseDate = date
+                )
             }
         }
 
