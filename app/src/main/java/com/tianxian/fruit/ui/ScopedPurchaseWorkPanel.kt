@@ -49,6 +49,7 @@ internal fun ScopedPurchaseWorkPanel(
     var refresh by remember(invitation.sessionId) { mutableIntStateOf(0) }
     var enabled by remember(invitation.sessionId, session.token) { mutableStateOf(false) }
     var loading by remember(invitation.sessionId) { mutableStateOf(false) }
+    var formalCompleteEnabled by remember(invitation.sessionId) { mutableStateOf(false) }
     var busy by remember(invitation.sessionId) { mutableStateOf(false) }
     var state by remember(invitation.sessionId) {
         mutableStateOf<ScopedPurchaseWorkClient.WorkState?>(null)
@@ -71,10 +72,14 @@ internal fun ScopedPurchaseWorkPanel(
             state = if (enabled) withContext(Dispatchers.IO) {
                 client.load(invitation.sessionId)
             } else null
+            formalCompleteEnabled = if (enabled) runCatching {
+                withContext(Dispatchers.IO) { client.completionEnabled() }
+            }.getOrDefault(false) else false
         } catch (e: Exception) {
             // On old/disabled servers keep a read-only task list.
             enabled = false
             state = null
+            formalCompleteEnabled = false
             error = e.message.orEmpty().take(150)
         } finally {
             loading = false
@@ -108,7 +113,7 @@ internal fun ScopedPurchaseWorkPanel(
                 }
                 error = "服务器尚未确认正式采购，本机操作保留"
             } catch (e: CloudApiException) {
-                if (e.statusCode in listOf(401, 403, 409, 410, 422)) {
+                if (e.statusCode in listOf(401, 403, 409, 410, 422, 503)) {
                     error = "已保留本机待核对操作：${e.message ?: "需重新检查权限或版本"}"
                     break
                 }
@@ -192,7 +197,7 @@ internal fun ScopedPurchaseWorkPanel(
                                 }
                             }) { Text("释放") }
                         }
-                        if (item.canComplete && queued == null) {
+                        if (item.canComplete && formalCompleteEnabled && queued == null) {
                             TextButton(enabled = !busy, onClick = {
                                 completeItem = item
                                 quantity = item.quantity
