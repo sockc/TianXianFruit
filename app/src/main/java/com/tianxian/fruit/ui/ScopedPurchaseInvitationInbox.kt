@@ -61,10 +61,14 @@ internal fun ScopedPurchaseInvitationInbox(
     // Normal existing ledgers are eligible when the backend admits their
     // exact UUID under V77. Never rely on the human-readable book name.
     // All invite operations still undergo server-side OWNER and UUID checks.
-    val canInvite = ScopedPurchaseOwnerUiPolicy.mayOfferInvites(
+    var ownerServerApproved by remember(session?.token, currentBook.id) {
+        mutableStateOf(false)
+    }
+    val ownerLocallyEligible = ScopedPurchaseOwnerUiPolicy.mayOfferInvites(
         cloudEnabled = currentBook.cloudEnabled,
         bookPermission = currentBook.permission
     )
+    val canInvite = ownerLocallyEligible && ownerServerApproved
 
     LaunchedEffect(client, revision, currentBook.id, purchaseDate, currentBook.permission) {
         if (client == null) {
@@ -72,6 +76,7 @@ internal fun ScopedPurchaseInvitationInbox(
             invitations = emptyList()
             outboxSupported = false
             sentInvitations = emptyList()
+            ownerServerApproved = false
             return@LaunchedEffect
         }
         loading = true
@@ -85,10 +90,19 @@ internal fun ScopedPurchaseInvitationInbox(
             }
             supported = result.first
             invitations = result.second
+            // Global invitation inbox capability never authorizes sending
+            // from this particular host book. V77 checks its immutable UUID.
+            val ownerCan = result.first && ownerLocallyEligible &&
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        client.isOwnerInviteSupported(currentBook.id)
+                    }
+                }.getOrDefault(false)
+            ownerServerApproved = ownerCan
             // V76 outbox is optional, independently gated and OWNER-only.
             outboxSupported = false
             sentInvitations = emptyList()
-            if (result.first && canInvite) {
+            if (ownerCan) {
                 val enabledOutbox = runCatching {
                     withContext(Dispatchers.IO) { client.isOwnerOutboxSupported() }
                 }.getOrDefault(false)
@@ -107,6 +121,7 @@ internal fun ScopedPurchaseInvitationInbox(
             invitations = emptyList()
             outboxSupported = false
             sentInvitations = emptyList()
+            ownerServerApproved = false
         } finally {
             loading = false
         }
