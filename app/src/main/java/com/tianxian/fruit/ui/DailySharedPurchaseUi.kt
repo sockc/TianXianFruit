@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -11,6 +12,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -191,6 +194,53 @@ internal fun rememberDailySharedPurchaseState(
     return state
 }
 
+/** One compact visual language for local and shared purchase rows.
+ * Amounts are already calculated by the caller; this component never accounts. */
+@Composable
+internal fun CompactPurchaseStatusCard(
+    name: String, completed: Boolean, quantity: String, unit: String,
+    amount: String, unitPrice: String?, buyer: String? = null,
+    source: String? = null, stock: String? = null, remark: String = "",
+    statusOverride: String? = null, clickable: Boolean = true, onClick: () -> Unit
+) {
+    val accent = if (completed) Color(0xFF13A868) else Color(0xFF8A6D00)
+    Card(
+        modifier = Modifier.fillMaxWidth().then(if (clickable) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor =
+            if (completed) Color(0xFFE7F7ED) else Color(0xFFF7F5F8))
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (completed) "✓" else "○", fontWeight = FontWeight.Bold, color = accent)
+                Spacer(Modifier.width(6.dp))
+                Text(name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
+                if (stock != null) Text("库存 $stock", color = Color(0xFFD32F2F), style = MaterialTheme.typography.labelSmall)
+                if (source != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Text("共享", color = Color(0xFF13A868), style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.semantics { contentDescription = "共享来源：$source" })
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(statusOverride ?: if (completed) "已采购" else if (clickable) "待采购 ›" else "待采购",
+                    color = accent, style = MaterialTheme.typography.labelMedium)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("$quantity$unit" + (unitPrice?.let { "  $it/$unit" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                if (!buyer.isNullOrBlank()) Text("  $buyer", style = MaterialTheme.typography.labelSmall,
+                    color = Color.Gray, modifier = Modifier.weight(1f), maxLines = 1)
+                else Spacer(Modifier.weight(1f))
+                if (amount.isNotBlank()) Text(amount, color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
+            }
+            if (remark.isNotBlank()) Text(remark, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            // Only the compact marker is shown in the main list. The source
+            // is shown in the completion dialog; accessibility retains it.
+        }
+    }
+}
+
 @Composable
 internal fun DailySharedPurchaseRow(
     row: SimpleSharedPurchaseClient.DailyRow,
@@ -201,34 +251,19 @@ internal fun DailySharedPurchaseRow(
     val item = row.item
     val pending = item.status == "PENDING"
     val canComplete = pending && row.canComplete && !busy && !stale && row.expiresAtMillis > System.currentTimeMillis()
-    Card(modifier = Modifier.fillMaxWidth().then(
-        if (canComplete) Modifier.clickable(onClick = onComplete) else Modifier
-    )) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val amount = if (pending) item.estimatedAmount else item.actualAmount
-            val unitPrice = runCatching {
-                BigDecimal(amount).divide(BigDecimal(item.quantity), 2, java.math.RoundingMode.HALF_UP)
-                    .stripTrailingZeros().toPlainString()
-            }.getOrNull()
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(item.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
-                Text("${item.quantity}${item.unit}", style = MaterialTheme.typography.bodyMedium)
-                if (amount.isNotBlank()) Text("  $amount", color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
-                if (canComplete) Text("  ›", color = Color.Gray)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(item.buyerName.ifBlank { "未指定采购人" }, style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray, maxLines = 1)
-                Text(" · 共享", style = MaterialTheme.typography.labelSmall, color = Color(0xFF13A868))
-                if (unitPrice != null) Text(" · $unitPrice/${item.unit}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                Spacer(Modifier.weight(1f))
-                if (busy || stale) Text(if (busy) "待同步" else "待刷新",
-                    style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-            }
-            if (item.remark.isNotBlank()) Text(item.remark, style = MaterialTheme.typography.bodySmall, maxLines = 2)
-        }
-    }
+    val rawAmount = if (pending) item.estimatedAmount else item.actualAmount
+    val amount = runCatching { BigDecimal(rawAmount).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() }
+        .getOrDefault(rawAmount)
+    val quantity = runCatching { BigDecimal(item.quantity).stripTrailingZeros().toPlainString() }
+        .getOrDefault(item.quantity)
+    val unitPrice = runCatching {
+        BigDecimal(rawAmount).divide(BigDecimal(item.quantity), 2, java.math.RoundingMode.HALF_UP).toPlainString()
+    }.getOrNull()
+    CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
+        amount = amount, unitPrice = unitPrice, buyer = item.buyerName.ifBlank { "未指定采购人" },
+        source = row.sourceBookName, remark = item.remark,
+        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else null,
+        clickable = canComplete, onClick = onComplete)
 }
 
 @Composable
