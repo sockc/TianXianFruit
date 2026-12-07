@@ -155,21 +155,16 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         }
     }
 
-    fun dailyEnabled(): Boolean {
+    data class Capabilities(val enabled: Boolean, val daily: Boolean)
+    fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
-        return caps.optInt("version") >= 2 && caps.optBoolean("enabled") &&
-            caps.optBoolean("daily_shared_purchase")
+        val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
+            caps.optBoolean("uses_existing_purchase_plan", false) && !caps.optBoolean("claim_required", true)
+        return Capabilities(enabled, enabled && caps.optInt("version") >= 2 && caps.optBoolean("daily_shared_purchase"))
     }
 
-    /** False for an older production server; no UI or write fallback. */
-    fun enabled(): Boolean {
-        val caps = JSONObject(wire.request(
-            "GET", "/api/v1/purchase-collab/simple/capabilities"
-        ))
-        return caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
-            caps.optBoolean("uses_existing_purchase_plan", false) &&
-            !caps.optBoolean("claim_required", true)
-    }
+    fun dailyEnabled(): Boolean = capabilities().daily
+    fun enabled(): Boolean = capabilities().enabled
 
     data class InviteAccount(val username: String, val displayName: String)
 
