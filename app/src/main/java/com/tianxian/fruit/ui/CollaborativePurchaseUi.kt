@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -307,16 +308,25 @@ internal fun CollaborativePurchaseContent(
     }
     var completedExpanded by remember(currentBook.id, date) { mutableStateOf(false) }
     var inlineCompletionId by remember(currentBook.id, date) { mutableStateOf<Long?>(null) }
-    var showCollaborationInfo by remember { mutableStateOf(false) }
-    // The current purchase_plan schema has no pending-item assignee.
-    // Until scoped server claims exist, filter only by persisted plan fields.
+    val buyerContext = LocalContext.current
+    val buyerPrefs = remember(currentBook.id, session?.baseUrl, session?.username) {
+        buyerContext.getSharedPreferences(
+            "shared_purchase_buyer", android.content.Context.MODE_PRIVATE
+        )
+    }
+    val buyerKey = "${session?.baseUrl.orEmpty()}|${session?.username.orEmpty()}|${currentBook.id}"
+    val buyerOptions = remember(currentBook.id, dataVersion, refreshVersion) { db.getPartners() }
+    var myBuyerId by remember(buyerKey) { mutableLongStateOf(buyerPrefs.getLong(buyerKey, 0L)) }
+    var showMyBuyerMenu by remember(buyerKey) { mutableStateOf(false) }
+    val myBuyer = buyerOptions.firstOrNull { it.id == myBuyerId }
+    // Sort only by an explicitly selected account/book buyer, never guess identity.
     val visiblePending = pendingItems.filter { item ->
         when (pendingFilter) {
             CollaborationPendingFilter.ALL -> true
             CollaborationPendingFilter.HAS_REMARK -> item.remark.isNotBlank()
             CollaborationPendingFilter.UNPRICED -> item.estimatedAmount == 0.0
         }
-    }
+    }.sortedBy { myBuyer == null || it.buyerId != myBuyer.id }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -387,8 +397,21 @@ internal fun CollaborativePurchaseContent(
             ) {
                 Text("待采购", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Text("${pendingItems.size} 项", color = Color(0xFF13A868))
-                TextButton(onClick = { showCollaborationInfo = true }) {
-                    Text("协作说明", fontSize = 12.sp)
+                if (session != null) {
+                    Box {
+                        TextButton(onClick = { showMyBuyerMenu = true }) {
+                            Text(myBuyer?.let { "本人：${it.name}" } ?: "选择本人采购人", fontSize = 12.sp)
+                        }
+                        DropdownMenu(expanded = showMyBuyerMenu, onDismissRequest = { showMyBuyerMenu = false }) {
+                            buyerOptions.forEach { partner ->
+                                DropdownMenuItem(text = { Text(partner.name) }, onClick = {
+                                    myBuyerId = partner.id
+                                    buyerPrefs.edit().putLong(buyerKey, partner.id).apply()
+                                    showMyBuyerMenu = false
+                                })
+                            }
+                        }
+                    }
                 }
             }
             Row(
@@ -595,24 +618,6 @@ internal fun CollaborativePurchaseContent(
         )
     }
 
-    if (showCollaborationInfo) {
-        AlertDialog(
-            onDismissRequest = { showCollaborationInfo = false },
-            title = { Text("协同采购") },
-            text = {
-                Text(
-                    "当前清单属于本账本，已有采购权限的账本成员可共同填写。" +
-                    "跨账本账号邀请需要服务端建立独立采购授权，" +
-                    "在权限隔离和防重复写入完成之前不会开放，以免外部人员看到经营、利润及结算数据。"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showCollaborationInfo = false }) {
-                    Text("知道了")
-                }
-            }
-        )
-    }
 
     completedActionItem?.let { item ->
         AlertDialog(
