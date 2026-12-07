@@ -115,15 +115,27 @@ internal fun CollaborativePurchaseContent(
             )
 
     if (!canView) {
-        Box(
-            Modifier.fillMaxSize(),
-            contentAlignment =
-                Alignment.Center
-        ) {
-            Text(
-                "当前账号没有查看协作采购的权限。",
-                color = Color.Gray
-            )
+        // Invitation access belongs to the signed-in account, not its selected ledger.
+        // Never read or display local purchase data when local permission is absent.
+        if (session != null) {
+            var sharedDate by remember(session.username) { mutableStateOf(LocalDate.now().toString()) }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                item {
+                    CompactDateNavigator(label = null, date = sharedDate,
+                        modifier = Modifier.fillMaxWidth(), chineseDisplay = true, showWeekday = true
+                    ) { sharedDate = it }
+                }
+                item {
+                    SimpleSharedPurchaseCard(session, currentBook, sharedDate, emptyList(), cloudSyncManager)
+                }
+            }
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("登录后可查看共享采购邀请。", color = Color.Gray)
+            }
         }
         return
     }
@@ -378,7 +390,7 @@ internal fun CollaborativePurchaseContent(
 
         // Separate server-scoped invitation inbox; never import another ledger.
         // Unsupported / disabled servers remain on the existing purchase UI.
-        if (session != null && currentBook.cloudEnabled) {
+        if (session != null) {
             item(key = "scoped_purchase_invitations") {
                 SimpleSharedPurchaseCard(
                     session = session,
