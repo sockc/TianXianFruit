@@ -94,6 +94,21 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             !caps.optBoolean("claim_required", true)
     }
 
+    data class InviteAccount(val username: String, val displayName: String)
+
+    /** V82 directory, authorized by ownership of the currently selected ledger. */
+    fun inviteAccounts(bookId: String): List<InviteAccount> {
+        val accounts = JSONObject(wire.request("GET",
+            "/api/v1/purchase-collab/simple/accounts?host_book_id=${id(bookId)}"
+        )).getJSONArray("accounts")
+        return (0 until accounts.length()).mapNotNull { i ->
+            val row = accounts.optJSONObject(i) ?: return@mapNotNull null
+            val username = row.optString("username")
+            if (username.isBlank() || username.length > 64 || username == session.username) null
+            else InviteAccount(username, row.optString("display_name").take(100))
+        }.distinctBy { it.username }
+    }
+
     fun invite(bookId: String, date: String, username: String, buyerId: Long) {
         require(buyerId > 0L && username.trim().isNotBlank())
         wire.request("POST", "/api/v1/purchase-collab/simple/invite",
