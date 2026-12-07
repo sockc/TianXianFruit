@@ -2,6 +2,8 @@ package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -163,4 +165,41 @@ internal fun DailySharedCompleteDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
+}
+
+/** Signed-in users without local purchase permission see only granted remote data. */
+@Composable
+internal fun DailySharedPurchaseOnlyScreen(
+    session: CloudSession, book: LedgerBook, date: String,
+    cloudSyncManager: CloudSyncManager, onDate: (String) -> Unit
+) {
+    val state = rememberDailySharedPurchaseState(session, book, date)
+    var selected by remember(session.token, book.id, date) {
+        mutableStateOf<SimpleSharedPurchaseClient.DailyRow?>(null)
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        item {
+            CompactDateNavigator(label = null, date = date, modifier = Modifier.fillMaxWidth(),
+                chineseDisplay = true, showWeekday = true) { onDate(it) }
+        }
+        item {
+            SimpleSharedPurchaseCard(session, book, date, emptyList(), cloudSyncManager,
+                inlineBoard = true, onDailyChanged = { state.refresh() })
+        }
+        if (state.warning.isNotBlank()) item { Text(state.warning, color = Color.Gray) }
+        if (state.enabled) {
+            val pending = state.rows.filter { it.item.status == "PENDING" }
+            val completed = state.rows.filter { it.item.status == "COMPLETED" }
+            item { Text("待采购 · ${pending.size} 项", fontWeight = FontWeight.SemiBold) }
+            items(pending, key = { "p_${it.sourceBookId}_${it.item.syncId}" }) {
+                DailySharedPurchaseRow(it, it.sessionId in state.pendingSessions, state.stale) { selected = it }
+            }
+            item { Text("已采购 · ${completed.size} 项", fontWeight = FontWeight.SemiBold) }
+            items(completed, key = { "c_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) {
+                DailySharedPurchaseRow(it, false, state.stale, onComplete = {})
+            }
+        }
+    }
+    selected?.let { DailySharedCompleteDialog(it, session, cloudSyncManager, state) { selected = null } }
 }
