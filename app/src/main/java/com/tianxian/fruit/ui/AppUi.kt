@@ -8858,7 +8858,7 @@ private fun PurchaseScreen(
         if (editingOrderId == null && sharedSession != null) {
             item(key = "inline_shared_purchase") {
                 SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
-                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() })
+                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() }, sharedState = dailyShared)
             }
             if (dailyShared.enabled && partners.isNotEmpty()) {
                 item(key = "shared_own_buyer") {
