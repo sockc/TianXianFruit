@@ -1139,7 +1139,7 @@ fun TianXianApp(
             authSession.systemRole
         )
 
-    fun notifyDataChanged() {
+    fun notifyDataChanged(purchasePriority: Boolean = false) {
         dataVersion++
 
         if (
@@ -1148,7 +1148,7 @@ fun TianXianApp(
         ) {
             cloudSyncManager
                 .scheduleAutoSync(
-                    liveCurrentBook
+                    liveCurrentBook, purchasePriority = purchasePriority
                 )
         }
     }
@@ -1449,7 +1449,7 @@ fun TianXianApp(
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             onChanged = {
-                                notifyDataChanged()
+                                notifyDataChanged(purchasePriority = true)
                             },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
                             onRequestLeave = { action -> requestLeave(action) },
