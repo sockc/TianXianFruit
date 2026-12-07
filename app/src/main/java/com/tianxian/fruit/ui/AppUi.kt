@@ -7995,6 +7995,10 @@ private fun PurchaseScreen(
     var batchCompleteItems by remember(date) {
         mutableStateOf<List<PurchasePlanItemRecord>>(emptyList())
     }
+    var remoteBatchItems by remember(date, buyerKey, sharedSession?.token) {
+        mutableStateOf<List<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow>>(emptyList())
+    }
+    var remoteBatchSaved by remember(date) { mutableIntStateOf(0) }
     var batchCompleteIndex by remember(date) {
         mutableIntStateOf(0)
     }
@@ -8241,18 +8245,32 @@ private fun PurchaseScreen(
     }
 
     fun startBatchComplete() {
-        val pending =
-            db.getPurchasePlan(date)
-                ?.items
-                .orEmpty()
-                .filter { it.status == 0 }
-
-        if (pending.isEmpty()) {
-            message = "当前没有待采购商品"
+        val pending = db.getPurchasePlan(date)?.items.orEmpty().filter { it.status == 0 }
+        val sharing = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
+            dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
+        if (sharing && pending.isNotEmpty() && partners.none { it.id == ownBuyerId }) {
+            message = "请先选择本人采购人，再一键完成本人负责的商品"
             return
         }
-
-        batchCompleteItems = pending
+        if (sharing && dailyShared.stale && dailyShared.rows.any { it.item.mine && it.item.status == "PENDING" }) {
+            message = "共享清单正在刷新，请同步后再一键完成"
+            dailyShared.refresh()
+            return
+        }
+        val local = if (sharing) pending.filter { it.buyerId == ownBuyerId } else pending
+        val remote = if (sharing && !dailyShared.stale) dailyShared.rows.filter {
+            it.item.status == "PENDING" && it.item.mine && it.canComplete &&
+                it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } &&
+                it.pendingKey() !in dailyShared.pendingItems
+        } else emptyList()
+        if (local.isEmpty() && remote.isEmpty()) {
+            message = if (sharing) "当前没有本人可完成的待采购商品" else "当前没有待采购商品"
+            return
+        }
+        remoteCompletion = null
+        batchCompleteItems = local
+        remoteBatchItems = remote
+        remoteBatchSaved = 0
         batchCompleteIndex = 0
         batchCompletedCount = 0
         batchSkippedCount = 0
@@ -8985,7 +9003,7 @@ private fun PurchaseScreen(
         ) { entry ->
             val remote = entry.second
             if (remote != null) {
-                DailySharedPurchaseRow(remote, remote.sessionId in dailyShared.pendingSessions, dailyShared.stale) {
+                DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems, dailyShared.stale) {
                     remoteCompletion = remote
                 }
                 return@items
@@ -9153,7 +9171,7 @@ private fun PurchaseScreen(
             editingOrderId == null &&
                 editingPlanItemId == null &&
                 !purchaseFormExpanded &&
-                pendingPlanItems.isNotEmpty()
+                (pendingPlanItems.isNotEmpty() || remotePending.any { it.item.mine && it.canComplete })
         ) {
             item {
                 Row(
@@ -9591,10 +9609,31 @@ private fun PurchaseScreen(
         )
     }
 
-    val selectedRemote = remoteCompletion
+    val batchRemote = remoteCompletion == null && batchCompleteItems.isEmpty() && remoteBatchItems.isNotEmpty()
+    val selectedRemote = remoteCompletion ?: if (batchRemote) remoteBatchItems.firstOrNull() else null
     if (sharedSession != null && selectedRemote != null) {
+        fun finishRemote(saved: Boolean) {
+            if (!batchRemote) {
+                remoteCompletion = null
+                if (saved) message = "共享采购已保存本机，等待后台同步"
+                return
+            }
+            if (saved) remoteBatchSaved++ else batchSkippedCount++
+            remoteBatchItems = remoteBatchItems.drop(1)
+            if (remoteBatchItems.isEmpty()) {
+                message = "一键完成：本账本完成 $batchCompletedCount 项 · 共享已保存待同步 $remoteBatchSaved 项 · 跳过 $batchSkippedCount 项"
+            }
+        }
         DailySharedCompleteDialog(selectedRemote, sharedSession, cloudSyncManager, dailyShared,
-            onDismiss = { remoteCompletion = null })
+            onDismiss = {
+                remoteCompletion = null
+                if (batchRemote) {
+                    remoteBatchItems = emptyList()
+                    message = "已结束一键完成：本账本完成 $batchCompletedCount 项 · 共享已保存待同步 $remoteBatchSaved 项"
+                }
+            },
+            onSaved = { finishRemote(true) },
+            onSkip = if (batchRemote) ({ finishRemote(false) }) else null)
     }
 
     if (addFruitDialog) {
@@ -9865,7 +9904,8 @@ private fun PurchaseScreen(
                         completedNow > 0
                     purchaseFormExpanded = false
                     message =
-                        "一键完成结束：完成 $completedNow 项" +
+                        if (remoteBatchItems.isNotEmpty()) "本账本已完成 $completedNow 项，继续确认共享采购"
+                        else "一键完成结束：完成 $completedNow 项" +
                             if (skippedNow > 0) " · 跳过 $skippedNow 项" else ""
                 } else {
                     batchCompleteIndex = nextIndex
@@ -9880,6 +9920,7 @@ private fun PurchaseScreen(
                 recorderDisplayName = "",
                 onDismiss = {
                     batchCompleteItems = emptyList()
+                    remoteBatchItems = emptyList()
                     batchCompleteIndex = 0
                     message =
                         "已结束一键完成：完成 $batchCompletedCount 项" +
