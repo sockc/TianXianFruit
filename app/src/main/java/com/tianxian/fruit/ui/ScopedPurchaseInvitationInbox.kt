@@ -51,14 +51,22 @@ internal fun ScopedPurchaseInvitationInbox(
     }
     var inviteExpanded by remember(currentBook.id) { mutableStateOf(false) }
     var recipientName by remember(currentBook.id) { mutableStateOf("") }
+    var outboxSupported by remember(session?.token, currentBook.id, purchaseDate) {
+        mutableStateOf(false)
+    }
+    var sentInvitations by remember(session?.token, currentBook.id, purchaseDate) {
+        mutableStateOf<List<ScopedPurchaseInvitationClient.SentInvitation>>(emptyList())
+    }
     val canInvite = currentBook.cloudEnabled &&
         currentBook.permission == "OWNER" &&
         currentBook.name.startsWith("iOS_TEST_")
 
-    LaunchedEffect(client, revision) {
+    LaunchedEffect(client, revision, currentBook.id, purchaseDate, currentBook.permission) {
         if (client == null) {
             supported = false
             invitations = emptyList()
+            outboxSupported = false
+            sentInvitations = emptyList()
             return@LaunchedEffect
         }
         loading = true
@@ -72,10 +80,28 @@ internal fun ScopedPurchaseInvitationInbox(
             }
             supported = result.first
             invitations = result.second
+            // V76 outbox is optional, independently gated and OWNER-only.
+            outboxSupported = false
+            sentInvitations = emptyList()
+            if (result.first && canInvite) {
+                val enabledOutbox = runCatching {
+                    withContext(Dispatchers.IO) { client.isOwnerOutboxSupported() }
+                }.getOrDefault(false)
+                if (enabledOutbox) {
+                    sentInvitations = runCatching {
+                        withContext(Dispatchers.IO) {
+                            client.listSentInvitations(currentBook.id, purchaseDate)
+                        }
+                    }.getOrDefault(emptyList())
+                    outboxSupported = true
+                }
+            }
         } catch (error: Exception) {
             // Old/disabled servers should not clutter the ordinary book UI.
             supported = false
             invitations = emptyList()
+            outboxSupported = false
+            sentInvitations = emptyList()
         } finally {
             loading = false
         }
@@ -93,7 +119,7 @@ internal fun ScopedPurchaseInvitationInbox(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "其他账本邀请我采购",
+                    if (canInvite) "跨账本协同采购" else "其他账本邀请我采购",
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
@@ -137,6 +163,7 @@ internal fun ScopedPurchaseInvitationInbox(
                                     message = "已向 ${name} 发送采购邀请（24 小时内有效）"
                                     recipientName = ""
                                     inviteExpanded = false
+                                    revision++
                                 } catch (e: Exception) {
                                     message = e.message ?: "邀请发送失败，请确认账号后重试"
                                 } finally {
@@ -145,6 +172,52 @@ internal fun ScopedPurchaseInvitationInbox(
                             }
                         }
                     ) { Text(if (working) "发送中" else "发送邀请") }
+                }
+            }
+            if (canInvite && outboxSupported) {
+                Text("我发出的邀请", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                if (sentInvitations.isEmpty()) {
+                    Text("这一天暂无已发出的邀请", color = Color.Gray, fontSize = 12.sp)
+                }
+                sentInvitations.take(10).forEach { sent ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val stateName = when (sent.status) {
+                            "PENDING" -> "等待接受"
+                            "ACCEPTED" -> "已接受"
+                            "REVOKED" -> "已撤销"
+                            "REJECTED" -> "已拒绝"
+                            else -> "已过期"
+                        }
+                        Text(
+                            "${sent.recipientUsername} · ${stateName}",
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp
+                        )
+                        if (sent.status == "PENDING" || sent.status == "ACCEPTED") {
+                            TextButton(
+                                enabled = !working,
+                                onClick = {
+                                    scope.launch {
+                                        working = true
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                client.revokeSentInvitation(sent)
+                                            }
+                                            message = "已撤销对 ${sent.recipientUsername} 的采购邀请"
+                                            revision++
+                                        } catch (e: Exception) {
+                                            message = e.message ?: "撤销失败，请刷新"
+                                        } finally {
+                                            working = false
+                                        }
+                                    }
+                                }
+                            ) { Text("撤销", fontSize = 12.sp) }
+                        }
+                    }
                 }
             }
             if (invitations.isEmpty()) {
