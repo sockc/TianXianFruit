@@ -3377,6 +3377,10 @@ class CloudSyncManager(
             .apply()
     }
 
+    /** Reuse this account's registered cloud device identity for scoped buys. */
+    internal fun simplePurchaseDeviceId(): String? =
+        session()?.let { serverDeviceId(it) }
+
     private fun serverDeviceId(
         session: CloudSession
     ): String =
