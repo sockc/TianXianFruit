@@ -41,7 +41,10 @@ internal fun SimpleSharedPurchaseCard(
     cloudSyncManager: CloudSyncManager,
     inlineBoard: Boolean = false,
     onDailyChanged: () -> Unit = {},
-    sharedState: DailySharedPurchaseState? = null
+    sharedState: DailySharedPurchaseState? = null,
+    ownBuyerId: Long = 0L,
+    onOwnBuyerChange: ((Long) -> Unit)? = null,
+    managementRequest: Int = 0
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -62,6 +65,8 @@ internal fun SimpleSharedPurchaseCard(
     var message by remember(session.token) { mutableStateOf("") }
     var expanded by remember(session.token, currentBook.id) { mutableStateOf(false) }
     var managementOpen by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
+    var ownBuyerMenu by remember(session.token, currentBook.id) { mutableStateOf(false) }
+    LaunchedEffect(managementRequest) { if (managementRequest > 0) managementOpen = true }
     val context = LocalContext.current
     val prefs = remember(context, session.baseUrl, session.username, currentBook.id) {
         context.getSharedPreferences("shared_purchase_invites", android.content.Context.MODE_PRIVATE)
@@ -181,7 +186,7 @@ internal fun SimpleSharedPurchaseCard(
                 Text(when {
                     waitingCount > 0 -> "共享采购 · ${waitingCount}条邀请"
                     reciprocalNeeded -> "共享采购 · 待双向绑定"
-                    linkedCount > 0 -> "共享中 · ${linkedCount}个连接"
+                    linkedCount > 0 -> "共享中 · " + (activeOutgoing.filter { it.status == "ACCEPTED" }.joinToString("、") { it.username }.ifBlank { "${linkedCount}个连接" })
                     activeOutgoing.isNotEmpty() -> "共享采购 · 待接受"
                     else -> "共享采购"
                 }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -208,6 +213,21 @@ internal fun SimpleSharedPurchaseCard(
                     modifier = Modifier.weight(1f))
                 TextButton(onClick = { serial++; onDailyChanged() }, enabled = !working) {
                     Text("刷新")
+                }
+            }
+            if (onOwnBuyerChange != null && partners.isNotEmpty()) {
+                Box {
+                    TextButton(onClick = { ownBuyerMenu = true }) {
+                        Text("本人采购人：" + (partners.firstOrNull { it.id == ownBuyerId }?.name ?: "请选择"))
+                    }
+                    DropdownMenu(expanded = ownBuyerMenu, onDismissRequest = { ownBuyerMenu = false }) {
+                        partners.forEach { partner ->
+                            DropdownMenuItem(text = { Text(partner.name) }, onClick = {
+                                onOwnBuyerChange(partner.id)
+                                ownBuyerMenu = false
+                            })
+                        }
+                    }
                 }
             }
             if (ownerAllowed) {
@@ -333,7 +353,9 @@ internal fun SimpleSharedPurchaseCard(
                     Text("${inv.bookName} · ${inv.purchaseDate}",
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (inv.status == "ACCEPTED") "可共同采购" else "等待接受",
+                        Text(if (inv.status == "ACCEPTED") {
+                            if (dailySupported && inv.recipientBookId == null) "单向共享 · 请补齐绑定" else "已接受共享"
+                        } else "等待接受",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         if (inv.status == "PENDING" || (inv.status == "ACCEPTED" && canBind)) {
@@ -357,9 +379,12 @@ internal fun SimpleSharedPurchaseCard(
                                                 val owned = cloudSyncManager.listCloudBooks().filter {
                                                     it.role == "OWNER" && it.ownerUsername.equals(session.username, ignoreCase = true)
                                                 }
+                                                val active = cloudSyncManager.session()
+                                                check(active?.username == session.username && active.baseUrl == session.baseUrl && active.token == session.token) { "登录账号已变化，请重新接受" }
                                                 val currentId = currentBook.cloudBookId.ifBlank { currentBook.id }
                                                 val bound = owned.firstOrNull { it.id == currentId }
                                                 if (bound == null && (mayShareOwn || owned.isNotEmpty())) {
+                                                    if (mayShareOwn && owned.isEmpty()) cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
                                                     throw IllegalStateException("请先同步或切换到要共享的本人云端账本，再接受邀请；不会默认为单向共享")
                                                 }
                                                 api.acceptDay(inv, bound?.id,
