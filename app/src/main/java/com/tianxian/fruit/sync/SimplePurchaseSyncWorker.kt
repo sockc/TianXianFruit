@@ -32,13 +32,29 @@ internal class SimplePurchaseSyncWorker(
         val client = SimpleSharedPurchaseClient(current)
         try {
             if (!client.enabled()) return@withContext Result.success()
-            for (op in operations) {
+            for (original in operations) {
+                var op = original
                 val still = cloud.session()
                 if (still?.username != current.username || still.baseUrl != current.baseUrl ||
                     still.token != current.token
                 ) return@withContext Result.success()
                 val result = try {
-                    client.receipt(op) ?: client.complete(op)
+                    val receipt = client.receipt(op)
+                    if (receipt != null) receipt else {
+                        if (journal.requiresPreparation(current, op)) {
+                            val prepared = client.prepareFirstSend(op)
+                            // Persist the exact outgoing body before the first POST.
+                            if (!journal.prepareDispatch(current, op, prepared)) {
+                                journal.rememberFailure(current, op, "无法保存发送准备状态，采购已保留")
+                                continue
+                            }
+                            op = prepared
+                        }
+                        val active = cloud.session()
+                        if (active?.username != current.username || active.baseUrl != current.baseUrl ||
+                            active.token != current.token) return@withContext Result.success()
+                        client.complete(op)
+                    }
                 } catch (e: CloudApiException) {
                     if (e.statusCode in listOf(401, 403, 409, 410, 422, 503)) {
                         journal.rememberFailure(current, op, when (e.statusCode) {
@@ -54,7 +70,7 @@ internal class SimplePurchaseSyncWorker(
                     continue
                 }
                 if (!journal.clearWithReceipt(current, op, result) &&
-                    journal.pending(current, op.sessionId) != null
+                    journal.operationPending(current, op.operationId)
                 ) {
                     journal.rememberFailure(current, op, "尚未核对到对应正式采购回执，已保留本机数据")
                     return@withContext Result.retry()
@@ -78,7 +94,7 @@ internal class SimplePurchaseSyncWorker(
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 "simple_shared_purchase_delivery_v79",
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
         }
