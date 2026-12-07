@@ -38,7 +38,7 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
     private fun canonicalUuid(value: String): String =
         UUID.fromString(value).toString()
 
-    private fun request(method: String, path: String, body: JSONObject? = null): String {
+    internal fun request(method: String, path: String, body: JSONObject? = null): String {
         require(path.startsWith("/api/v1/purchase-collab/")) {
             "Cross-book transport is limited to the invitation API"
         }
