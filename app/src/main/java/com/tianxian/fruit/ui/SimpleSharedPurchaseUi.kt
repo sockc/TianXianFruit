@@ -279,15 +279,46 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             incoming.forEach { inv ->
+                key(inv.invitationId) {
+                val mayShareOwn = dailySupported && currentBook.cloudEnabled &&
+                    currentBook.permission == "OWNER"
+                val reverseKey = "$preferenceKey:reverse:${inv.inviterUserId.ifBlank { inv.bookName }}"
+                var reverseBuyer by remember(reverseKey) {
+                    mutableLongStateOf(prefs.getLong(reverseKey, 0L))
+                }
+                var reverseMenu by remember(reverseKey) { mutableStateOf(false) }
+                val canBind = mayShareOwn && inv.recipientBookId == null
                 Column(Modifier.fillMaxWidth()) {
+                    if (canBind && inv.status in setOf("PENDING", "ACCEPTED") && partners.isNotEmpty()) {
+                        Box {
+                            TextButton(onClick = { reverseMenu = true }, enabled = !working) {
+                                Text("邀请方对应采购人：" +
+                                    (partners.firstOrNull { it.id == reverseBuyer }?.name ?: "未指定"))
+                            }
+                            DropdownMenu(expanded = reverseMenu, onDismissRequest = { reverseMenu = false }) {
+                                DropdownMenuItem(text = { Text("未指定") }, onClick = {
+                                    reverseBuyer = 0L
+                                    prefs.edit().remove(reverseKey).apply()
+                                    reverseMenu = false
+                                })
+                                partners.forEach { partner ->
+                                    DropdownMenuItem(text = { Text(partner.name) }, onClick = {
+                                        reverseBuyer = partner.id
+                                        prefs.edit().putLong(reverseKey, partner.id).apply()
+                                        reverseMenu = false
+                                    })
+                                }
+                            }
+                        }
+                    }
                     Text("${inv.bookName} · ${inv.purchaseDate}",
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") "可共同采购" else "等待接受",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        if (inv.status == "PENDING") {
-                            TextButton(enabled = !working, onClick = {
+                        if (inv.status == "PENDING" || (inv.status == "ACCEPTED" && canBind)) {
+                            if (inv.status == "PENDING") TextButton(enabled = !working, onClick = {
                                 scope.launch {
                                     working = true
                                     try {
@@ -303,7 +334,8 @@ internal fun SimpleSharedPurchaseCard(
                                     try {
                                         withContext(Dispatchers.IO) {
                                             if (dailySupported) api.acceptDay(inv,
-                                                currentBook.id.takeIf { currentBook.cloudEnabled && currentBook.permission == "OWNER" })
+                                                currentBook.id.takeIf { mayShareOwn },
+                                                reverseBuyer.takeIf { selected -> partners.any { it.id == selected } })
                                             else invites.respond(inv, true)
                                         }
                                         onDailyChanged()
@@ -311,11 +343,12 @@ internal fun SimpleSharedPurchaseCard(
                                     } catch(e:Exception){ message = e.message ?: "接受失败" }
                                     finally { working = false }
                                 }
-                            }) { Text(if (dailySupported && currentBook.cloudEnabled && currentBook.permission == "OWNER") "接受并共享本账本" else "接受") }
+                            }) { Text(if (inv.status == "ACCEPTED") "共享本账本" else if (mayShareOwn) "接受并共享本账本" else "接受") }
                         } else if (!inlineBoard && !dailySupported) {
                             TextButton(onClick = { opened = inv }) { Text("查看采购清单") }
                         }
                     }
+                }
                 }
             }
             if (message.isNotBlank()) Text(message,
