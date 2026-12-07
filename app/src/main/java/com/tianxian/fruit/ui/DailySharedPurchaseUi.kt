@@ -115,7 +115,7 @@ internal fun rememberDailySharedPurchaseState(
                     }
                     val operations = journal.forCurrentAccount(session)
                     val relevant = operations.filter { op -> rows.any { row -> row.sessionId == op.sessionId } }
-                    stateForDelivery(relevant, journal, session).let { delivery ->
+                    stateForDelivery(operations, journal, session).let { delivery ->
                         DailyLoad(enabled, rows, relevant.map { it.sessionId }.toSet(), delivery)
                     }
                 }
