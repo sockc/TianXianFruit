@@ -4,89 +4,120 @@ import android.content.Context
 import org.json.JSONObject
 import java.security.MessageDigest
 
-/** Durable but small: one unconfirmed purchase per invited session. */
+/** One durable operation per source item. V79 journal entries remain readable. */
 internal class SimplePurchaseJournal(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(
         "simple_shared_purchase_pending_v79", Context.MODE_PRIVATE
     )
-    private fun key(session: CloudSession, sessionId: String): String {
-        val raw = "${session.baseUrl.trimEnd('/')}|${session.username.lowercase()}|$sessionId"
+    private fun key(session: CloudSession, identity: String): String {
+        val raw = "${session.baseUrl.trimEnd('/')}|${session.username.lowercase()}|$identity"
         return MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
-
-    fun pending(session: CloudSession, sessionId: String):
-        SimpleSharedPurchaseClient.Completion? {
-        val raw = prefs.getString(key(session, sessionId), null) ?: return null
-        return runCatching {
-            val root = JSONObject(raw)
-            if (root.getString("username") != session.username ||
-                root.getString("base_url") != session.baseUrl.trimEnd('/') ||
-                root.getString("session_id") != sessionId) return null
-            SimpleSharedPurchaseClient.Completion.fromJson(
-                sessionId, root.getJSONObject("body")
-            )
-        }.getOrNull()
+    private data class Entry(
+        val key: String,
+        val body: SimpleSharedPurchaseClient.Completion,
+        val root: JSONObject
+    ) {
+        // Old journal entries may already have reached the server.
+        val prepared: Boolean get() = root.optBoolean("first_send_prepared", true)
     }
 
-    @Synchronized
-    fun save(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): Boolean {
-        val key = key(session, body.sessionId)
-        if (prefs.contains(key)) return pending(session, body.sessionId) == body
+    private fun entries(session: CloudSession): List<Entry> =
+        prefs.all.mapNotNull { (storageKey, value) ->
+            if (storageKey.startsWith("error:") || value !is String) return@mapNotNull null
+            runCatching {
+                val root = JSONObject(value)
+                if (root.getString("username") != session.username ||
+                    root.getString("base_url") != session.baseUrl.trimEnd('/')) return@runCatching null
+                val sid = root.getString("session_id")
+                val body = SimpleSharedPurchaseClient.Completion.fromJson(sid, root.getJSONObject("body"))
+                Entry(storageKey, body, root)
+            }.getOrNull()
+        }.sortedWith(compareBy<Entry> { it.root.optLong("queued_at", 0L) }
+            .thenBy { it.body.operationId })
+
+    private fun sameItem(a: SimpleSharedPurchaseClient.Completion, b: SimpleSharedPurchaseClient.Completion): Boolean =
+        a.itemSyncId == b.itemSyncId &&
+            if (a.sourceBookId != null && b.sourceBookId != null) a.sourceBookId == b.sourceBookId
+            else a.sessionId == b.sessionId
+
+    // Legacy standalone UI continues to expose its existing session-level warning.
+    fun pending(session: CloudSession, sessionId: String): SimpleSharedPurchaseClient.Completion? =
+        entries(session).firstOrNull { it.body.sessionId == sessionId }?.body
+
+    fun pendingForRow(session: CloudSession, row: SimpleSharedPurchaseClient.DailyRow): Boolean =
+        entries(session).any {
+            it.body.itemSyncId == row.item.syncId &&
+                (it.body.sourceBookId?.let { id -> id == row.sourceBookId }
+                    ?: (it.body.sessionId == row.sessionId))
+        }
+
+    fun operationPending(session: CloudSession, operationId: String): Boolean =
+        entries(session).any { it.body.operationId == operationId }
+
+    fun save(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): Boolean = synchronized(lock) {
+        val existing = entries(session)
+        val duplicate = existing.firstOrNull { sameItem(it.body, body) }
+        if (duplicate != null) return@synchronized duplicate.body == body
+        if (body.purchaseDate == null && existing.any { it.body.sessionId == body.sessionId }) return@synchronized false
+        val storageKey = key(session, "v410:${body.sourceBookId ?: body.sessionId}:${body.itemSyncId}")
+        if (prefs.contains(storageKey)) return@synchronized false
         val data = JSONObject()
             .put("username", session.username)
             .put("base_url", session.baseUrl.trimEnd('/'))
             .put("session_id", body.sessionId)
+            .put("queued_at", System.currentTimeMillis())
+            .put("first_send_prepared", body.purchaseDate == null)
             .put("body", body.journalJson()).toString()
-        // commit() must finish before displaying "本机已保存".
-        return prefs.edit().putString(key, data).commit()
+        // Durable save before any UI success or network dispatch.
+        prefs.edit().putString(storageKey, data).commit()
     }
 
-    fun forCurrentAccount(session: CloudSession): List<SimpleSharedPurchaseClient.Completion> {
-        val list = mutableListOf<SimpleSharedPurchaseClient.Completion>()
-        for (raw in prefs.all.values) {
-            if (raw !is String) continue
-            runCatching {
-                val root = JSONObject(raw)
-                if (root.optString("username") == session.username &&
-                    root.optString("base_url") == session.baseUrl.trimEnd('/')
-                ) {
-                    val sid = root.getString("session_id")
-                    pending(session, sid)?.let(list::add)
-                }
-            }
-            if (list.size >= 20) break
-        }
-        return list
+    fun forCurrentAccount(session: CloudSession): List<SimpleSharedPurchaseClient.Completion> =
+        entries(session).map { it.body }
+
+    fun requiresPreparation(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): Boolean =
+        entries(session).any { it.body == body && !it.prepared }
+
+    // Mark prepared BEFORE dispatch; after this write no retry may change the body.
+    fun prepareDispatch(session: CloudSession, original: SimpleSharedPurchaseClient.Completion,
+                        prepared: SimpleSharedPurchaseClient.Completion): Boolean = synchronized(lock) {
+        val entry = entries(session).firstOrNull { it.body == original } ?: return@synchronized false
+        if (entry.prepared) return@synchronized original == prepared
+        if (original.copy(planVersion = prepared.planVersion) != prepared) return@synchronized false
+        entry.root.put("body", prepared.journalJson()).put("first_send_prepared", true)
+        prefs.edit().putString(entry.key, entry.root.toString()).commit()
     }
+
+    private fun errorKey(entry: Entry): String = "error:${entry.key}:${entry.body.operationId}"
 
     fun failure(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): String =
-        prefs.getString("error:${key(session, body.sessionId)}:${body.operationId}", "").orEmpty()
+        entries(session).firstOrNull { it.body == body }?.let { prefs.getString(errorKey(it), "").orEmpty() }.orEmpty()
 
-    @Synchronized
     fun rememberFailure(session: CloudSession, body: SimpleSharedPurchaseClient.Completion, message: String) {
-        if (pending(session, body.sessionId) == body) {
-            prefs.edit().putString("error:${key(session, body.sessionId)}:${body.operationId}",
-                message.take(160)).commit()
+        synchronized(lock) {
+            val entry = entries(session).firstOrNull { it.body == body } ?: return
+            prefs.edit().putString(errorKey(entry), message.take(160)).commit()
         }
     }
 
-    @Synchronized
-    fun clearWithReceipt(
-        session: CloudSession, body: SimpleSharedPurchaseClient.Completion,
-        receipt: JSONObject
-    ): Boolean {
+    fun clearWithReceipt(session: CloudSession, body: SimpleSharedPurchaseClient.Completion,
+                         receipt: JSONObject): Boolean = synchronized(lock) {
         if (!receipt.optBoolean("official_purchase_created", false) ||
             receipt.optString("session_id") != body.sessionId ||
             receipt.optString("item_sync_id") != body.itemSyncId ||
             receipt.optString("order_sync_id") != "collab-v73-order-${body.operationId}"
-        ) return false
+        ) return@synchronized false
         if (body.invitationId != null &&
             (receipt.optString("invitation_id_v82") != body.invitationId ||
-                receipt.optString("source_book_id") != body.sourceBookId)) return false
-        if (pending(session, body.sessionId) != body) return false
-        return prefs.edit().remove(key(session, body.sessionId))
-            .remove("error:${key(session, body.sessionId)}:${body.operationId}").commit()
+                receipt.optString("source_book_id") != body.sourceBookId)) return@synchronized false
+        val entry = entries(session).firstOrNull { it.body == body } ?: return@synchronized false
+        prefs.edit().remove(entry.key).remove(errorKey(entry)).commit()
+    }
+
+    companion object {
+        private val lock = Any()
     }
 }
