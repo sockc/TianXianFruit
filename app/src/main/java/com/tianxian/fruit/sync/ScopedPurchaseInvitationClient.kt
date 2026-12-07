@@ -94,6 +94,50 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
             info.optInt("version", 0) >= 1
     }
 
+    data class CreatedInvitation(
+        val invitationId: String,
+        val expiresAt: String
+    )
+
+    /**
+     * Host-ledger OWNER only; backend verifies the book's immutable test
+     * allowlist, owner identity, recipient account and explicit session.
+     * No purchase, inventory, membership or settlement writes are performed.
+     */
+    fun inviteAccount(
+        hostBookId: String,
+        purchaseDate: String,
+        username: String
+    ): CreatedInvitation {
+        val account = username.trim()
+        require(account.isNotEmpty() && account.length <= 64 &&
+            !account.any { it.isWhitespace() }) { "请输入有效的被邀请账号" }
+        require(purchaseDate == java.time.LocalDate.parse(purchaseDate).toString()) {
+            "采购日期无效"
+        }
+        val bookId = canonicalUuid(hostBookId)
+        // Session creation is idempotent for (host_book_id, purchase_date).
+        val sessionJson = JSONObject(request(
+            "POST",
+            "/api/v1/purchase-collab/sessions",
+            JSONObject()
+                .put("host_book_id", bookId)
+                .put("purchase_date", purchaseDate)
+        ))
+        val sessionId = canonicalUuid(sessionJson.getString("session_id"))
+        val invitationJson = JSONObject(request(
+            "POST",
+            "/api/v1/purchase-collab/sessions/${sessionId}/invitations",
+            JSONObject()
+                .put("username", account)
+                .put("hours_valid", 24)
+        ))
+        return CreatedInvitation(
+            invitationId = canonicalUuid(invitationJson.getString("invitation_id")),
+            expiresAt = invitationJson.optString("expires_at")
+        )
+    }
+
     fun listInvitations(): List<Invitation> {
         val rows = JSONArray(request("GET", "/api/v1/purchase-collab/invitations"))
         return (0 until minOf(rows.length(), 50)).mapNotNull { index ->
