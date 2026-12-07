@@ -264,15 +264,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val date = body.purchaseDate ?: return body
         require(body.invitationId != null && body.sourceBookId != null)
         val rows = parseDay(dayRaw(date, body.viewerBookId), date)
-        val item = rows.singleOrNull {
-            it.sourceBookId == body.sourceBookId && it.invitationId == body.invitationId &&
-                it.sessionId == body.sessionId && it.item.syncId == body.itemSyncId &&
-                it.item.status == "PENDING" && it.canComplete
-        } ?: throw CloudApiException(409, "共享采购已变化，请核对原商品")
-        if (item.item.itemVersion != body.itemVersion ||
-            item.item.collaborationVersion != body.collaborationVersion) {
-            throw CloudApiException(409, "原商品数量、采购人或状态已变化，请核对")
-        }
+        val item = rows.singleOrNull { SharedPurchaseDispatchPolicy.matches(body, it) }
+            ?: throw CloudApiException(409, "共享采购的原商品、采购人或状态已变化，请核对")
         return body.copy(planVersion = item.planVersion)
     }
 
