@@ -138,6 +138,66 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
         )
     }
 
+    data class SentInvitation(
+        val invitationId: String,
+        val recipientUsername: String,
+        val status: String,
+        val revision: Long,
+        val expiresAt: String
+    )
+
+    /** V76 is a second, independently closed server gate. */
+    fun isOwnerOutboxSupported(): Boolean = try {
+        val flags = JSONObject(request(
+            "GET", "/api/v1/purchase-collab/owner-outbox-capabilities"
+        ))
+        flags.optInt("version", 0) >= 4 &&
+            flags.optBoolean("outbox_enabled", false)
+    } catch (error: CloudApiException) {
+        if (error.statusCode == 404 || error.statusCode == 503) false
+        else throw error
+    }
+
+    fun listSentInvitations(
+        hostBookId: String,
+        purchaseDate: String
+    ): List<SentInvitation> {
+        val bookId = canonicalUuid(hostBookId)
+        require(purchaseDate == java.time.LocalDate.parse(purchaseDate).toString())
+        val response = JSONObject(request(
+            "GET",
+            "/api/v1/purchase-collab/owner-outbox?host_book_id=${bookId}&purchase_date=${purchaseDate}"
+        ))
+        val data = response.optJSONArray("invitations") ?: return emptyList()
+        return (0 until minOf(data.length(), 50)).mapNotNull { i ->
+            val row = data.optJSONObject(i) ?: return@mapNotNull null
+            val id = runCatching {
+                canonicalUuid(row.getString("invitation_id"))
+            }.getOrNull() ?: return@mapNotNull null
+            val revision = row.optLong("revision", 0L)
+            val status = row.optString("status")
+            if (revision < 1 || status !in setOf(
+                    "PENDING", "ACCEPTED", "REVOKED", "REJECTED", "EXPIRED"
+                )) return@mapNotNull null
+            SentInvitation(
+                invitationId = id,
+                recipientUsername = row.optString("recipient_username").take(64),
+                status = status,
+                revision = revision,
+                expiresAt = row.optString("expires_at")
+            )
+        }
+    }
+
+    /** Requires owner + immutable host-book allowlist on the server. */
+    fun revokeSentInvitation(invitation: SentInvitation) {
+        request(
+            "POST",
+            "/api/v1/purchase-collab/invitations/${canonicalUuid(invitation.invitationId)}/revoke",
+            JSONObject().put("expected_revision", invitation.revision)
+        )
+    }
+
     fun listInvitations(): List<Invitation> {
         val rows = JSONArray(request("GET", "/api/v1/purchase-collab/invitations"))
         return (0 until minOf(rows.length(), 50)).mapNotNull { index ->
