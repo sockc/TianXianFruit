@@ -1,0 +1,466 @@
+package com.tianxian.fruit.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.tianxian.fruit.data.PartnerOption
+import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
+import com.tianxian.fruit.sync.SimplePurchaseJournal
+import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
+import com.tianxian.fruit.sync.SimpleSharedPurchaseClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.util.UUID
+
+/**
+ * Use the ORIGINAL purchase_plan_item as the sole status source.
+ * Invite a normal account once; no claim/release or extra grant dialogs.
+ */
+@Composable
+internal fun SimpleSharedPurchaseCard(
+    session: CloudSession,
+    currentBook: LedgerBook,
+    date: String,
+    partners: List<PartnerOption>,
+    cloudSyncManager: CloudSyncManager
+) {
+    val api = remember(session.baseUrl, session.username, session.token) {
+        SimpleSharedPurchaseClient(session)
+    }
+    val invites = remember(session.baseUrl, session.username, session.token) {
+        ScopedPurchaseInvitationClient(session)
+    }
+    val scope = rememberCoroutineScope()
+    var serial by remember(session.token, currentBook.id, date) { mutableIntStateOf(0) }
+    var enabled by remember(session.token) { mutableStateOf(false) }
+    var ownerAllowed by remember(session.token, currentBook.id) { mutableStateOf(false) }
+    var working by remember(session.token) { mutableStateOf(false) }
+    var message by remember(session.token) { mutableStateOf("") }
+    var incoming by remember(session.token) {
+        mutableStateOf<List<ScopedPurchaseInvitationClient.Invitation>>(emptyList())
+    }
+    var outgoing by remember(session.token, date) {
+        mutableStateOf<List<SimpleSharedPurchaseClient.Sent>>(emptyList())
+    }
+    var expanded by remember(session.token, currentBook.id) { mutableStateOf(false) }
+    var recipient by remember(session.token, currentBook.id) { mutableStateOf("") }
+    var buyerId by remember(session.token, currentBook.id) {
+        mutableStateOf(partners.firstOrNull()?.id ?: 0L)
+    }
+    var buyerMenu by remember { mutableStateOf(false) }
+    var opened by remember(session.token) {
+        mutableStateOf<ScopedPurchaseInvitationClient.Invitation?>(null)
+    }
+
+    LaunchedEffect(session.token, currentBook.id, date, serial) {
+        enabled = false
+        ownerAllowed = false
+        try {
+            val result = withContext(Dispatchers.IO) {
+                if (!api.enabled()) null
+                else {
+                    val mine = currentBook.permission == "OWNER" &&
+                        currentBook.cloudEnabled &&
+                        invites.isOwnerInviteSupported(currentBook.id)
+                    Triple(
+                        mine,
+                        invites.listInvitations().filter { it.purchaseDate == date &&
+                            it.status in setOf("PENDING", "ACCEPTED")
+                        },
+                        if (mine) api.sent(currentBook.id, date) else emptyList()
+                    )
+                }
+            }
+            if (result != null) {
+                enabled = true
+                ownerAllowed = result.first
+                incoming = result.second
+                outgoing = result.third
+            }
+        } catch (_: Exception) {
+            enabled = false
+            incoming = emptyList()
+            outgoing = emptyList()
+        }
+    }
+
+    if (!enabled) return
+
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))) {
+        Column(
+            Modifier.fillMaxWidth().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("共享待采购", fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = { serial++ }, enabled = !working) {
+                    Text("刷新")
+                }
+            }
+            if (ownerAllowed) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    enabled = !working
+                ) {
+                    Text(if (expanded) "收起邀请" else "邀请其他账本账号协助采购")
+                }
+                if (expanded) {
+                    OutlinedTextField(
+                        value = recipient,
+                        onValueChange = { recipient = it.take(64) },
+                        label = { Text("对方现有的登录账号") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    Box {
+                        OutlinedButton(onClick = { buyerMenu = true }) {
+                            Text("对应本账本采购人：" +
+                                (partners.firstOrNull { it.id == buyerId }?.name ?: "请选择"))
+                        }
+                        DropdownMenu(
+                            expanded = buyerMenu,
+                            onDismissRequest = { buyerMenu = false }
+                        ) {
+                            partners.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Text(p.name) },
+                                    onClick = {
+                                        buyerId = p.id
+                                        buyerMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Text("邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
+                        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    Button(
+                        enabled = !working && recipient.trim().isNotBlank() && buyerId > 0L,
+                        onClick = {
+                            scope.launch {
+                                working = true
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        api.invite(currentBook.id, date, recipient, buyerId)
+                                    }
+                                    message = "已向 ${recipient.trim()} 发送采购邀请"
+                                    recipient = ""
+                                    expanded = false
+                                    serial++
+                                } catch (e: Exception) {
+                                    message = e.message ?: "发送邀请失败"
+                                } finally {
+                                    working = false
+                                }
+                            }
+                        }
+                    ) { Text(if (working) "发送中" else "发送邀请") }
+                }
+                outgoing.forEach { inv ->
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()) {
+                        val state = when(inv.status) {
+                            "ACCEPTED" -> "已接受"
+                            "PENDING" -> "待接受"
+                            "REVOKED" -> "已撤销"
+                            "REJECTED" -> "已拒绝"
+                            else -> "已过期"
+                        }
+                        Text("${inv.username} · $state", modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (inv.status in setOf("PENDING", "ACCEPTED")) {
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        withContext(Dispatchers.IO) { api.revoke(inv) }
+                                        message = "已撤销邀请"
+                                        serial++
+                                    } catch (e: Exception) {
+                                        message = e.message ?: "撤销失败"
+                                    } finally {
+                                        working = false
+                                    }
+                                }
+                            }) { Text("撤销") }
+                        }
+                    }
+                }
+            }
+            incoming.forEach { inv ->
+                Column(Modifier.fillMaxWidth()) {
+                    Text("${inv.bookName} · ${inv.purchaseDate}",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (inv.status == "ACCEPTED") "可共同采购" else "等待接受",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        if (inv.status == "PENDING") {
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        withContext(Dispatchers.IO) { invites.respond(inv, false) }
+                                        serial++
+                                    } catch(e:Exception){ message = e.message ?: "拒绝失败" }
+                                    finally { working = false }
+                                }
+                            }) { Text("拒绝") }
+                            TextButton(enabled = !working, onClick = {
+                                scope.launch {
+                                    working = true
+                                    try {
+                                        withContext(Dispatchers.IO) { invites.respond(inv, true) }
+                                        serial++
+                                    } catch(e:Exception){ message = e.message ?: "接受失败" }
+                                    finally { working = false }
+                                }
+                            }) { Text("接受") }
+                        } else {
+                            TextButton(onClick = { opened = inv }) { Text("查看采购清单") }
+                        }
+                    }
+                }
+            }
+            if (message.isNotBlank()) Text(message,
+                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            Text("双方共享原待采购和已完成状态，不共享营业、利润及结算数据。",
+                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+        }
+    }
+
+    opened?.let { invitation ->
+        SimpleSharedPurchaseBoard(
+            session = session, invitation = invitation,
+            cloudSyncManager = cloudSyncManager,
+            onDismiss = { opened = null }
+        )
+    }
+}
+
+@Composable
+private fun SimpleSharedPurchaseBoard(
+    session: CloudSession,
+    invitation: ScopedPurchaseInvitationClient.Invitation,
+    cloudSyncManager: CloudSyncManager,
+    onDismiss: () -> Unit
+) {
+    val api = remember(session.baseUrl, session.username, session.token) {
+        SimpleSharedPurchaseClient(session)
+    }
+    val context = LocalContext.current
+    val journal = remember(context) { SimplePurchaseJournal(context) }
+    val scope = rememberCoroutineScope()
+    var serial by remember(invitation.sessionId) { mutableIntStateOf(0) }
+    var board by remember(invitation.sessionId) {
+        mutableStateOf<SimpleSharedPurchaseClient.Board?>(null)
+    }
+    var warning by remember(invitation.sessionId) { mutableStateOf("") }
+    var saving by remember(invitation.sessionId) { mutableStateOf(false) }
+    var itemToComplete by remember(invitation.sessionId) {
+        mutableStateOf<SimpleSharedPurchaseClient.Item?>(null)
+    }
+    var quantity by remember(invitation.sessionId) { mutableStateOf("") }
+    var amount by remember(invitation.sessionId) { mutableStateOf("") }
+    var weight by remember(invitation.sessionId) { mutableStateOf("0") }
+    var pending by remember(invitation.sessionId) {
+        mutableStateOf(journal.pending(session, invitation.sessionId))
+    }
+
+    LaunchedEffect(session.token, invitation.sessionId, serial) {
+        try {
+            board = withContext(Dispatchers.IO) { api.board(invitation.sessionId) }
+            warning = ""
+        } catch (e: Exception) {
+            warning = e.message ?: "无法查看共享采购清单"
+        }
+    }
+    LaunchedEffect(invitation.sessionId, session.token) {
+        while (true) {
+            delay(15_000)
+            pending = journal.pending(session, invitation.sessionId)
+            serial++
+        }
+    }
+    LaunchedEffect(session.token, invitation.sessionId, pending?.operationId) {
+        if (pending != null) {
+            runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("共享采购 · ${invitation.bookName}") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (pending != null) {
+                    Text("本机已有一笔待服务器确认的采购（${pending!!.operationId.take(8)}），请勿重复提交。",
+                        color = MaterialTheme.colorScheme.tertiary,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+                        serial++
+                    }) { Text("重试同步") }
+                }
+                if (board == null) {
+                    Text("读取原采购清单中……")
+                } else {
+                    val data = board!!
+                    val myPending = data.items.filter { it.status=="PENDING" && it.mine }
+                    val otherPending = data.items.filter { it.status=="PENDING" && !it.mine }
+                    val completed = data.items.filter { it.status=="COMPLETED" }
+                    Text("我负责的待采购（${myPending.size}）",
+                        fontWeight = FontWeight.SemiBold)
+                    if (myPending.isEmpty()) Text("暂无分配给我的商品",
+                        style = MaterialTheme.typography.bodySmall)
+                    myPending.forEach { item ->
+                        SimpleSharedPurchaseRow(item, pending == null) {
+                            itemToComplete = item
+                            quantity = item.quantity
+                            amount = ""
+                            weight = "0"
+                        }
+                    }
+                    if (otherPending.isNotEmpty()) {
+                        Text("其他待采购（${otherPending.size}）", fontWeight = FontWeight.SemiBold)
+                        otherPending.forEach { item ->
+                            SimpleSharedPurchaseRow(item, pending == null) {
+                                itemToComplete = item
+                                quantity = item.quantity
+                                amount = ""
+                                weight = "0"
+                            }
+                        }
+                    }
+                    if (completed.isNotEmpty()) {
+                        Text("已完成（${completed.size}）", fontWeight = FontWeight.SemiBold)
+                        completed.forEach { item ->
+                            Column {
+                                Text("${item.name} · ${item.actualQuantity}${item.unit} · ${item.actualAmount}",
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Text("采购人：${item.buyerName.ifBlank { "未指定" }} · ${item.completedBy}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray)
+                            }
+                        }
+                    }
+                }
+                if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { serial++ }) { Text("刷新") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
+
+    itemToComplete?.let { item ->
+        val qtyValid = remember(quantity) {
+            runCatching { BigDecimal(quantity) > BigDecimal.ZERO &&
+                BigDecimal(quantity).scale() <= 3 }.getOrDefault(false)
+        }
+        val amountValid = remember(amount) {
+            runCatching { BigDecimal(amount) >= BigDecimal.ZERO &&
+                BigDecimal(amount).scale() <= 2 }.getOrDefault(false)
+        }
+        val weightValid = remember(weight) {
+            runCatching { BigDecimal(weight) >= BigDecimal.ZERO &&
+                BigDecimal(weight).scale() <= 3 }.getOrDefault(false)
+        }
+        AlertDialog(
+            onDismissRequest = { if (!saving) itemToComplete = null },
+            title = { Text("完成采购 · ${item.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("计划：${item.quantity}${item.unit} · 采购人：${item.buyerName.ifBlank { "按邀请分配" }}")
+                    OutlinedTextField(quantity, { quantity = it.take(24) },
+                        label={ Text("实际数量（${item.unit}）") },
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
+                        singleLine=true)
+                    OutlinedTextField(amount, { amount = it.take(24) },
+                        label={ Text("实购总价") },
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
+                        singleLine=true)
+                    OutlinedTextField(weight, { weight = it.take(24) },
+                        label={ Text("每件重量（斤，可为0）") },
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
+                        singleLine=true)
+                    Text("先本机保存，后台静默同步；服务器确认前不会记成已采购。",
+                        style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = qtyValid && amountValid && weightValid && !saving && pending == null,
+                    onClick = {
+                        saving = true
+                        val device = cloudSyncManager.simplePurchaseDeviceId()
+                        val current = board
+                        if (device == null || current == null || current.planVersion < 1) {
+                            warning = "账号设备或采购计划尚未同步"
+                        } else {
+                            val operation = SimpleSharedPurchaseClient.Completion(
+                                invitation.sessionId, item.syncId, item.itemVersion,
+                                current.planVersion, item.collaborationVersion,
+                                UUID.randomUUID().toString(), device, quantity, amount, weight
+                            )
+                            if (journal.save(session, operation)) {
+                                pending = operation
+                                itemToComplete = null
+                                warning = "本机已保存，后台同步中"
+                                runCatching { SimplePurchaseSyncWorker.enqueue(context) }
+                            } else {
+                                warning = "本机保存失败或尚有待核对操作"
+                            }
+                        }
+                        saving = false
+                    }
+                ) { Text("确认完成") }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemToComplete = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SimpleSharedPurchaseRow(
+    item: SimpleSharedPurchaseClient.Item,
+    enabled: Boolean,
+    onComplete: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("${item.name} · ${item.quantity}${item.unit}",
+                style = MaterialTheme.typography.bodyMedium)
+            Text("采购人：${item.buyerName.ifBlank { "未指定" }}" +
+                if (item.remark.isNotBlank()) " · ${item.remark}" else "",
+                color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(enabled = enabled, onClick = onComplete) { Text("完成") }
+    }
+}
