@@ -35,7 +35,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val completedBy: String,
         val mine: Boolean,
         val itemVersion: Long,
-        val collaborationVersion: Long
+        val collaborationVersion: Long,
+        val estimatedAmount: String = ""
     )
 
     data class Board(
@@ -93,7 +94,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                         row.optString("buyer_name").take(100), status,
                         if (status == "COMPLETED") row.optString("quantity") else "",
                         row.optString("amount"), row.optString("completed_by").take(100), row.optBoolean("mine"),
-                        row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"))
+                        row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"),
+                        row.optString("estimated_amount"))
                     val version = row.optLong("expected_plan_version")
                     result.add(DailyRow(bid, name, iid, sid, item, version, order,
                         allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0, expiry))
