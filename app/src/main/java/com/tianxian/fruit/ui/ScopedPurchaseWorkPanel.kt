@@ -16,6 +16,7 @@ import com.tianxian.fruit.sync.CloudApiException
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.ScopedPurchaseCompletionJournal
+import com.tianxian.fruit.sync.ScopedPurchaseCompletionWorker
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.ScopedPurchaseWorkClient
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +87,13 @@ internal fun ScopedPurchaseWorkPanel(
         }
     }
 
+    LaunchedEffect(session.username, session.baseUrl, queued?.operationId) {
+        if (queued != null) {
+            // WorkManager survives the screen closing and process recreation.
+            runCatching { ScopedPurchaseCompletionWorker.enqueue(ctx) }
+        }
+    }
+
     // Resume exactly the same operation after activity/process recreation,
     // account refresh or a transient network error. NEVER invent a new UUID
     // on retry; NEVER clear the journal after HTTP 403/409/timeout.
@@ -102,7 +110,7 @@ internal fun ScopedPurchaseWorkPanel(
                     val cleared = withContext(Dispatchers.IO) {
                         journal.clearConfirmed(session, operation, receipt)
                     }
-                    if (cleared) {
+                    if (cleared || journal.pending(session, operation.sessionId) == null) {
                         queued = null
                         error = "采购已由服务器确认，正式账本将增量同步"
                         refresh++
@@ -300,6 +308,7 @@ internal fun ScopedPurchaseWorkPanel(
                             )
                             if (journal.save(session, pending)) {
                                 queued = pending
+                                runCatching { ScopedPurchaseCompletionWorker.enqueue(ctx) }
                                 completeItem = null
                                 error = "本机已保存，后台确认采购中"
                             } else {
