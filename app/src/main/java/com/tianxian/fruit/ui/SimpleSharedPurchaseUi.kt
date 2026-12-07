@@ -62,6 +62,7 @@ internal fun SimpleSharedPurchaseCard(
         mutableStateOf<List<SimpleSharedPurchaseClient.Sent>>(emptyList())
     }
     var expanded by remember(session.token, currentBook.id) { mutableStateOf(false) }
+    var managementOpen by remember(session.token, currentBook.id, date) { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember(context, session.baseUrl, session.username, currentBook.id) {
         context.getSharedPreferences("shared_purchase_invites", android.content.Context.MODE_PRIVATE)
@@ -160,6 +161,61 @@ internal fun SimpleSharedPurchaseCard(
 
     if (!enabled) return
 
+    val activeOutgoing = outgoing.filter { it.status == "ACCEPTED" || it.status == "PENDING" }
+    val activeIncoming = incoming.filter { it.status == "ACCEPTED" || it.status == "PENDING" }
+    val reciprocalNeeded = dailySupported && activeIncoming.any {
+        it.status == "ACCEPTED" && it.recipientBookId == null && currentBook.permission == "OWNER"
+    }
+    val waitingCount = activeIncoming.count { it.status == "PENDING" }
+    val linkedCount = activeOutgoing.count { it.status == "ACCEPTED" } +
+        activeIncoming.count { it.status == "ACCEPTED" && it.recipientBookId != null }
+    val canQuickInvite = ownerAllowed && activeOutgoing.isEmpty() && recipient.isNotBlank() &&
+        partners.any { it.id == buyerId } && !working
+
+    fun sendInvitation() {
+        if (working || recipient.isBlank() || partners.none { it.id == buyerId }) return
+        scope.launch {
+            working = true
+            try {
+                withContext(Dispatchers.IO) { api.invite(currentBook.cloudBookId.ifBlank { currentBook.id }, date, recipient, buyerId) }
+                prefs.edit().putString("$preferenceKey:recipient", recipient.trim())
+                    .putLong("$preferenceKey:buyer", buyerId).apply()
+                message = "已发送邀请"
+                expanded = false
+                serial++
+                onDailyChanged()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                message = e.message ?: "发送邀请失败"
+                managementOpen = true
+            } finally { working = false }
+        }
+    }
+
+    if (inlineBoard && dailySupported) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))) {
+            Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                    waitingCount > 0 -> "共享采购 · ${waitingCount}条邀请"
+                    reciprocalNeeded -> "共享采购 · 待双向绑定"
+                    linkedCount > 0 -> "共享中 · ${linkedCount}个连接"
+                    activeOutgoing.isNotEmpty() -> "共享采购 · 待接受"
+                    else -> "共享采购"
+                }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold, color = Color(0xFF187B52), maxLines = 1)
+                if (canQuickInvite) TextButton(onClick = { sendInvitation() },
+                    contentPadding = PaddingValues(horizontal = 6.dp)) { Text("邀请 $recipient", maxLines = 1) }
+                TextButton(onClick = { managementOpen = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Text(if (waitingCount > 0 || reciprocalNeeded) "处理" else "管理")
+                }
+            }
+        }
+        if (!managementOpen) return
+    }
+
+    val managementContent: @Composable () -> Unit = {
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))) {
         Column(
             Modifier.fillMaxWidth().padding(10.dp),
@@ -225,25 +281,7 @@ internal fun SimpleSharedPurchaseCard(
                         style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     Button(
                         enabled = !working && recipient.trim().isNotBlank() && partners.any { it.id == buyerId },
-                        onClick = {
-                            scope.launch {
-                                working = true
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        api.invite(currentBook.id, date, recipient, buyerId)
-                                    }
-                                    message = "已向 ${recipient.trim()} 发送采购邀请"
-                                    prefs.edit().putString("$preferenceKey:recipient", recipient.trim())
-                                        .putLong("$preferenceKey:buyer", buyerId).apply()
-                                    expanded = false
-                                    serial++
-                                } catch (e: Exception) {
-                                    message = e.message ?: "发送邀请失败"
-                                } finally {
-                                    working = false
-                                }
-                            }
-                        }
+                        onClick = { sendInvitation() }
                     ) { Text(if (working) "发送中" else "发送邀请") }
                 }
                 outgoing.forEach { inv ->
@@ -280,8 +318,7 @@ internal fun SimpleSharedPurchaseCard(
             }
             incoming.forEach { inv ->
                 key(inv.invitationId) {
-                val mayShareOwn = dailySupported && currentBook.cloudEnabled &&
-                    currentBook.permission == "OWNER"
+                val mayShareOwn = dailySupported && currentBook.permission == "OWNER"
                 val reverseKey = "$preferenceKey:reverse:${inv.inviterUserId.ifBlank { inv.bookName }}"
                 var reverseBuyer by remember(reverseKey) {
                     mutableLongStateOf(prefs.getLong(reverseKey, 0L))
@@ -333,10 +370,18 @@ internal fun SimpleSharedPurchaseCard(
                                     working = true
                                     try {
                                         withContext(Dispatchers.IO) {
-                                            if (dailySupported) api.acceptDay(inv,
-                                                currentBook.id.takeIf { mayShareOwn },
-                                                reverseBuyer.takeIf { selected -> partners.any { it.id == selected } })
-                                            else invites.respond(inv, true)
+                                            if (dailySupported) {
+                                                val owned = cloudSyncManager.listCloudBooks().filter {
+                                                    it.role == "OWNER" && it.ownerUsername.equals(session.username, ignoreCase = true)
+                                                }
+                                                val currentId = currentBook.cloudBookId.ifBlank { currentBook.id }
+                                                val bound = owned.firstOrNull { it.id == currentId }
+                                                if (bound == null && (mayShareOwn || owned.isNotEmpty())) {
+                                                    throw IllegalStateException("请先同步或切换到要共享的本人云端账本，再接受邀请；不会默认为单向共享")
+                                                }
+                                                api.acceptDay(inv, bound?.id,
+                                                    reverseBuyer.takeIf { selected -> bound != null && partners.any { it.id == selected } })
+                                            } else invites.respond(inv, true)
                                         }
                                         onDailyChanged()
                                         serial++
@@ -357,6 +402,14 @@ internal fun SimpleSharedPurchaseCard(
                 style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
     }
+
+    }
+    if (inlineBoard && dailySupported) {
+        AlertDialog(onDismissRequest = { managementOpen = false },
+            title = { Text("共享采购管理") },
+            text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) { managementContent() } },
+            confirmButton = { TextButton(onClick = { managementOpen = false }) { Text("关闭") } })
+    } else managementContent()
 
     if (inlineBoard && !dailySupported) {
         incoming.filter { it.status == "ACCEPTED" }.forEach { invitation ->
