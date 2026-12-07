@@ -18,6 +18,7 @@ import com.tianxian.fruit.sync.CloudApiException
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
 import com.tianxian.fruit.sync.SimpleSharedPurchaseClient
@@ -31,6 +32,7 @@ import java.util.UUID
 /** Remote rows are projections, never copied into the local financial tables. */
 internal class DailySharedPurchaseState {
     var enabled by mutableStateOf(false)
+    var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     var pendingSessions by mutableStateOf<Set<String>>(emptySet())
     var warning by mutableStateOf("")
@@ -40,9 +42,18 @@ internal class DailySharedPurchaseState {
     fun refresh() { refreshVersion++ }
 }
 
+internal data class DailyInviteSnapshot(
+    val enabled: Boolean = false,
+    val daily: Boolean = false,
+    val ownerAllowed: Boolean = false,
+    val incoming: List<ScopedPurchaseInvitationClient.Invitation> = emptyList(),
+    val outgoing: List<SimpleSharedPurchaseClient.Sent> = emptyList()
+)
+
 private data class DailyLoad(
     val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
-    val pendingSessions: Set<String>, val deliveryWarning: String
+    val pendingSessions: Set<String>, val deliveryWarning: String,
+    val invitations: DailyInviteSnapshot
 )
 
 private fun stateForDelivery(operations: List<SimpleSharedPurchaseClient.Completion>,
@@ -95,14 +106,30 @@ internal fun rememberDailySharedPurchaseState(
             state.stale = true
             state.warning = "共享采购 · 上次同步记录"
         }
-        var lastCapability: Boolean? = null
+        val inviteClient = ScopedPurchaseInvitationClient(session)
+        var lastCapability: SimpleSharedPurchaseClient.Capabilities? = null
         var lastCapabilityCheck = 0L
+        var lastInviteCheck = 0L
+        var latestInvites = state.invitations
         while (true) {
             try {
                 val result = withContext(Dispatchers.IO) {
                     val now = android.os.SystemClock.elapsedRealtime()
-                    val enabled = if (lastCapability == true && now - lastCapabilityCheck < 120_000L) true
-                    else client.dailyEnabled().also { lastCapability = it; lastCapabilityCheck = now }
+                    val caps = lastCapability?.takeIf { it.enabled && now - lastCapabilityCheck < 120_000L }
+                        ?: client.capabilities().also { lastCapability = it; lastCapabilityCheck = now }
+                    val bookId = book.cloudBookId.ifBlank { book.id }
+                    if (!caps.enabled) {
+                        latestInvites = DailyInviteSnapshot()
+                    } else if (lastInviteCheck == 0L || now - lastInviteCheck >= 30_000L) {
+                        val owner = book.permission == "OWNER" && book.cloudEnabled &&
+                            inviteClient.isOwnerInviteSupported(bookId)
+                        latestInvites = DailyInviteSnapshot(true, caps.daily, owner,
+                            inviteClient.listInvitations().filter {
+                                it.purchaseDate == date && it.status in setOf("PENDING", "ACCEPTED")
+                            }, if (owner) client.sent(bookId, date) else emptyList())
+                        lastInviteCheck = now
+                    }
+                    val enabled = caps.daily
                     val rows = if (enabled) {
                         val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
                         val parsed = client.parseDay(raw, date)
@@ -120,9 +147,10 @@ internal fun rememberDailySharedPurchaseState(
                     val operations = journal.forCurrentAccount(session)
                     val relevant = operations.filter { op -> rows.any { row -> row.sessionId == op.sessionId } }
                     stateForDelivery(operations, journal, session).let { delivery ->
-                        DailyLoad(enabled, rows, relevant.map { it.sessionId }.toSet(), delivery)
+                        DailyLoad(enabled, rows, relevant.map { it.sessionId }.toSet(), delivery, latestInvites)
                     }
                 }
+                state.invitations = result.invitations
                 state.enabled = result.enabled
                 state.rows = result.rows
                 state.pendingSessions = result.pendingSessions
@@ -134,6 +162,9 @@ internal fun rememberDailySharedPurchaseState(
                 state.stale = true
                 if (e is CloudApiException && e.statusCode in setOf(401,403,404,410,503)) {
                     lastCapability = null
+                    latestInvites = DailyInviteSnapshot()
+                    lastInviteCheck = 0L
+                    state.invitations = latestInvites
                     state.rows = emptyList()
                     state.enabled = false
                     withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
@@ -270,7 +301,7 @@ internal fun DailySharedPurchaseOnlyScreen(
         }
         item {
             SimpleSharedPurchaseCard(session, book, date, emptyList(), cloudSyncManager,
-                inlineBoard = true, onDailyChanged = { state.refresh() })
+                inlineBoard = true, onDailyChanged = { state.refresh() }, sharedState = state)
         }
         if (state.warning.isNotBlank()) item { Text(state.warning, color = Color.Gray) }
         if (state.deliveryWarning.isNotBlank()) item { DailyDeliveryWarning(state) }
