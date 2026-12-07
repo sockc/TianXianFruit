@@ -119,7 +119,10 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val amount: String,
         val weight: String,
         val invitationId: String? = null,
-        val sourceBookId: String? = null
+        val sourceBookId: String? = null,
+        // Journal-only routing metadata; never sent as part of the server operation body.
+        val purchaseDate: String? = null,
+        val viewerBookId: String? = null
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("item_sync_id", itemSyncId)
@@ -135,6 +138,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         fun journalJson(): JSONObject = toJson().apply {
             if (invitationId != null) put("invitation_id_v82", invitationId)
             if (sourceBookId != null) put("source_book_id", sourceBookId)
+            if (purchaseDate != null) put("purchase_date_local", purchaseDate)
+            if (viewerBookId != null) put("viewer_book_id_local", viewerBookId)
         }
 
         companion object {
@@ -150,7 +155,9 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 json.getString("actual_amount"),
                 json.optString("unit_weight_jin", "0"),
                 json.optString("invitation_id_v82").takeIf { it.isNotBlank() },
-                json.optString("source_book_id").takeIf { it.isNotBlank() }
+                json.optString("source_book_id").takeIf { it.isNotBlank() },
+                json.optString("purchase_date_local").takeIf { it.isNotBlank() },
+                json.optString("viewer_book_id_local").takeIf { it.isNotBlank() }
             )
         }
     }
@@ -249,6 +256,24 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                     .thenBy { !it.mine }.thenBy { it.name }
             )
         )
+    }
+
+    // First-send preparation only. An already-dispatched UUID must always
+    // use its exact immutable body (including expected plan revision).
+    fun prepareFirstSend(body: Completion): Completion {
+        val date = body.purchaseDate ?: return body
+        require(body.invitationId != null && body.sourceBookId != null)
+        val rows = parseDay(dayRaw(date, body.viewerBookId), date)
+        val item = rows.singleOrNull {
+            it.sourceBookId == body.sourceBookId && it.invitationId == body.invitationId &&
+                it.sessionId == body.sessionId && it.item.syncId == body.itemSyncId &&
+                it.item.status == "PENDING" && it.canComplete
+        } ?: throw CloudApiException(409, "共享采购已变化，请核对原商品")
+        if (item.item.itemVersion != body.itemVersion ||
+            item.item.collaborationVersion != body.collaborationVersion) {
+            throw CloudApiException(409, "原商品数量、采购人或状态已变化，请核对")
+        }
+        return body.copy(planVersion = item.planVersion)
     }
 
     fun receipt(body: Completion): JSONObject? {
