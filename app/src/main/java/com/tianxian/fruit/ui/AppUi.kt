@@ -1120,6 +1120,9 @@ fun TianXianApp(
             BookPermissions.PURCHASE_EDIT
         )
 
+    val purchaseCloudSession = cloudSyncManager.session()
+    val canOpenPurchase = canPurchaseEdit || purchaseCloudSession != null
+
     val canBusinessEdit =
         hasPermission(
             BookPermissions.BUSINESS_EDIT
@@ -1209,7 +1212,7 @@ fun TianXianApp(
                                 AppPage.MORE ->
                                     true
                                 AppPage.PURCHASE ->
-                                    canPurchaseEdit
+                                    canOpenPurchase
                                 AppPage.SESSION ->
                                     canBusinessEdit
                                 AppPage.SETTLEMENT ->
@@ -1315,7 +1318,7 @@ fun TianXianApp(
                                 AppPage.MORE
                         },
                         onPurchase = {
-                            if (canPurchaseEdit) {
+                            if (canOpenPurchase) {
                                 page =
                                     AppPage.PURCHASE
                             }
@@ -1438,8 +1441,8 @@ fun TianXianApp(
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
-                    AppPage.PURCHASE ->
-                        PurchaseScreen(
+                    AppPage.PURCHASE -> {
+                        if (canPurchaseEdit) PurchaseScreen(
                             db = db,
                             dataVersion =
                                 pageDataVersion,
@@ -1465,7 +1468,11 @@ fun TianXianApp(
                             onOpenCollaboration = { page = AppPage.PLAN },
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager
-                        )
+                        ) else if (purchaseCloudSession != null) {
+                            DailySharedPurchaseOnlyScreen(purchaseCloudSession, liveCurrentBook, workDate,
+                                cloudSyncManager, onDate = { newDate -> requestLeave { workDate = newDate } })
+                        }
+                    }
                     AppPage.PLAN ->
                         CollaborativePurchaseContent(
                             db = db,
