@@ -23,7 +23,7 @@ class VersionDocsConsistencyTest(unittest.TestCase):
 
     def test_release_notes_describe_one_version_only(self):
         notes = (ROOT / "RELEASE_NOTES.md").read_text(encoding="utf-8")
-        headings = re.findall(r"(?m)^# 天鲜账本 V(\d+\.\d+\.\d+\.\d+)", notes)
+        headings = re.findall(r"(?m)^# 天鲜账本 V(\d+\.\d+\.\d+(?:\.\d+)?)(?![\d.])", notes)
         self.assertEqual(1, len(headings), "发布说明只能含当前版本")
         gradle = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
         version = re.search(r'versionName\s+"([^"]+)"', gradle)
