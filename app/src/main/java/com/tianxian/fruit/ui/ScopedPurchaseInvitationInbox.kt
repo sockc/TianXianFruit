@@ -71,7 +71,7 @@ internal fun ScopedPurchaseInvitationInbox(session: CloudSession?) {
         }
     }
 
-    if (!supported || session == null) return
+    if (!supported || session == null || client == null) return
 
     Card(
         modifier = Modifier.fillMaxWidth(),
