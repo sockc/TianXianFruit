@@ -35,4 +35,23 @@ class AutoSyncBookQueueTest {
         assertEquals("latest", q.pollReady(10)?.value)
         assertTrue(q.isEmpty())
     }
+
+    @Test fun purchasePrioritySurvivesCoalescingAndRetryWithoutChangingAnotherLedger() {
+        val q = AutoSyncBookQueue<String>()
+        q.offer(a, "purchase", 0, purchasePriority = true)
+        q.offer(a, "ordinary", 10)
+        q.offer(b, "unrelated", 0)
+        val first = requireNotNull(q.pollReady(0))
+        assertTrue(first.purchasePriority)
+        assertEquals("ordinary", first.value)
+        assertFalse(requireNotNull(q.pollReady(0)).purchasePriority)
+        q.retry(first, 3000)
+        val retry = requireNotNull(q.pollReady(3000))
+        assertTrue(retry.purchasePriority)
+        q.offer(a, "newer", 3001)
+        q.retry(retry, 6000)
+        val next = requireNotNull(q.pollReady(3001))
+        assertEquals("newer", next.value)
+        assertTrue(next.purchasePriority)
+    }
 }

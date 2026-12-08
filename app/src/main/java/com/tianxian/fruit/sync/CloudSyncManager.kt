@@ -1357,7 +1357,7 @@ class CloudSyncManager(
         synchronized(autoQueueLock) {
             if (closed) return
             autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() +
-                if (purchasePriority) 0L else AUTO_SYNC_DEBOUNCE_MS)
+                (if (purchasePriority) 0L else AUTO_SYNC_DEBOUNCE_MS), purchasePriority = purchasePriority)
             startAutoWorkerLocked()
         }
     }
@@ -1397,7 +1397,8 @@ class CloudSyncManager(
                             seedDefaults = false
                         )
                         localDb = opened
-                        changedTables = syncCurrentBook(db = opened, book = liveBook, expectedAutoKey = next.key).changedTables
+                        changedTables = syncCurrentBook(db = opened, book = liveBook, expectedAutoKey = next.key,
+                            purchasePriority = next.purchasePriority).changedTables
                     } catch (error: Throwable) {
                         retryDelay = AutoSyncRetryPolicy.delayMillis(error, next.retryAttempt)
                         runCatching {
@@ -2373,22 +2374,13 @@ class CloudSyncManager(
 
     // A bounded upload lane for uncompleted purchase plans only. Keep the
     // existing session, finance guard, conflict handling and push receipts.
-    private val pendingPurchaseTables = listOf("purchase_plan", "purchase_plan_item", "purchase_collaboration")
-    private val pendingPurchaseDependencies = setOf("fruit", "partner", "store",
-        "purchase_order", "purchase_item", "purchase_activity")
-
     private fun isPendingPurchaseSnapshot(snapshot: AppDatabase.SyncUploadSnapshot): Boolean {
         val p = snapshot.payload
-        if (snapshot.change.operation != "UPSERT" || p.optInt("deleted", -1) != 0) return false
-        return when (snapshot.change.tableName) {
-            "purchase_plan", "purchase_plan_item" -> p.optInt("status", -1) == 0
-            "purchase_collaboration" -> p.optString("plan_item_sync_id").isNotBlank() &&
-                p.optString("purchase_order_sync_id").isBlank() &&
-                p.optLong("completed_at", -1L) == 0L &&
-                p.optDouble("actual_quantity", -1.0) == 0.0 &&
-                p.optDouble("actual_amount", -1.0) == 0.0
-            else -> false
-        }
+        return PendingPurchasePriorityPolicy.eligible(snapshot.change.tableName, snapshot.change.operation,
+            p.optInt("deleted", -1), p.optInt("status", -1),
+            p.optString("plan_item_sync_id"), p.optString("purchase_order_sync_id"),
+            p.optLong("completed_at", -1L), p.optDouble("actual_quantity", -1.0),
+            p.optDouble("actual_amount", -1.0))
     }
 
     private fun pendingPurchasePriorityBatch(
@@ -2396,11 +2388,11 @@ class CloudSyncManager(
         blockedTables: Set<String>,
         allowedOperations: Set<Pair<String, String>>
     ): List<SyncChangeRecord> {
-        val tables = pendingPurchaseTables.toSet()
-        if (blockedTables.any { it in tables || it in pendingPurchaseDependencies } ||
-            pendingPurchaseTables.any { (it to "UPSERT") !in allowedOperations } ||
-            db.getPendingSyncChangeCount(pendingPurchaseDependencies) > 0 ||
-            db.getSyncConflicts().any { it.tableName in tables || it.tableName in pendingPurchaseDependencies }
+        val tables = PendingPurchasePriorityPolicy.tables.toSet()
+        if (db.getPendingSyncChangeCount(tables) == 0 ||
+            !PendingPurchasePriorityPolicy.canStart(allowedOperations, blockedTables,
+                db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies),
+                db.getSyncConflicts().map { it.tableName }.toSet())
         ) return emptyList()
         // Inspect DELETE as well as UPSERT, even when the regular queue would
         // filter an operation by permission. Never split a mixed lifecycle.
@@ -2409,7 +2401,7 @@ class CloudSyncManager(
         if (candidates.isEmpty() || candidates.size > 100) return emptyList()
         val snapshots = candidates.map { db.getSyncUploadSnapshot(it) ?: return emptyList() }
         if (snapshots.any { !isPendingPurchaseSnapshot(it) }) return emptyList()
-        val table = pendingPurchaseTables.first { name -> candidates.any { it.tableName == name } }
+        val table = PendingPurchasePriorityPolicy.nextTable(candidates.map { it.tableName }) ?: return emptyList()
         return candidates.filter { it.tableName == table }.take(50)
     }
 
@@ -2421,7 +2413,8 @@ class CloudSyncManager(
     private fun syncCurrentBook(
         db: AppDatabase,
         book: LedgerBook,
-        expectedAutoKey: AutoSyncBookKey?
+        expectedAutoKey: AutoSyncBookKey?,
+        purchasePriority: Boolean = false
     ): CloudSyncResult {
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
@@ -2523,7 +2516,7 @@ class CloudSyncManager(
         }.toSet()
 
         if (canEdit && conflictCount == 0) {
-            var priorityRounds = if (expectedAutoKey != null) 6 else 0
+            var priorityRounds = if (purchasePriority) 6 else 0
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
@@ -3571,7 +3564,7 @@ class CloudSyncManager(
         // Fall back to the original queue rather than priority-send a completion.
         if (pendingPlanOnly && (snapshots.size != pending.size ||
             snapshots.any { !isPendingPurchaseSnapshot(it) } ||
-            db.getPendingSyncChangeCount(pendingPurchaseDependencies) > 0 ||
+            db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies) > 0 ||
             db.getManualSyncConflictCount() > 0)
         ) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
 

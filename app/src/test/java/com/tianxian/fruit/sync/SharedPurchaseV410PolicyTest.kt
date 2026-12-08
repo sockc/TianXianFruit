@@ -75,4 +75,45 @@ class SharedPurchaseV410PolicyTest {
             secondRow.copy(item = secondRow.item.copy(itemVersion = second.itemVersion + 1))))
         assertTrue(SharedPurchaseDispatchPolicy.matches(third, thirdRow))
     }
+
+    @Test fun priorityRequiresPermissionsAndCleanPurchaseDependencies() {
+        val policy = PendingPurchasePriorityPolicy
+        val allowed = policy.tables.map { it to "UPSERT" }.toSet()
+        assertTrue(policy.canStart(allowed, emptySet(), 0, setOf("store_daily_record")))
+        assertFalse(policy.canStart(allowed - ("purchase_collaboration" to "UPSERT"), emptySet(), 0, emptySet()))
+        assertFalse(policy.canStart(allowed, emptySet(), 1, emptySet()))
+        assertFalse(policy.canStart(allowed, setOf("purchase_plan"), 0, emptySet()))
+        assertFalse(policy.canStart(allowed, emptySet(), 0, setOf("partner")))
+        assertFalse(policy.canStart(allowed, emptySet(), 0, setOf("purchase_order")))
+    }
+
+    @Test fun priorityPreservesParentItemCollaborationOrderAndBounds() {
+        val policy = PendingPurchasePriorityPolicy
+        assertEquals("purchase_plan", policy.nextTable(listOf("purchase_collaboration", "purchase_plan_item", "purchase_plan")))
+        assertEquals("purchase_plan_item", policy.nextTable(listOf("purchase_collaboration", "purchase_plan_item")))
+        assertEquals("purchase_collaboration", policy.nextTable(listOf("purchase_collaboration")))
+        assertNull(policy.nextTable(listOf("purchase_order")))
+        assertNull(policy.nextTable(List(101) { "purchase_plan_item" }))
+    }
+
+    @Test fun priorityNeverMovesCompletedDeletedOrLinkedPurchaseRecords() {
+        val policy = PendingPurchasePriorityPolicy
+        fun eligible(table: String, op: String = "UPSERT", deleted: Int = 0, status: Int = 0,
+                     item: String = "item", order: String = "", completed: Long = 0L,
+                     quantity: Double = 0.0, amount: Double = 0.0) =
+            policy.eligible(table, op, deleted, status, item, order, completed, quantity, amount)
+        assertTrue(eligible("purchase_plan"))
+        assertTrue(eligible("purchase_plan_item"))
+        assertTrue(eligible("purchase_collaboration"))
+        assertFalse(eligible("purchase_plan_item", status = 1))
+        assertFalse(eligible("purchase_plan_item", status = 2))
+        assertFalse(eligible("purchase_plan", op = "DELETE", deleted = 1))
+        assertFalse(eligible("purchase_collaboration", order = "official-order"))
+        assertFalse(eligible("purchase_collaboration", completed = 1L))
+        assertFalse(eligible("purchase_collaboration", amount = 100.0))
+        assertFalse(eligible("purchase_collaboration", quantity = 1.0))
+        assertFalse(eligible("purchase_collaboration", item = ""))
+        assertFalse(eligible("purchase_order"))
+        assertFalse(eligible("daily_cash_settlement"))
+    }
 }

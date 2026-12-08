@@ -32,3 +32,29 @@ internal object SharedPurchaseDispatchPolicy {
                    prepared: SimpleSharedPurchaseClient.Completion): Boolean =
         prepared.planVersion > 0 && original.copy(planVersion = prepared.planVersion) == prepared
 }
+
+// Only the three uncompleted plan tables may move ahead of unrelated writes.
+internal object PendingPurchasePriorityPolicy {
+    val tables = listOf("purchase_plan", "purchase_plan_item", "purchase_collaboration")
+    val dependencies = setOf("fruit", "partner", "store",
+        "purchase_order", "purchase_item", "purchase_activity")
+
+    fun canStart(allowed: Set<Pair<String, String>>, blocked: Set<String>,
+                 pendingDependencies: Int, conflicts: Set<String>): Boolean =
+        pendingDependencies == 0 && tables.all { (it to "UPSERT") in allowed } &&
+            (blocked + conflicts).none { it in tables || it in dependencies }
+
+    fun eligible(table: String, operation: String, deleted: Int, status: Int,
+                 itemId: String, orderId: String, completedAt: Long,
+                 actualQuantity: Double, actualAmount: Double): Boolean =
+        operation == "UPSERT" && deleted == 0 && when (table) {
+            "purchase_plan", "purchase_plan_item" -> status == 0
+            "purchase_collaboration" -> itemId.isNotBlank() && orderId.isBlank() &&
+                completedAt == 0L && actualQuantity == 0.0 && actualAmount == 0.0
+            else -> false
+        }
+
+    fun nextTable(candidates: List<String>): String? =
+        if (candidates.isEmpty() || candidates.size > 100 || candidates.any { it !in tables }) null
+        else tables.firstOrNull { it in candidates }
+}
