@@ -81,6 +81,25 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             if (period) "&period=true" else "")
     }
 
+    // Authenticated sources exist even before either side creates a purchase.
+    data class DailySource(val sourceBookId: String, val sourceBookName: String, val invitationId: String)
+    internal fun parseDailySources(raw: String, date: String): List<DailySource> {
+        val data = JSONObject(raw)
+        require(data.getString("purchase_date") == date)
+        val sources = data.getJSONArray("sources")
+        val result = mutableListOf<DailySource>()
+        for (i in 0 until sources.length()) {
+            val source = sources.getJSONObject(i)
+            val duration = source.optInt("duration_days", 1)
+            if (duration > 1 && (duration !in SharedPurchasePeriodPolicy.choices || source.optLong("grant_revision") <= 0L)) continue
+            val expiry = runCatching { java.time.OffsetDateTime.parse(source.getString("expires_at")).toInstant().toEpochMilli() }.getOrDefault(0L)
+            if (expiry <= System.currentTimeMillis()) continue
+            result.add(DailySource(id(source.getString("book_id")), source.optString("book_name").take(120),
+                id(source.getString("invitation_id"))))
+        }
+        return result.distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
+    }
+
     internal fun parseDay(raw: String, date: String): List<DailyRow> {
         val data = JSONObject(raw)
         require(data.getString("purchase_date") == date)

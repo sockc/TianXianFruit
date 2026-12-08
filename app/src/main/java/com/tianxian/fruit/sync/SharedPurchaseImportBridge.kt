@@ -19,6 +19,12 @@ internal object SharedPurchaseImportBridge {
             "${session.baseUrl.trimEnd('/')}|${session.username}|$book".toByteArray(Charsets.UTF_8)
         ).joinToString("") { "%02x".format(it) }
 
+    // Request a new authenticated sweep, never a financial write.
+    private val refreshHints = ConcurrentHashMap.newKeySet<String>()
+    internal fun requestRefresh(session: CloudSession, book: String) {
+        refreshHints.add("${scope(session, book)}|${session.token}")
+    }
+
     // Each distinct exact member/version set gets its own cache key. The
     // old per-order permanent cache cannot suppress a later source edit.
     internal fun sealKey(seal: org.json.JSONObject): String =
@@ -101,7 +107,14 @@ internal object SharedPurchaseImportBridge {
         if (!active() || db.getPendingSyncChangeCount() != 0 ||
             db.getManualSyncConflictCount() != 0) return Outcome.RETRY
         val ledgerCursor = db.getServerCursor()
-        if (quietSweeps.shouldDefer(capKey, ledgerCursor, SystemClock.elapsedRealtime())) return Outcome.NONE
+        val forced = refreshHints.remove(capKey)
+        if (forced) {
+            // Scan positions only, never the ledger/pull cursor or business outbox.
+            prefs.edit().remove("work:date").remove("work:invitation")
+                .remove("scan:scope").remove("scan:order").remove("scan:mode").apply()
+            delta.forget(capKey)
+        }
+        if (!forced && quietSweeps.shouldDefer(capKey, ledgerCursor, SystemClock.elapsedRealtime())) return Outcome.NONE
         metrics.requests++
         val pref = api.importPreference(book)
         if (!pref.enabled || !pref.automaticAvailable) return Outcome.NONE
@@ -114,7 +127,7 @@ internal object SharedPurchaseImportBridge {
         val fresh = cursor == null && prefs.getString("scan:scope", null) == null
         var discoveryState: Map<String, String>? = null
         var changed: Set<String>? = null
-        if (caps.deltaDiscovery && fresh) {
+        if (caps.deltaDiscovery && fresh && !forced) {
             discoveryState = try {
                 metrics.requests++
                 api.importWorkState(book)

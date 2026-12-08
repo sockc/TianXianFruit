@@ -46,6 +46,7 @@ internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBook
     var deletingItems by mutableStateOf<Set<String>>(emptySet())
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
+    var sources by mutableStateOf<List<SimpleSharedPurchaseClient.DailySource>>(emptyList())
     var pendingItems by mutableStateOf<Set<String>>(emptySet())
     var warning by mutableStateOf("")
     var deliveryWarning by mutableStateOf("")
@@ -75,6 +76,7 @@ internal data class DailyInviteSnapshot(
 
 private data class DailyLoad(
     val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
+    val sources: List<SimpleSharedPurchaseClient.DailySource>,
     val pendingItems: Set<String>, val deliveryWarning: String,
     val invitations: DailyInviteSnapshot
 )
@@ -107,7 +109,7 @@ internal fun DailyDeliveryWarning(state: DailySharedPurchaseState) {
 @Composable
 internal fun rememberDailySharedPurchaseState(
     session: CloudSession?, book: LedgerBook, date: String,
-    onImportCheck: (() -> Unit)? = null
+    onImportCheck: ((Boolean) -> Unit)? = null
 ): DailySharedPurchaseState {
     val context = LocalContext.current
     val state = remember(session?.baseUrl, session?.username, session?.token, book.id, book.cloudBookId, book.cloudEnabled, date) {
@@ -157,6 +159,7 @@ internal fun rememberDailySharedPurchaseState(
         var latestInvites = state.invitations
         var processedRefresh = -1
         var lastImportHint = 0L
+        var lastCompletedRows: List<SimpleSharedPurchaseClient.DailyRow> = emptyList()
         while (true) {
             val requestedRefresh = state.refreshVersion
             val explicit = requestedRefresh != processedRefresh
@@ -178,9 +181,11 @@ internal fun rememberDailySharedPurchaseState(
                         lastInviteCheck = now
                     }
                     val enabled = caps.daily
+                    var sources = emptyList<SimpleSharedPurchaseClient.DailySource>()
                     val rows = if (enabled) {
                         val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled }, caps.period)
                         val parsed = client.parseDay(raw, date)
+                        sources = client.parseDailySources(raw, date)
                         // Bound storage and remove expired/previous-session snapshots.
                         val edit = prefs.edit()
                         prefs.all.keys.filter { it != cacheKey }.forEach { edit.remove(it) }
@@ -200,7 +205,7 @@ internal fun rememberDailySharedPurchaseState(
                                 (op.sourceBookId?.let { it == row.sourceBookId } ?: (op.sessionId == row.sessionId)) })
                     }.map { it.pendingKey() }.toSet()
                     stateForDelivery(operations, journal, session).let { delivery ->
-                        DailyLoad(enabled, rows, pending, delivery, latestInvites)
+                        DailyLoad(enabled, rows, sources, pending, delivery, latestInvites)
                     }
                 }
                 processedRefresh = requestedRefresh
@@ -210,18 +215,22 @@ internal fun rememberDailySharedPurchaseState(
                 state.pendingEditSupported = lastCapability?.pendingEdit == true
                 state.completedCancelSupported = lastCapability?.completedCancel == true
                 state.rows = result.rows
+                state.sources = result.sources
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
                 state.stale = false
                 val elapsed = android.os.SystemClock.elapsedRealtime()
+                val completedRows = result.rows.filter { it.item.status == "COMPLETED" }
+                val changedCompleted = completedRows != lastCompletedRows
+                lastCompletedRows = completedRows
                 if (lastCapability?.automaticImport == true && state.invitations.ownerAllowed &&
-                    state.rows.any { it.item.status == "COMPLETED" } &&
-                    (lastImportHint == 0L || elapsed - lastImportHint >= 60_000L)) {
+                    (changedCompleted || completedRows.isNotEmpty() &&
+                        (lastImportHint == 0L || elapsed - lastImportHint >= 60_000L))) {
                     lastImportHint = elapsed
-                    // Only a hint; the normal sync worker and server preference
-                    // recheck authority and local pending changes before writes.
-                    importHint?.invoke()
+                    // New completion/edit/removal bypasses the quiet scan once.
+                    // Periodic hints remain throttled. No financial write here.
+                    importHint?.invoke(changedCompleted)
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -239,11 +248,14 @@ internal fun rememberDailySharedPurchaseState(
                     lastInviteCheck = 0L
                     state.invitations = latestInvites
                     state.rows = emptyList()
+                    state.sources = emptyList()
+                    lastCompletedRows = emptyList()
                     state.enabled = false
                     withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
                 } else {
                     // Grant expiration is still enforced when the network is unavailable.
                     state.rows = state.rows.filter { it.expiresAtMillis > System.currentTimeMillis() }
+                    state.sources = emptyList() // no mapping writes from stale scope
                     if (state.rows.isEmpty()) withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
                 }
                 state.warning = if (state.enabled && state.rows.isNotEmpty())

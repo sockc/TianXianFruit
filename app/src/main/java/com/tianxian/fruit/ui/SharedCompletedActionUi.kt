@@ -48,6 +48,9 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
             finally { busy=false }
         }
     }
+    LaunchedEffect(row, eligible) {
+        if (eligible && !busy && preview == null && !uncertain && warning.isBlank()) load()
+    }
     val p=preview
     AlertDialog(onDismissRequest={ if (!busy) onDismiss() },title={ Text("已完成采购 · ${row.item.name}") },text={
         Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -65,7 +68,9 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
             if (busy) Text("正在核对，请勿重复操作…")
         }
     },confirmButton={
-        if (p==null) TextButton(enabled=eligible&&!busy,onClick={ load() }) { Text("核对可用操作") }
+        if (p==null) {
+            if (warning.isNotBlank()) TextButton(enabled=eligible&&!busy,onClick={ load() }) { Text("重试") }
+        }
         else if (action==null) Row {
             if (p.canRestore) TextButton(enabled=eligible&&!busy,onClick={ action="RESTORE" }) { Text("恢复待采购") }
             TextButton(enabled=eligible&&!busy,onClick={ action="DELETE" }) { Text("删除整单",color=MaterialTheme.colorScheme.error) }

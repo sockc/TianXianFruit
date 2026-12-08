@@ -7850,7 +7850,9 @@ private fun PurchaseScreen(
     val fruits = remember(dataVersion) { db.getFruits() }
     val partners = remember(dataVersion) { db.getPartners() }
     val sharedSession = cloudSyncManager.session()
-    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date) {
+    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date) { changed ->
+        if (changed && sharedSession != null) com.tianxian.fruit.sync.SharedPurchaseImportBridge.requestRefresh(
+            sharedSession, currentBook.cloudBookId.ifBlank { currentBook.id })
         cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
     }
     val buyerKey = "${sharedSession?.baseUrl.orEmpty()}|${sharedSession?.username.orEmpty()}|${currentBook.id}"
