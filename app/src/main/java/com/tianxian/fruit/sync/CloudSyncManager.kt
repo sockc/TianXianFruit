@@ -2405,6 +2405,54 @@ class CloudSyncManager(
         return candidates.filter { it.tableName == table }.take(50)
     }
 
+    private fun sharedDeletePrerequisites(
+        current: CloudSession, db: AppDatabase, book: LedgerBook, rejected: List<SyncChangeRecord>,
+        blockedTables: Set<String>, allowedOperations: Set<Pair<String, String>>
+    ): List<SyncChangeRecord> {
+        val deleteOperation = "purchase_order" to "DELETE"
+        if (deleteOperation !in allowedOperations || "purchase_order" in blockedTables ||
+            db.getManualSyncConflictCount() > 0) return emptyList()
+        val pending = db.getPendingSyncChangesExcludingTables(blockedTables, 101, setOf(deleteOperation))
+        if (pending.isEmpty() || pending.size > 100) return emptyList()
+        val result = linkedMapOf<String, SyncChangeRecord>()
+        // Do not infer identity from date, name, or amount. Older V85 servers
+        // lack the read-only identity endpoint; leave the queue untouched.
+        for (change in rejected.take(8)) {
+            val snapshot = db.getSyncUploadSnapshot(change) ?: continue
+            val p = snapshot.payload
+            if (change.tableName != "purchase_collaboration" ||
+                !SharedPurchaseCollisionPolicy.isReset(snapshot.change.operation,
+                    p.optInt("deleted", -1), p.optString("purchase_order_sync_id"),
+                    p.optLong("completed_at", -1L), p.optDouble("actual_quantity", -1.0),
+                    p.optDouble("actual_amount", -1.0))) continue
+            val day = db.sharedPurchaseResetDate(change.recordSyncId) ?: continue
+            val scope = session()
+            if (scope?.baseUrl != current.baseUrl || scope.username != current.username ||
+                scope.token != current.token) return emptyList()
+            val cloud = try {
+                requestJson(current.baseUrl, "GET",
+                    "/api/v1/purchase-collab/simple/delete-recovery/" + URLEncoder.encode(book.id,"UTF-8") +
+                    "?collaboration_sync_id=" + URLEncoder.encode(change.recordSyncId,"UTF-8"),
+                    null,current.token) as JSONObject
+            } catch (_: Exception) { return emptyList() }
+            if (!cloud.optBoolean("eligible") || cloud.optString("book_id") != book.id ||
+                cloud.optString("collaboration_sync_id") != change.recordSyncId ||
+                cloud.optString("purchase_date") != day ||
+                !SharedPurchaseCollisionPolicy.nextVersion(cloud.optLong("collaboration_version",-1),
+                    snapshot.change.rowVersion)) continue
+            val sid = cloud.optString("order_sync_id")
+            val local = pending.singleOrNull { it.recordSyncId == sid } ?: continue
+            val deletion = db.getSyncUploadSnapshot(local) ?: continue
+            val c = deletion.change
+            if (SharedPurchaseCollisionPolicy.isCanonicalDelete(c.tableName,c.operation,
+                    c.recordSyncId,deletion.payload.optInt("deleted",-1)) &&
+                deletion.payload.optString("date") == day &&
+                SharedPurchaseCollisionPolicy.nextVersion(cloud.optLong("order_version",-1),c.rowVersion))
+                result[sid] = c
+        }
+        return result.values.toList()
+    }
+
     @Synchronized
     fun syncCurrentBook(db: AppDatabase, book: LedgerBook): CloudSyncResult =
         syncCurrentBook(db, book, null)
@@ -2517,17 +2565,23 @@ class CloudSyncManager(
 
         if (canEdit && conflictCount == 0) {
             var priorityRounds = if (purchasePriority) 6 else 0
+            var sharedDeleteRecoveryAttempted = false
+            var sharedDeleteRecovery = emptyList<SyncChangeRecord>()
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
-                val priorityBatch = if (priorityRounds > 0) {
+                val isSharedDeleteRecovery = sharedDeleteRecovery.isNotEmpty()
+                val recoveryBatch = sharedDeleteRecovery
+                sharedDeleteRecovery = emptyList()
+                val priorityBatch = if (!isSharedDeleteRecovery && priorityRounds > 0) {
                     priorityRounds--
                     pendingPurchasePriorityBatch(db, blockedTables, allowedOperations)
                 } else emptyList()
                 val isPriorityBatch = priorityBatch.isNotEmpty()
                 if (!isPriorityBatch) priorityRounds = 0
                 val pending =
-                    if (isPriorityBatch) priorityBatch else db.getPendingSyncChangesExcludingTables(
+                    if (isSharedDeleteRecovery) recoveryBatch
+                    else if (isPriorityBatch) priorityBatch else db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
                         limit = 100,
@@ -2574,7 +2628,8 @@ class CloudSyncManager(
                             book,
                             tableBatch,
                             cloudBook,
-                            pendingPlanOnly = isPriorityBatch
+                            pendingPlanOnly = isPriorityBatch,
+                            sharedDeleteOnly = isSharedDeleteRecovery
                         ).also {
                             clearTableSyncError(
                                 book.id,
@@ -2587,6 +2642,17 @@ class CloudSyncManager(
                         if (error is CloudApiException &&
                             SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
                         ) {
+                            if (!sharedDeleteRecoveryAttempted &&
+                                SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode, tableName, error.message.orEmpty())) {
+                                sharedDeleteRecoveryAttempted = true
+                                sharedDeleteRecovery = sharedDeletePrerequisites(current, db, book, tableBatch, blockedTables, allowedOperations)
+                                if (sharedDeleteRecovery.isNotEmpty()) {
+                                    priorityRounds = 0
+                                    // The rejected link batch remains pending. Retry only existing
+                                    // exact source-order tombstones via ordinary versioned push.
+                                    continue
+                                }
+                            }
                             // Server rejected the entire batch. Do not acknowledge, overwrite,
                             // delete or retry a different order identity automatically. A local
                             // purchase can already be referenced by inventory or settlement.
@@ -2645,7 +2711,7 @@ class CloudSyncManager(
                                 conflict.serverDeleted,
                             serverPayload =
                                 conflict.serverPayload,
-                            manualRequired = conflict.manualRequired
+                            manualRequired = conflict.manualRequired || isSharedDeleteRecovery
                         )
                     }
 
@@ -3571,7 +3637,8 @@ class CloudSyncManager(
         book: LedgerBook,
         pending: List<SyncChangeRecord>,
         cloudBook: CloudBookInfo,
-        pendingPlanOnly: Boolean = false
+        pendingPlanOnly: Boolean = false,
+        sharedDeleteOnly: Boolean = false
     ): PushBatchResult {
         val changes = JSONArray()
         val snapshots = pending.map { change ->
@@ -3586,6 +3653,17 @@ class CloudSyncManager(
             db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies) > 0 ||
             db.getManualSyncConflictCount() > 0)
         ) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
+
+        // Recheck the latest snapshot; a concurrent local undo must never
+        // turn this narrowly scoped recovery into an UPSERT or another deletion.
+        if (sharedDeleteOnly && (snapshots.size != pending.size ||
+            snapshots.any { s ->
+                val c = s.change
+                !SharedPurchaseCollisionPolicy.isCanonicalDelete(c.tableName, c.operation,
+                    c.recordSyncId, s.payload.optInt("deleted", -1)) ||
+                    pending.none { it.recordSyncId == c.recordSyncId && it.rowVersion == c.rowVersion }
+            } || db.getManualSyncConflictCount() > 0))
+            return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
 
         snapshots.forEach { snapshot ->
             val change = snapshot.change

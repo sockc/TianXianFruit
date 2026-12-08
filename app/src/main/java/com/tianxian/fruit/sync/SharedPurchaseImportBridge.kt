@@ -77,7 +77,7 @@ internal object SharedPurchaseImportBridge {
                     if (e.statusCode == 401) return imported
                     continue
                 } catch (_: Exception) { break }
-            for (candidate in candidates.filter { it.status in setOf("READY_FOR_IMPORT", "READY_FOR_CORRECTION") && it.admissionDigest != null }) {
+            for (candidate in candidates.filter { it.status in setOf("READY_FOR_IMPORT", "READY_FOR_CORRECTION", "READY_FOR_RETRACTION") && it.admissionDigest != null }) {
                 if (attempted >= 20 || !active() || db.getPendingSyncChangeCount() != 0 ||
                     db.getManualSyncConflictCount() != 0) break
                 attempted++
