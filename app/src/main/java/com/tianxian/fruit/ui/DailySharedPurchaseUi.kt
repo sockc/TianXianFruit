@@ -65,7 +65,8 @@ internal data class DailyInviteSnapshot(
     val importSettingsSupported: Boolean = false,
     val payerMappingSupported: Boolean = false,
     val productMappingSupported: Boolean = false,
-    val importPreviewSupported: Boolean = false
+    val importPreviewSupported: Boolean = false,
+    val autoProductResolution: Boolean = false
 )
 
 private data class DailyLoad(
@@ -169,7 +170,7 @@ internal fun rememberDailySharedPurchaseState(
                         latestInvites = DailyInviteSnapshot(true, caps.daily, owner,
                             inviteClient.listInvitations().filter {
                                 it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) client.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview)
+                            }, if (owner) client.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview, caps.autoProductResolution)
                         lastInviteCheck = now
                     }
                     val enabled = caps.daily
