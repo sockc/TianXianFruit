@@ -33,3 +33,16 @@ internal object SharedPurchaseCollisionPolicy {
     fun matches(status: Int, table: String, detail: String): Boolean =
         status == 409 && table in purchaseTables && detail in guards
 }
+
+/** Exact identity for a previously verified existing tombstone. No fallback
+ * to date, amount, or display name; no new order creation in this lane. */
+internal object SharedRecoveryOrderPolicy {
+    const val maxDispatches = 8
+    data class Identity(val linkId: String, val linkVersion: Long,
+        val orderId: String, val orderVersion: Long, val day: String)
+    fun matches(expected: Identity, fresh: Identity?): Boolean =
+        fresh != null && fresh == expected && expected.linkId.isNotBlank() &&
+            expected.linkVersion > 0 && expected.orderVersion > 0 &&
+            SharedPurchaseIsolationPolicy.validDate(expected.day) &&
+            SharedPurchaseCollisionPolicy.isCanonicalDelete("purchase_order","DELETE",expected.orderId,1)
+}

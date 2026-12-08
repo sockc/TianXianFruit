@@ -40,6 +40,21 @@ class SharedPurchaseIsolationPolicyTest {
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)
         assertTrue(SharedPurchaseIsolationPolicy.select((1..101).map { row("purchase_plan_item",it.toString(),tomorrow) },setOf(today),false,false).isEmpty())
     }
+    @Test fun singletonRecoveryRequiresSameExactOrderLinkDateAndVersions() {
+        val p = SharedRecoveryOrderPolicy
+        val proof = SharedRecoveryOrderPolicy.Identity("link", 2,
+            "collab-v73-order-12345678-1234-1234-1234-123456789abc", 3, today)
+        assertTrue(p.matches(proof,proof.copy()))
+        assertFalse(p.matches(proof,null))
+        assertFalse(p.matches(proof,proof.copy(linkVersion=3)))
+        assertFalse(p.matches(proof,proof.copy(orderVersion=4)))
+        assertFalse(p.matches(proof,proof.copy(linkId="other")))
+        assertFalse(p.matches(proof,proof.copy(day=tomorrow)))
+        assertFalse(p.matches(proof,proof.copy(orderId="collab-v73-order-12345678-1234-1234-1234-123456789abd")))
+        val ordinary = proof.copy(orderId="ordinary-order")
+        assertFalse(p.matches(ordinary,ordinary))
+        assertEquals(8,p.maxDispatches)
+    }
     @Test fun deltaOnlySelectsNewOrChangedSourcesAndForcesPeriodicFullSweep() {
         val p = SharedImportDeltaPolicy()
         val initial = mapOf("a" to "1", "b" to "1")
