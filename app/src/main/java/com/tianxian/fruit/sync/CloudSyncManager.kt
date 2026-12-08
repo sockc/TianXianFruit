@@ -2405,6 +2405,32 @@ class CloudSyncManager(
         return candidates.filter { it.tableName == table }.take(50)
     }
 
+    private fun independentPendingPlanBatch(
+        db: AppDatabase, heldDates: Set<String>, blockedTables: Set<String>,
+        allowedOperations: Set<Pair<String, String>>
+    ): List<SyncChangeRecord> {
+        val policy = SharedPurchaseIsolationPolicy
+        if (heldDates.isEmpty() || blockedTables.any { it in policy.inspectedTables } ||
+            policy.planTables.any { (it to "UPSERT") !in allowedOperations } ||
+            db.getPendingSyncChangeCount(policy.masterTables) != 0 ||
+            db.getManualSyncConflictCount() != 0) return emptyList()
+        val operations = policy.inspectedTables.flatMap { listOf(it to "UPSERT",it to "DELETE") }.toSet()
+        val pending = db.getPendingSyncChangesExcludingTables(emptySet(),101,operations)
+        if (pending.size > 100) return emptyList()
+        val snapshots = pending.map { db.getSyncUploadSnapshot(it) ?: return emptyList() }
+        val rows = snapshots.map { s ->
+            val c = s.change
+            SharedPurchaseIsolationPolicy.Row(c.tableName,c.recordSyncId,
+                db.sharedIsolationDate(c.tableName,c.recordSyncId),
+                (c.tableName to c.operation) in allowedOperations && isPendingPurchaseSnapshot(s))
+        }
+        val safe = policy.select(rows,heldDates,
+            db.getPendingSyncChangeCount(policy.masterTables) != 0,db.getManualSyncConflictCount() != 0)
+        return safe.mapNotNull { r -> snapshots.singleOrNull {
+            it.change.tableName==r.table && it.change.recordSyncId==r.id
+        }?.change }
+    }
+
     private fun sharedDeletePrerequisites(
         current: CloudSession, db: AppDatabase, book: LedgerBook, rejected: List<SyncChangeRecord>,
         blockedTables: Set<String>, allowedOperations: Set<Pair<String, String>>
@@ -2556,6 +2582,9 @@ class CloudSyncManager(
         var conflictCount =
             db.getManualSyncConflictCount()
         val blockedTables = linkedSetOf<String>()
+        var sharedCollisionDeferred = false
+        var isolationDatesKnown = true
+        val heldSharedDates = linkedSetOf<String>()
         val allowedOperations = db.getSyncableTableNames().flatMap { table ->
             listOf("UPSERT", "DELETE").mapNotNull { operation ->
                 val candidate = SyncChangeRecord(0L, table, "", operation, 0L, "", 0L)
@@ -2565,22 +2594,27 @@ class CloudSyncManager(
 
         if (canEdit && conflictCount == 0) {
             var priorityRounds = if (purchasePriority) 6 else 0
-            var sharedDeleteRecoveryAttempted = false
+            val attemptedRecoveryLinks = linkedSetOf<String>()
+            var recoveryRounds = 0
             var sharedDeleteRecovery = emptyList<SyncChangeRecord>()
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
-                val isSharedDeleteRecovery = sharedDeleteRecovery.isNotEmpty()
+                val isolatedPlanOnly = sharedCollisionDeferred
+                val isSharedDeleteRecovery = !isolatedPlanOnly && sharedDeleteRecovery.isNotEmpty()
                 val recoveryBatch = sharedDeleteRecovery
                 sharedDeleteRecovery = emptyList()
-                val priorityBatch = if (!isSharedDeleteRecovery && priorityRounds > 0) {
+                val priorityBatch = if (!isolatedPlanOnly && !isSharedDeleteRecovery && priorityRounds > 0) {
                     priorityRounds--
                     pendingPurchasePriorityBatch(db, blockedTables, allowedOperations)
                 } else emptyList()
                 val isPriorityBatch = priorityBatch.isNotEmpty()
                 if (!isPriorityBatch) priorityRounds = 0
                 val pending =
-                    if (isSharedDeleteRecovery) recoveryBatch
+                    if (isolatedPlanOnly) {
+                        if (isolationDatesKnown) independentPendingPlanBatch(db,heldSharedDates,blockedTables,allowedOperations)
+                        else emptyList()
+                    } else if (isSharedDeleteRecovery) recoveryBatch
                     else if (isPriorityBatch) priorityBatch else db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
@@ -2629,9 +2663,10 @@ class CloudSyncManager(
                             tableBatch,
                             cloudBook,
                             pendingPlanOnly = isPriorityBatch,
-                            sharedDeleteOnly = isSharedDeleteRecovery
+                            sharedDeleteOnly = isSharedDeleteRecovery,
+                            independentHeldDates = if (isolatedPlanOnly) heldSharedDates.toSet() else null
                         ).also {
-                            clearTableSyncError(
+                            if (!sharedCollisionDeferred) clearTableSyncError(
                                 book.id,
                                 tableName
                             )
@@ -2642,10 +2677,12 @@ class CloudSyncManager(
                         if (error is CloudApiException &&
                             SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
                         ) {
-                            if (!sharedDeleteRecoveryAttempted &&
+                            val newRecoveryLinks = tableBatch.filter { it.recordSyncId !in attemptedRecoveryLinks }
+                            if (!isolatedPlanOnly && recoveryRounds < 4 && newRecoveryLinks.isNotEmpty() &&
                                 SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode, tableName, error.message.orEmpty())) {
-                                sharedDeleteRecoveryAttempted = true
-                                sharedDeleteRecovery = sharedDeletePrerequisites(current, db, book, tableBatch, blockedTables, allowedOperations)
+                                recoveryRounds++
+                                attemptedRecoveryLinks += newRecoveryLinks.map { it.recordSyncId }
+                                sharedDeleteRecovery = sharedDeletePrerequisites(current, db, book, newRecoveryLinks, blockedTables, allowedOperations)
                                 if (sharedDeleteRecovery.isNotEmpty()) {
                                     priorityRounds = 0
                                     // The rejected link batch remains pending. Retry only existing
@@ -2653,13 +2690,17 @@ class CloudSyncManager(
                                     continue
                                 }
                             }
-                            // Server rejected the entire batch. Do not acknowledge, overwrite,
-                            // delete or retry a different order identity automatically. A local
-                            // purchase can already be referenced by inventory or settlement.
+                            // Rejected rows are never acknowledged. Allow only clearly
+                            // independent pending plan dates, not formal orders or finance.
+                            val dates = tableBatch.map { db.sharedIsolationDate(it.tableName,it.recordSyncId) }
+                            if (dates.any { !SharedPurchaseIsolationPolicy.validDate(it) }) isolationDatesKnown = false
+                            heldSharedDates += dates.filterNotNull()
+                            sharedCollisionDeferred = true
+                            priorityRounds = 0
                             val detail = SharedPurchaseCollisionPolicy.userMessage
                             setTableSyncError(book.id, tableName, detail)
                             db.setLastCloudSync(db.getLastCloudSyncAt(), detail)
-                            throw CloudApiException(409, detail)
+                            continue
                         }
                         if (
                             isUnsupportedBusinessTableError(
@@ -2737,6 +2778,7 @@ class CloudSyncManager(
                 conflictCount =
                     db.getManualSyncConflictCount()
 
+                if (isolatedPlanOnly && pushResult.selectionChanged) break
                 if (conflictCount > 0) {
                     break
                 }
@@ -2764,7 +2806,9 @@ class CloudSyncManager(
         var storeDailyBackfill =
             StoreDailyBackfillResult()
 
-        if (conflictCount == 0) {
+        // Never advance the ordinary pull cursor across a retained financial
+        // dependency chain. Existing queue and conflict protections stay intact.
+        if (conflictCount == 0 && !sharedCollisionDeferred) {
             val needsStoreDailyBackfill =
                 !isStoreDailyBackfillDone(
                     book.id
@@ -2832,7 +2876,7 @@ class CloudSyncManager(
 
         if (
             conflictCount ==
-            0 &&
+            0 && !sharedCollisionDeferred &&
             storeDailyBackfill.unresolved ==
             0
         ) {
@@ -2849,6 +2893,8 @@ class CloudSyncManager(
                     enabled = true,
                     lastSyncAt = now
                 )
+        } else if (sharedCollisionDeferred) {
+            db.setLastCloudSync(db.getLastCloudSyncAt(), SharedPurchaseCollisionPolicy.userMessage)
         } else if (
             storeDailyBackfill.unresolved >
             0
@@ -2875,6 +2921,9 @@ class CloudSyncManager(
 
         val message =
             when {
+                sharedCollisionDeferred ->
+                    "部分同步：上传 ${uploadedCount} 条；共享采购仍待核对，关联采购、库存、营业及结算写入保留本机。"
+
                 conflictCount > 0 ->
                     "检测到 $conflictCount 条记录待人工确认；常规账本同步暂缓，未上传修改保留在本机"
 
@@ -2906,7 +2955,7 @@ class CloudSyncManager(
         var customerSyncNote = ""
         val canViewCustomer = cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
             "stats.view" in cloudBook.permissions
-        if (canViewCustomer) {
+        if (canViewCustomer && !sharedCollisionDeferred) {
             // This bridge can reconcile local overnight provenance even on an empty pull.
             // Treat it as a customer/business UI invalidation, not an inventory/plan change.
             changedTables += SyncRefreshPolicy.CUSTOMER_SOURCE
@@ -2959,7 +3008,7 @@ class CloudSyncManager(
         }
         // V84 auxiliary import must follow the existing normal push/pull and
         // conflict checks. No change to generic accounting calculation.
-        if (cloudBook.role == "OWNER" && conflictCount == 0 && blockedTables.isEmpty() &&
+        if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
             storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0) {
             val importCount = runCatching {
                 SharedPurchaseImportBridge.run(appContext, db, current, cloudBook.id, serverDeviceId(current)) {
@@ -2986,7 +3035,7 @@ class CloudSyncManager(
             message = if (customerSyncNote.isBlank()) message
                 else "$message；$customerSyncNote",
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
-                blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
+                sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
     }
@@ -3638,7 +3687,8 @@ class CloudSyncManager(
         pending: List<SyncChangeRecord>,
         cloudBook: CloudBookInfo,
         pendingPlanOnly: Boolean = false,
-        sharedDeleteOnly: Boolean = false
+        sharedDeleteOnly: Boolean = false,
+        independentHeldDates: Set<String>? = null
     ): PushBatchResult {
         val changes = JSONArray()
         val snapshots = pending.map { change ->
@@ -3653,6 +3703,21 @@ class CloudSyncManager(
             db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies) > 0 ||
             db.getManualSyncConflictCount() > 0)
         ) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
+
+        if (independentHeldDates != null) {
+            val allowed = SharedPurchaseIsolationPolicy.planTables.mapNotNull { table ->
+                val candidate = SyncChangeRecord(0L,table,"","UPSERT",0L,"",0L)
+                if (canPushChange(cloudBook,candidate)) table to "UPSERT" else null
+            }.toSet()
+            val rechecked = independentPendingPlanBatch(db,independentHeldDates,emptySet(),allowed)
+            val identities = rechecked.map { Triple(it.tableName,it.recordSyncId,it.rowVersion) }.toSet()
+            if (snapshots.size != pending.size || snapshots.any { s ->
+                val c = s.change
+                !isPendingPurchaseSnapshot(s) ||
+                    Triple(c.tableName,c.recordSyncId,c.rowVersion) !in identities ||
+                    pending.none { it.recordSyncId == c.recordSyncId && it.rowVersion == c.rowVersion }
+            }) return PushBatchResult(emptyList(),emptyList(),selectionChanged = true)
+        }
 
         // Recheck the latest snapshot; a concurrent local undo must never
         // turn this narrowly scoped recovery into an UPSERT or another deletion.
