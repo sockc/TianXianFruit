@@ -116,4 +116,26 @@ class SharedPurchaseV410PolicyTest {
         assertFalse(eligible("purchase_order"))
         assertFalse(eligible("daily_cash_settlement"))
     }
+
+    @Test fun receiptFenceBlocksStalePendingButNotNewerItemOrCollaboration() {
+        val fence = SharedPurchaseReceiptFence(4L, 5L, 1000L)
+        assertTrue(fence.blocks(4L, 5L, 1001L))
+        assertTrue(fence.blocks(3L, 4L, 1001L))
+        assertFalse(fence.blocks(5L, 5L, 1001L))
+        assertFalse(fence.blocks(4L, 6L, 1001L))
+        assertFalse(fence.blocks(0L, 5L, 1001L))
+        assertFalse(fence.blocks(4L, 5L, 1001L + SharedPurchaseReceiptFence.RETENTION_MS))
+        assertTrue(fence.blocks(4L, 5L, 900L))
+    }
+
+    @Test fun refreshHintIsScopedToAccountServerLedgerAndDate() {
+        val hint = SharedPurchaseRefreshHint("https://server/", "owner", "A", "2026-12-08")
+        assertTrue(hint.matches("https://server", "owner", "A", "2026-12-08"))
+        assertFalse(hint.matches("https://other", "owner", "A", "2026-12-08"))
+        assertFalse(hint.matches("https://server", "other", "A", "2026-12-08"))
+        assertFalse(hint.matches("https://server", "owner", "B", "2026-12-08"))
+        assertFalse(hint.matches("https://server", "owner", "A", "2026-12-09"))
+        assertTrue(hint.copy(bookId = null, purchaseDate = null)
+            .matches("https://server", "owner", null, "2026-12-09"))
+    }
 }

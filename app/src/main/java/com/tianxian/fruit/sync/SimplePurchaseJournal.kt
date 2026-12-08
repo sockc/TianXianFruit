@@ -26,7 +26,7 @@ internal class SimplePurchaseJournal(context: Context) {
 
     private fun entries(session: CloudSession): List<Entry> =
         prefs.all.mapNotNull { (storageKey, value) ->
-            if (storageKey.startsWith("error:") || value !is String) return@mapNotNull null
+            if (storageKey.startsWith("error:") || storageKey.startsWith("receipt:") || value !is String) return@mapNotNull null
             runCatching {
                 val root = JSONObject(value)
                 if (root.getString("username") != session.username ||
@@ -49,10 +49,32 @@ internal class SimplePurchaseJournal(context: Context) {
                     ?: (it.body.sessionId == row.sessionId))
         }
 
+    private fun receiptKey(session: CloudSession, source: String, item: String, date: String): String =
+        "receipt:" + key(session, "$source|$item|$date")
+
+    private fun receiptFence(session: CloudSession, source: String?, item: String, date: String?): SharedPurchaseReceiptFence? {
+        if (source == null || date == null) return null
+        return runCatching {
+            val raw = prefs.getString(receiptKey(session, source, item, date), null) ?: return null
+            val obj = JSONObject(raw)
+            if (obj.getString("username") != session.username ||
+                obj.getString("base_url") != session.baseUrl.trimEnd('/')) return null
+            SharedPurchaseReceiptFence(obj.getLong("item_version"),
+                obj.getLong("collaboration_version"), obj.getLong("confirmed_at"))
+        }.getOrNull()
+    }
+
+    fun confirmedForRow(session: CloudSession, row: SimpleSharedPurchaseClient.DailyRow, date: String): Boolean =
+        row.item.status == "PENDING" && receiptFence(session, row.sourceBookId, row.item.syncId, date)
+            ?.blocks(row.item.itemVersion, row.item.collaborationVersion, System.currentTimeMillis()) == true
+
     fun operationPending(session: CloudSession, operationId: String): Boolean =
         entries(session).any { it.body.operationId == operationId }
 
     fun save(session: CloudSession, body: SimpleSharedPurchaseClient.Completion): Boolean = synchronized(lock) {
+        if (receiptFence(session, body.sourceBookId, body.itemSyncId, body.purchaseDate)
+                ?.blocks(body.itemVersion, body.collaborationVersion, System.currentTimeMillis()) == true)
+            return@synchronized false
         val existing = entries(session)
         val duplicate = existing.firstOrNull { SharedPurchaseDispatchPolicy.sameSourceItem(it.body, body) }
         if (duplicate != null) return@synchronized duplicate.body == body
@@ -67,7 +89,9 @@ internal class SimplePurchaseJournal(context: Context) {
             .put("first_send_prepared", body.purchaseDate == null)
             .put("body", body.journalJson()).toString()
         // Durable save before any UI success or network dispatch.
-        prefs.edit().putString(storageKey, data).commit()
+        val saved = prefs.edit().putString(storageKey, data).commit()
+        if (saved) SharedPurchaseRefreshBus.publish(session, body.viewerBookId, body.purchaseDate)
+        saved
     }
 
     fun forCurrentAccount(session: CloudSession): List<SimpleSharedPurchaseClient.Completion> =
@@ -94,7 +118,10 @@ internal class SimplePurchaseJournal(context: Context) {
     fun rememberFailure(session: CloudSession, body: SimpleSharedPurchaseClient.Completion, message: String) {
         synchronized(lock) {
             val entry = entries(session).firstOrNull { it.body == body } ?: return
-            prefs.edit().putString(errorKey(entry), message.take(160)).commit()
+            val key = errorKey(entry)
+            val next = message.take(160)
+            if (prefs.getString(key, "") != next && prefs.edit().putString(key, next).commit())
+                SharedPurchaseRefreshBus.publish(session, body.viewerBookId, body.purchaseDate)
         }
     }
 
@@ -109,7 +136,30 @@ internal class SimplePurchaseJournal(context: Context) {
             (receipt.optString("invitation_id_v82") != body.invitationId ||
                 receipt.optString("source_book_id") != body.sourceBookId)) return@synchronized false
         val entry = entries(session).firstOrNull { it.body == body } ?: return@synchronized false
-        prefs.edit().remove(entry.key).remove(errorKey(entry)).commit()
+        val edit = prefs.edit().remove(entry.key).remove(errorKey(entry))
+        // Fence the stale PENDING projection atomically with removing the operation.
+        // Store no amounts or credentials; only the acknowledged identity and revision.
+        val now = System.currentTimeMillis()
+        if (body.sourceBookId != null && body.purchaseDate != null) {
+            prefs.all.forEach { (k, value) ->
+                if (k.startsWith("receipt:") && value is String) {
+                    val expired = runCatching {
+                        !SharedPurchaseReceiptFence(0, 0, JSONObject(value).optLong("confirmed_at")).isRetained(now)
+                    }.getOrDefault(true)
+                    if (expired) edit.remove(k)
+                }
+            }
+            val key = receiptKey(session, body.sourceBookId, body.itemSyncId, body.purchaseDate)
+            val prior = receiptFence(session, body.sourceBookId, body.itemSyncId, body.purchaseDate)
+            edit.putString(key, JSONObject().put("username", session.username)
+                .put("base_url", session.baseUrl.trimEnd('/'))
+                .put("item_version", maxOf(body.itemVersion, prior?.itemVersion ?: 0L))
+                .put("collaboration_version", maxOf(body.collaborationVersion, prior?.collaborationVersion ?: 0L))
+                .put("confirmed_at", now).toString())
+        }
+        val cleared = edit.commit()
+        if (cleared) SharedPurchaseRefreshBus.publish(session, body.viewerBookId, body.purchaseDate)
+        cleared
     }
 
     companion object {

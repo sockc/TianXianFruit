@@ -7991,20 +7991,20 @@ private fun PurchaseScreen(
         mutableStateOf(false)
     }
     var historicalPurchaseBaseline by remember(date) { mutableStateOf("") }
-    var batchCompleteItems by remember(date) {
+    var batchCompleteItems by remember(date, buyerKey, sharedSession?.token) {
         mutableStateOf<List<PurchasePlanItemRecord>>(emptyList())
     }
     var remoteBatchItems by remember(date, buyerKey, sharedSession?.token) {
         mutableStateOf<List<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     }
-    var remoteBatchSaved by remember(date) { mutableIntStateOf(0) }
-    var batchCompleteIndex by remember(date) {
+    var remoteBatchSaved by remember(date, buyerKey, sharedSession?.token) { mutableIntStateOf(0) }
+    var batchCompleteIndex by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
-    var batchCompletedCount by remember(date) {
+    var batchCompletedCount by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
-    var batchSkippedCount by remember(date) {
+    var batchSkippedCount by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
 
@@ -8260,7 +8260,7 @@ private fun PurchaseScreen(
         val remote = if (sharing && !dailyShared.stale) dailyShared.rows.filter {
             it.item.status == "PENDING" && it.item.mine && it.canComplete &&
                 it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } &&
-                it.pendingKey() !in dailyShared.pendingItems
+                it.pendingKey() !in dailyShared.pendingItems && it.expiresAtMillis > System.currentTimeMillis()
         } else emptyList()
         if (local.isEmpty() && remote.isEmpty()) {
             message = if (sharing) "当前没有本人可完成的待采购商品" else "当前没有待采购商品"
@@ -8757,8 +8757,12 @@ private fun PurchaseScreen(
             if (currentIds != displayedIds || currentIds.isNotEmpty()) {
                 loadRowsFromCollaborationPlan()
             }
-            dailyShared.refresh()
         }
+    }
+    // Refresh the shared projection even while a local draft is being edited;
+    // never rebuild the draft merely because a remote board changed.
+    LaunchedEffect(dailyShared, dataVersion) {
+        dailyShared.refresh(forceInvitations = false)
     }
 
     LazyColumn(

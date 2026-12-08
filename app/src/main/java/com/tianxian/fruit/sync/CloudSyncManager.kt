@@ -2625,6 +2625,8 @@ class CloudSyncManager(
                         pushResult
                             .acceptedLocalIds
                             .size
+                    if (tableName in PendingPurchasePriorityPolicy.tables)
+                        SharedPurchaseRefreshBus.publish(current, cloudBook.id)
                 }
 
                 pushResult.conflicts

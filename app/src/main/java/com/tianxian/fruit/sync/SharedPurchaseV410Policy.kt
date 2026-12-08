@@ -58,3 +58,29 @@ internal object PendingPurchasePriorityPolicy {
         if (candidates.isEmpty() || candidates.size > 100 || candidates.any { it !in tables }) null
         else tables.firstOrNull { it in candidates }
 }
+
+/** A confirmed receipt suppresses only the original (or older) pending revision.
+ * A later legitimate edit/restoration with a newer version is not suppressed. */
+internal data class SharedPurchaseReceiptFence(
+    val itemVersion: Long, val collaborationVersion: Long, val confirmedAt: Long
+) {
+    fun blocks(itemVersion: Long, collaborationVersion: Long, now: Long): Boolean =
+        isRetained(now) && itemVersion in 1..this.itemVersion &&
+            collaborationVersion in 1..this.collaborationVersion
+
+    fun isRetained(now: Long): Boolean = confirmedAt > 0L &&
+        (now <= confirmedAt || now - confirmedAt <= RETENTION_MS)
+
+    companion object { const val RETENTION_MS = 7L * 24 * 60 * 60 * 1000 }
+}
+
+/** Process-local refresh hints never grant permissions or substitute for server readback. */
+internal data class SharedPurchaseRefreshHint(
+    val baseUrl: String, val username: String, val bookId: String? = null,
+    val purchaseDate: String? = null
+) {
+    fun matches(baseUrl: String, username: String, bookId: String?, date: String): Boolean =
+        this.baseUrl.trimEnd('/') == baseUrl.trimEnd('/') && this.username == username &&
+            (this.bookId == null || this.bookId == bookId) &&
+            (purchaseDate == null || purchaseDate == date)
+}
