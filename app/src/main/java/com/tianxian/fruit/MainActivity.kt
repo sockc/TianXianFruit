@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import com.tianxian.fruit.data.AppDatabase
 import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.SharedImportRecoveryRuntime
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.LedgerManager
 import com.tianxian.fruit.sync.V69ReadOnlyPolicy
@@ -23,6 +24,12 @@ class MainActivity : FragmentActivity() {
         CloudSyncManager
     private lateinit var currentBook:
         LedgerBook
+    private val syncListener: (String, Set<String>?) -> Unit = { bookId, tables ->
+        runOnUiThread {
+            if (!isDestroyed && ::currentBook.isInitialized && bookId == currentBook.id)
+                SyncUiRefreshBus.publish(bookId, tables)
+        }
+    }
 
     override fun onCreate(
         savedInstanceState: Bundle?
@@ -44,26 +51,15 @@ class MainActivity : FragmentActivity() {
             .isAppearanceLightStatusBars =
             true
 
-        ledgerManager =
-            LedgerManager(
-                applicationContext
-            )
+        val runtime = SharedImportRecoveryRuntime.get(applicationContext)
+        ledgerManager = runtime.ledgerManager
 
         currentBook =
             ledgerManager.currentBook()
 
-        cloudSyncManager =
-            CloudSyncManager(
-                applicationContext,
-                ledgerManager
-            )
+        cloudSyncManager = runtime.cloud
 
-        cloudSyncManager
-            .setAutoSyncListener { bookId, tables ->
-                runOnUiThread {
-                    if (!isDestroyed && bookId == currentBook.id) SyncUiRefreshBus.publish(bookId, tables)
-                }
-            }
+        cloudSyncManager.setAutoSyncListener(syncListener)
 
         if (V69ReadOnlyPolicy.isDedicated(currentBook.name)) {
             // Do not open the legacy local ledger or start background pushes.
@@ -171,11 +167,9 @@ class MainActivity : FragmentActivity() {
         if (
             ::cloudSyncManager.isInitialized
         ) {
-            cloudSyncManager
-                .setAutoSyncListener(
-                    null
-                )
-            cloudSyncManager.shutdown()
+            cloudSyncManager.clearAutoSyncListener(syncListener)
+            // Process-owned sync runtime is also used by WorkManager.
+            // Do not cancel admitted background tasks on Activity destruction.
         }
 
         if (::db.isInitialized) {

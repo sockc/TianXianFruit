@@ -11,6 +11,7 @@ import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.CloudApiException
 import com.tianxian.fruit.sync.SharedPurchaseRefreshBus
+import com.tianxian.fruit.sync.SharedPendingEditPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -97,14 +98,20 @@ internal fun DailySharedActionDialog(row: SimpleSharedPurchaseClient.DailyRow, s
     val allowed = current == row && row.canComplete && item.status == "PENDING" && !state.stale &&
         row.pendingKey() !in state.pendingItems && row.pendingKey() !in state.deletingItems &&
         row.expiresAtMillis > System.currentTimeMillis()
-    val canDelete = allowed && state.pendingDeleteSupported && session != null &&
-        row.grantRevision != null && row.item.itemVersion > 0 && row.item.collaborationVersion > 0 && row.planVersion > 0
+    val versioned = allowed && session != null && row.grantRevision != null &&
+        row.item.itemVersion > 0 && row.item.collaborationVersion > 0 && row.planVersion > 0
+    val canDelete = versioned && state.pendingDeleteSupported
+    val canEdit = versioned && state.pendingEditSupported
+    var editing by remember(row) { mutableStateOf(false) }
     var confirming by remember(row) { mutableStateOf(false) }
     var sending by remember(row) { mutableStateOf(false) }
     var warning by remember(row) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val unitPrice = runCatching { BigDecimal(item.estimatedAmount).divide(BigDecimal(item.quantity), 2, RoundingMode.HALF_UP).toPlainString() }.getOrNull()
-    if (confirming) {
+    if (editing) {
+        SharedPendingEditDialog(row, state, session, cloudSyncManager, canEdit,
+            onBack = { editing = false }, onSaved = onDismiss)
+    } else if (confirming) {
         AlertDialog(onDismissRequest = { if (!sending) confirming = false },
             title = { Text("删除共享待采购 · ${item.name}") },
             text = {
@@ -159,13 +166,86 @@ internal fun DailySharedActionDialog(row: SimpleSharedPurchaseClient.DailyRow, s
     } else {
         PurchaseItemActionDialog(item.name, item.buyerName, row.sourceBookName, false, item.quantity, item.unit,
             purchaseProgressAmount(listOf(item.estimatedAmount)), unitPrice?.let { "¥$it" } ?: "待核对",
-            onDismiss, null, onComplete.takeIf { allowed }, ({ confirming = true }).takeIf { canDelete },
+            onDismiss, ({ editing = true }).takeIf { canEdit }, onComplete.takeIf { allowed }, ({ confirming = true }).takeIf { canDelete },
             when {
                 !allowed -> "当前状态或授权已变化，请刷新核对"
-                !state.pendingDeleteSupported -> "当前服务端未开放共享删除；修改、删除请在来源账本操作"
-                else -> "共享待采购可删除；修改请在来源账本操作"
+                !canEdit && !canDelete -> "修改、删除请在来源账本操作"
+                !canEdit -> "修改请在来源账本操作"
+                else -> null
             })
     }
+}
+
+@Composable
+private fun SharedPendingEditDialog(row: SimpleSharedPurchaseClient.DailyRow, state: DailySharedPurchaseState,
+    session: CloudSession?, cloudSyncManager: CloudSyncManager, allowed: Boolean,
+    onBack: () -> Unit, onSaved: () -> Unit) {
+    val item = row.item
+    var quantity by remember(row) { mutableStateOf(item.quantity) }
+    var total by remember(row) { mutableStateOf(item.estimatedAmount) }
+    var remark by remember(row) { mutableStateOf(item.remark) }
+    var sending by remember(row) { mutableStateOf(false) }
+    var warning by remember(row) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val valid = SharedPendingEditPolicy.quantity(quantity) != null && SharedPendingEditPolicy.amount(total) != null
+    AlertDialog(onDismissRequest = { if (!sending) onBack() },
+        title = { Text("修改共享待采购 · ${item.name}") },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PurchaseEditingHint(item.buyerName,row.sourceBookName)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    OutlinedTextField(quantity,{ if (it.length <= 16 && SharedPendingEditPolicy.input(it,3)) quantity = it },
+                        modifier = Modifier.weight(1f),enabled = !sending,label = { Text("数量(${item.unit})") },singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
+                    OutlinedTextField(total,{ if (it.length <= 16 && SharedPendingEditPolicy.input(it,2)) total = it },
+                        modifier = Modifier.weight(1f),enabled = !sending,label = { Text("计划总价") },singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
+                }
+                Text("参考单价：${purchaseDerivedUnitPrice(quantity,total) ?: "待核对"}/${item.unit}",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(remark,{ if (it.codePointCount(0,it.length) <= 1000) remark = it },
+                    modifier = Modifier.fillMaxWidth(),enabled = !sending,label = { Text("备注") },maxLines = 3)
+                if (!allowed && !sending) Text("商品或授权已变化，请关闭后刷新",color = MaterialTheme.colorScheme.error)
+                if (warning.isNotBlank()) Text(warning,color = MaterialTheme.colorScheme.error)
+                if (sending) Text("正在核对服务器修改回执…")
+            }
+        }, confirmButton = {
+            TextButton(enabled = allowed && valid && !sending,onClick = {
+                val device = cloudSyncManager.simplePurchaseDeviceId()
+                if (session == null || cloudSyncManager.session() != session || device == null) {
+                    warning = "当前账号或设备已变化，请重新打开采购表"
+                } else {
+                    sending = true
+                    state.deletingItems = state.deletingItems + row.pendingKey()
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                check(cloudSyncManager.session() == session) { "账号已变化" }
+                                SimpleSharedPurchaseClient(session).editPending(row,state.purchaseDate,state.viewerBookId,
+                                    device,quantity,total,remark)
+                            }
+                            SharedPurchaseRefreshBus.publish(session,state.viewerBookId,state.purchaseDate)
+                            state.refresh()
+                            onSaved()
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: CloudApiException) {
+                            warning = when(e.statusCode) {
+                                401,403,410 -> "共享授权已失效，请刷新"
+                                404,409,422 -> "商品、版本或结算状态已变化，请刷新核对"
+                                else -> "修改结果尚未核对，请刷新后重试"
+                            }
+                            state.refresh()
+                        } catch (_: Exception) {
+                            warning = "修改结果尚未核对，请刷新后重试"
+                            state.refresh()
+                        } finally {
+                            state.deletingItems = state.deletingItems - row.pendingKey()
+                            sending = false
+                        }
+                    }
+                }
+            }) { Text("保存") }
+        }, dismissButton = { TextButton(enabled = !sending,onClick = onBack) { Text("返回") } })
 }
 
 /** Same four fields for local and shared completion. Callers retain their
