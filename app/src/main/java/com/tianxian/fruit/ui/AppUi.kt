@@ -298,7 +298,8 @@ private data class PurchaseDraftRow(
     val buyerId: Long? = null,
     val buyerNameSnapshot: String = "",
     val priceSource: PurchasePriceSource =
-        PurchasePriceSource.TOTAL
+        PurchasePriceSource.TOTAL,
+    val historicalItemId: Long? = null
 ) {
     val isBlank: Boolean
         get() =
@@ -7800,11 +7801,11 @@ private fun PurchasePlanScreen(db: AppDatabase, dataVersion: Int, onChanged: () 
 
     if (addFruitDialog) {
         AddFruitDialog(
+            db = db,
             onDismiss = { addFruitDialog = false },
-            onSave = { name, defaultUnit ->
-                val id = db.addFruit(name, defaultUnit)
+            onSaved = { id, _, _ ->
                 addFruitDialog = false
-                if (id > 0) fruitId = id
+                fruitId = id
                 onChanged()
             }
         )
@@ -8308,7 +8309,8 @@ private fun PurchaseScreen(
                     totalCost = purchaseNumber(item.totalCost),
                     buyerId = detail.order.buyerId,
                     buyerNameSnapshot = detail.order.buyerName,
-                    priceSource = PurchasePriceSource.TOTAL
+                    priceSource = PurchasePriceSource.TOTAL,
+                    historicalItemId = item.id
                 )
             )
         }
@@ -8401,16 +8403,14 @@ private fun PurchaseScreen(
             return false
         }
 
+        val invalid = rowsToSave.firstOrNull { row -> fruits.none { it.id == row.fruitId } }
+        if (invalid != null) {
+            message = invalid.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
+            return false
+        }
         var savedCount = 0
         rowsToSave.forEach { row ->
-            val fruit =
-                fruits.firstOrNull { it.id == row.fruitId }
-                    ?: row.fruitId?.let { id ->
-                        row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                            FruitOption(id, name, row.unit)
-                        }
-                    }
-                    ?: return@forEach
+            val fruit = fruits.firstOrNull { it.id == row.fruitId } ?: return@forEach
             val buyer = row.buyerId?.let { id -> partners.firstOrNull { it.id == id } }
             val itemId =
                 db.upsertPurchaseDraftToCollaboration(
@@ -8477,15 +8477,9 @@ private fun PurchaseScreen(
             return false
         }
 
-        val fruit =
-            fruits.firstOrNull { it.id == row.fruitId }
-                ?: row.fruitId?.let { id ->
-                    row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                        FruitOption(id, name, row.unit)
-                    }
-                }
+        val fruit = fruits.firstOrNull { it.id == row.fruitId }
         if (fruit == null) {
-            message = "商品已失效，请重新选择"
+            message = row.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
             return false
         }
 
@@ -8572,7 +8566,8 @@ private fun PurchaseScreen(
                         unit = r.unit,
                         quantity = r.quantity.toDouble(),
                         totalCost = r.totalCost.toDouble(),
-                        unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0
+                        unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0,
+                        historicalItemId = r.historicalItemId
                     )
                 }
             }
@@ -8673,15 +8668,14 @@ private fun PurchaseScreen(
             return
         }
 
+        val invalidFruit = pendingRows.firstOrNull { row -> fruits.none { it.id == row.fruitId } }
+        if (invalidFruit != null) {
+            message = invalidFruit.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
+            return
+        }
         val targets =
             pendingRows.mapNotNull { row ->
-                val fruit =
-                    fruits.firstOrNull { it.id == row.fruitId }
-                        ?: row.fruitId?.let { id ->
-                            row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                                FruitOption(id, name, row.unit)
-                            }
-                        }
+                val fruit = fruits.firstOrNull { it.id == row.fruitId }
                 val buyer = row.buyerId?.let { id -> partners.firstOrNull { it.id == id } }
                 if (fruit == null || buyer == null) null else Triple(row, fruit, buyer)
             }
@@ -9063,6 +9057,11 @@ private fun PurchaseScreen(
                             purchaseProgressAmount(groupEntries.map { pair ->
                                 pair.first?.let { collaborationItemFor(it)?.estimatedAmount?.toString() }
                             }))
+                        if (fruits.none { it.id == planItem.fruitId }) {
+                            Text(db.purchaseFruitProblem(planItem.fruitId) ?: "${planItem.fruitName} 已失效，请修改",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         PurchasePlanStatusCard(
                             item = planItem,
                             completed = false,
@@ -9327,7 +9326,8 @@ private fun PurchaseScreen(
                                                 unit = r.unit,
                                                 quantity = r.quantity.toDouble(),
                                                 totalCost = r.totalCost.toDouble(),
-                                                unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0
+                                                unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0,
+                                                historicalItemId = r.historicalItemId
                                             )
                                         }
                                     }
@@ -9679,12 +9679,12 @@ private fun PurchaseScreen(
 
     if (addFruitDialog) {
         AddFruitDialog(
+            db = db,
             onDismiss = {
                 addFruitDialog = false
                 pendingFruitRowId = null
             },
-            onSave = { name, defaultUnit ->
-                val id = db.addFruit(name, defaultUnit)
+            onSaved = { id, name, defaultUnit ->
                 if (id > 0) {
                     val targetId = pendingFruitRowId
                     if (targetId != null) {
@@ -9705,8 +9705,6 @@ private fun PurchaseScreen(
                     }
                     message = "商品已添加"
                     onChanged()
-                } else {
-                    message = "商品保存失败"
                 }
                 addFruitDialog = false
                 pendingFruitRowId = null
@@ -9826,7 +9824,11 @@ private fun PurchaseScreen(
                 }
             },
             onComplete = {
-                protectHistoricalAction(date, if (completed) "把 ${item.fruitName} 的历史采购恢复为未完成" else "完成 ${item.fruitName} 的历史采购") {
+                val problem = if (completed) null else db.purchaseFruitProblem(item.fruitId)
+                if (problem != null) {
+                    message = problem
+                    planActionItem = null
+                } else protectHistoricalAction(date, if (completed) "把 ${item.fruitName} 的历史采购恢复为未完成" else "完成 ${item.fruitName} 的历史采购") {
                     planActionItem = null
                     if (completed) restoreCompletedItem = item else {
                         completeDialogItem = item
@@ -10167,7 +10169,8 @@ private fun PurchaseHistoryEditDialog(
                         unit = row.unit,
                         quantity = quantity,
                         totalCost = total,
-                        unitWeightJin = row.unitWeightJin.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        unitWeightJin = row.unitWeightJin.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        historicalItemId = row.itemId
                     )
             }
 
@@ -10959,6 +10962,13 @@ private fun PurchaseDraftRowEditor(
                             DropdownMenuItem(
                                 text = { Text(fruit.name) },
                                 onClick = {
+                                    val repair = row.planItemId != null && row.fruitId != null && selectedFruit == null
+                                    if (repair) {
+                                        // Preserve the original quantity, unit, total and buyer.
+                                        onChange(row.copy(fruitId = fruit.id, fruitNameSnapshot = fruit.name,
+                                            unitWeight = purchaseNumber(lookupUnitWeight(fruit.id,row.unit) ?: 0.0),
+                                            priceSource = PurchasePriceSource.TOTAL))
+                                    } else {
                                     val targetUnit =
                                         fruit.defaultUnit.ifBlank { "件" }
                                     val remembered =
@@ -10981,6 +10991,7 @@ private fun PurchaseDraftRowEditor(
                                             priceSource = PurchasePriceSource.UNIT
                                         )
                                     )
+                                    }
                                     fruitMenu = false
                                 }
                             )
@@ -21140,113 +21151,54 @@ private fun SyncConflictDialog(
     onUseCloud: (List<SyncConflictRecord>) -> Unit,
     onUseLocal: (List<SyncConflictRecord>) -> Unit
 ) {
-    if (conflicts.isEmpty()) {
-        return
-    }
-
-    val preview =
-        conflicts.take(6)
-
+    if (conflicts.isEmpty()) return
+    // Master conflicts are never included in an unrelated business bulk action.
+    val masters = conflicts.filter { it.tableName in setOf("fruit","store","partner") }
+    val business = conflicts.filterNot { it.tableName in setOf("fruit","store","partner") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text("批量删除同步保护")
-        },
+        title = { Text(if (business.isEmpty()) "基础资料同步确认" else "同步冲突确认") },
         text = {
-            Column(
-                Modifier
-                    .heightIn(
-                        max = 500.dp
-                    )
-                    .verticalScroll(
-                        rememberScrollState()
-                    ),
-                verticalArrangement =
-                    Arrangement.spacedBy(
-                        8.dp
-                    )
-            ) {
-                Text(
-                    "云端将删除 ${conflicts.size} 条本机业务数据",
-                    color =
-                        MaterialTheme
-                            .colorScheme
-                            .error,
-                    fontWeight =
-                        FontWeight.Bold
-                )
-
-                Text(
-                    "普通新增、修改和单条删除均按最新记录自动同步；只有一次涉及多条删除时才需要人工确认。",
-                    style =
-                        MaterialTheme
-                            .typography
-                            .bodySmall,
-                    color = Color.Gray
-                )
-
-                preview.forEach { conflict ->
-                    Text(
-                        "• ${syncTableLabel(conflict.tableName)} · ${conflict.recordSyncId.take(12)}",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall
-                    )
+            Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                masters.forEach { conflict ->
+                    val local = runCatching { JSONObject(conflict.localPayload) }.getOrDefault(JSONObject())
+                    val cloud = runCatching { JSONObject(conflict.serverPayload) }.getOrDefault(JSONObject())
+                    val name = local.optString("name").ifBlank { cloud.optString("name").ifBlank { conflict.recordSyncId.take(12) } }
+                    val restore = conflict.tableName == "fruit" && local.optInt("deleted",-1) == 0 &&
+                        local.optInt("enabled",-1) == 1 && (conflict.serverDeleted || cloud.optInt("enabled",-1) == 0)
+                    Text("${syncTableLabel(conflict.tableName)} · $name", fontWeight = FontWeight.Bold)
+                    Text(if (restore) "本机已恢复；云端仍为已删除或停用。请单独恢复云端商品。"
+                        else "基础资料状态不一致，请单独核对。", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { onUseLocal(listOf(conflict)) }, enabled = !busy) {
+                            Text(if (restore) "恢复云端商品" else "保留本机")
+                        }
+                        if (!restore) TextButton(onClick = { onUseCloud(listOf(conflict)) }, enabled = !busy) {
+                            Text("采用云端状态")
+                        }
+                    }
                 }
-
-                if (conflicts.size > preview.size) {
-                    Text(
-                        "另有 ${conflicts.size - preview.size} 条…",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall,
-                        color = Color.Gray
-                    )
+                if (business.isNotEmpty()) {
+                    Text("云端业务删除待确认 ${business.size} 条",
+                        color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    business.take(6).forEach { conflict ->
+                        Text("• ${syncTableLabel(conflict.tableName)} · ${conflict.recordSyncId.take(12)}",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (business.size > 6) Text("另有 ${business.size - 6} 条…")
+                    Text("以下批量操作只处理业务记录，不会处理上方基础资料。", style = MaterialTheme.typography.bodySmall)
                 }
-
-                Text(
-                    "确认删除：接受云端这批删除。\n全部保留本机：把当前本机数据重新作为最新版本同步到云端。",
-                    style =
-                        MaterialTheme
-                            .typography
-                            .bodySmall,
-                    color = Color.Gray
-                )
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    onUseLocal(
-                        conflicts
-                    )
-                },
-                enabled = !busy
-            ) {
-                Text("全部保留本机")
-            }
+            if (business.isNotEmpty()) Button(onClick = { onUseLocal(business) }, enabled = !busy) { Text("保留业务本机") }
+            else TextButton(onClick = onDismiss) { Text("关闭") }
         },
         dismissButton = {
-            Row {
-                TextButton(
-                    onClick = {
-                        onUseCloud(
-                            conflicts
-                        )
-                    },
-                    enabled = !busy
-                ) {
-                    Text("确认删除全部")
-                }
-
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !busy
-                ) {
-                    Text("稍后处理")
-                }
+            if (business.isNotEmpty()) Row {
+                TextButton(onClick = { onUseCloud(business) }, enabled = !busy) { Text("确认删除业务") }
+                TextButton(onClick = onDismiss, enabled = !busy) { Text("稍后处理") }
             }
         }
     )
@@ -26902,27 +26854,11 @@ private fun FruitManagementContent(
 
     if (addDialog) {
         AddFruitDialog(
-            onDismiss = {
+            db = db,
+            onDismiss = { addDialog = false },
+            onSaved = { _, _, _ ->
                 addDialog = false
-            },
-            onSave = {
-                name,
-                unit ->
-                val id =
-                    db.addFruit(
-                        name,
-                        unit
-                    )
-
-                addDialog = false
-
-                message =
-                    if (id > 0) {
-                        "商品已保存"
-                    } else {
-                        "保存失败，商品名称可能重复"
-                    }
-
+                message = "商品已保存"
                 onChanged()
             }
         )
@@ -26974,6 +26910,8 @@ private fun FruitManagementContent(
                 message =
                     "${f.name} 已停用"
                 onChanged()
+            } else {
+                message = "停用失败：请先处理该商品的未完成采购，或刷新商品状态"
             }
 
             disableFruit = null
@@ -29436,20 +29374,78 @@ private fun RecordCard(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun AddFruitDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+private fun AddFruitDialog(
+    db: AppDatabase,
+    onDismiss: () -> Unit,
+    onSaved: (Long, String, String) -> Unit
+) {
     var name by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("件") }
+    var error by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf<AppDatabase.FruitAddMatch?>(null) }
+    val candidate = recovery
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("新增商品") },
+        onDismissRequest = onDismiss,
+        title = { Text(if (candidate == null) "新增商品" else "恢复原商品") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("商品名称") }, singleLine = true)
-                Text("默认单位")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("箱", "筐", "件", "袋").forEach { u -> FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u) }) } }
+                if (candidate != null) {
+                    val state = if (candidate.deleted != 0) "已删除" else "已停用"
+                    Text("“${candidate.name}”已存在（$state）。是否恢复原商品？")
+                    Text("保留原商品身份、单位（${candidate.defaultUnit}）和历史记录，不恢复已删除采购单。恢复后按原同步机制上传。")
+                } else {
+                    OutlinedTextField(name, { name = it; error = "" }, label = { Text("商品名称") }, singleLine = true)
+                    Text("默认单位")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("箱", "筐", "件", "袋").forEach { u ->
+                            FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u) })
+                        }
+                    }
+                }
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { Button(onClick = { if (name.isNotBlank()) onSave(name, unit) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = {
+            Button(enabled = candidate != null || name.isNotBlank(), onClick = {
+                error = ""
+                if (candidate != null) {
+                    val restored = runCatching { db.restoreFruitForAdd(candidate) }
+                    if (restored.getOrDefault(false)) {
+                        onSaved(candidate.id, candidate.name, candidate.defaultUnit)
+                    } else {
+                        recovery = null
+                        error = if (restored.isFailure) "恢复失败：本机数据库写入异常，请检查同步状态"
+                            else "恢复失败：商品状态已变化或身份异常，请重新核对"
+                    }
+                } else {
+                    val result = runCatching { db.fruitAddMatch(name) }
+                    if (result.isFailure) {
+                        error = "保存失败：无法读取本机商品资料"
+                    } else {
+                        val existing = result.getOrNull()
+                        if (existing != null) {
+                            if (existing.enabled == 1 && existing.deleted == 0) {
+                                error = "保存失败：商品名称已存在"
+                            } else if (existing.name == "总价" || existing.syncId.isBlank()) {
+                                error = "保存失败：原商品身份异常，请检查同步状态"
+                            } else {
+                                recovery = existing
+                            }
+                        } else {
+                            val saved = runCatching { db.addFruit(name, unit) }
+                            val id = saved.getOrDefault(-1L)
+                            if (id > 0) onSaved(id, name.trim(), unit)
+                            else error = "保存失败：本机写入失败或商品状态已变化，请重新核对"
+                        }
+                    }
+                }
+            }) { Text(if (candidate == null) "保存" else "确认恢复") }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (candidate != null) { recovery = null; error = "" } else onDismiss() }) {
+                Text(if (candidate == null) "取消" else "返回")
+            }
+        }
     )
 }
 

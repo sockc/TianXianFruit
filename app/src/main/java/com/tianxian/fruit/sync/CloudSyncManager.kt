@@ -3,6 +3,7 @@ package com.tianxian.fruit.sync
 import android.content.Context
 import com.tianxian.fruit.BuildConfig
 import com.tianxian.fruit.data.AppDatabase
+import com.tianxian.fruit.data.MasterRecordIdentity
 import com.tianxian.fruit.data.SyncChangeRecord
 import com.tianxian.fruit.data.SyncConflictRecord
 import com.tianxian.fruit.data.StoreDailyRecoveryPolicy
@@ -1532,7 +1533,8 @@ class CloudSyncManager(
             db = db,
             book = book,
             cloudBook = cloudBook,
-            conflict = conflict
+            conflict = conflict,
+            explicitFruitRestore = true
         )
 
         return syncCurrentBook(
@@ -1566,7 +1568,8 @@ class CloudSyncManager(
                 db = db,
                 book = book,
                 cloudBook = cloudBook,
-                conflict = conflict
+                conflict = conflict,
+                explicitFruitRestore = conflicts.size == 1
             )
         }
 
@@ -1581,7 +1584,8 @@ class CloudSyncManager(
         db: AppDatabase,
         book: LedgerBook,
         cloudBook: CloudBookInfo,
-        conflict: SyncConflictRecord
+        conflict: SyncConflictRecord,
+        explicitFruitRestore: Boolean = false
     ) {
         val conflictChange =
             SyncChangeRecord(
@@ -1617,6 +1621,47 @@ class CloudSyncManager(
         val operation = snapshot.change.operation
         if (!canPushChange(cloudBook, snapshot.change)) {
             throw CloudApiException(403, "当前账号没有修改该业务数据的权限")
+        }
+        val cloudPayload = conflictPayload(conflict.serverPayload)
+        if (conflict.tableName == "fruit" && operation == "UPSERT" &&
+            localPayload.optInt("deleted", -1) == 0 && localPayload.optInt("enabled", -1) == 1 &&
+            (conflict.serverDeleted || cloudPayload.optInt("enabled", -1) == 0)) {
+            check(explicitFruitRestore && conflict.manualRequired) { "商品恢复需单独确认" }
+            val pk = MasterRecordIdentity.exactWireId(localPayload.opt("id"))
+            val name = localPayload.optString("name")
+            check(pk != null && pk > 0 && pk == MasterRecordIdentity.exactWireId(cloudPayload.opt("id")) &&
+                name.isNotBlank() && name == cloudPayload.optString("name") &&
+                name != "总价" && conflict.recordSyncId == localPayload.optString("sync_id") &&
+                conflict.recordSyncId == cloudPayload.optString("sync_id")) { "商品恢复身份不一致，请核对" }
+            val device = serverDeviceId(current)
+            val operationId = java.util.UUID.nameUUIDFromBytes(
+                ("fruit-restore-v94|" + book.id + "|" + device + "|" + conflict.recordSyncId +
+                    "|" + conflict.serverVersion).toByteArray(Charsets.UTF_8)).toString()
+            val result = try {
+                requestJson(current.baseUrl, "POST", "/api/v1/sync/fruit-restore-v94",
+                    JSONObject().apply {
+                        put("book_id",book.id); put("device_id",device); put("operation_id",operationId)
+                        put("sync_id",conflict.recordSyncId); put("fruit_id",pk); put("name",name)
+                        put("expected_row_version",conflict.serverVersion)
+                    }, current.token) as JSONObject
+            } catch (error: CloudApiException) {
+                if (error.statusCode == 404 || error.statusCode == 405)
+                    throw CloudApiException(error.statusCode, "服务器尚不支持商品恢复 V94；本机资料及队列已保留")
+                throw error
+            }
+            val accepted = result.getJSONObject("payload")
+            check(result.optString("status") in setOf("committed","already_committed") &&
+                result.optString("feature") == "fruit_restore_v94" &&
+                result.optString("operation_id") == operationId && result.optString("book_id") == book.id &&
+                result.optString("sync_id") == conflict.recordSyncId &&
+                result.optLong("row_version") == nextVersion && accepted.optLong("row_version") == nextVersion &&
+                accepted.optString("sync_id") == conflict.recordSyncId &&
+                MasterRecordIdentity.exactWireId(accepted.opt("id")) == pk && accepted.optString("name") == name &&
+                accepted.optInt("enabled",-1) == 1 && accepted.optInt("deleted",-1) == 0) {
+                "云端恢复回执不完整，本机资料及队列保留"
+            }
+            db.completeFruitRestore(conflict,nextVersion,accepted,snapshot)
+            return
         }
         // The envelope and payload must represent the same server version.
         localPayload.put("row_version", nextVersion)
@@ -2475,6 +2520,91 @@ class CloudSyncManager(
         }?.change }
     }
 
+    private data class MasterPlanIsolation(val detail: String, val candidates: List<SyncChangeRecord>)
+
+    /** Known invalid master references are held by exact plan-item identity.
+     * Only proven independent, still-pending plan writes enter this lane.
+     * The original rejected rows, all ordinary pulls and formal writes stay held.
+     */
+    private fun masterPlanIsolation(db: AppDatabase, blockedTables: Set<String>,
+                                    allowed: Set<Pair<String,String>>): MasterPlanIsolation? {
+        val policy = PendingMasterIsolationPolicy
+        val inspected = SharedPurchaseIsolationPolicy.inspectedTables
+        if (db.getPendingSyncChangeCount(setOf("purchase_plan_item","purchase_collaboration")) == 0) return null
+        val operations = inspected.flatMap { listOf(it to "UPSERT",it to "DELETE") }.toSet()
+        val pending = db.getPendingSyncChangesExcludingTables(emptySet(),101,operations)
+        val refs = pending.associate { c ->
+            (c.tableName to c.recordSyncId) to db.pendingPlanMasterReference(c.tableName,c.recordSyncId)
+        }
+        val problems = refs.values.mapNotNull { it?.problem?.let { p -> "${it.date} $p" } }.distinct()
+        if (problems.isEmpty()) return null
+        val detail = "基础资料：" + problems.take(3).joinToString("；") +
+            (if (problems.size > 3) " 等${problems.size}项" else "") +
+            "，请修改商品或取消待采购；异常原记录保留"
+        if (pending.size > 100 || blockedTables.any { it in inspected } ||
+            db.getPendingSyncChangeCount(SharedPurchaseIsolationPolicy.masterTables) != 0 ||
+            db.getSyncConflictCount() != 0) return MasterPlanIsolation(detail,emptyList())
+        val snapshots = pending.map { db.getSyncUploadSnapshot(it) ?: return MasterPlanIsolation(detail,emptyList()) }
+        val rows = snapshots.map { s ->
+            val c = s.change
+            val reference = refs[c.tableName to c.recordSyncId]
+            PendingMasterIsolationPolicy.Row(c.tableName,c.recordSyncId,db.sharedIsolationDate(c.tableName,c.recordSyncId),
+                reference?.group,reference?.problem != null,
+                (c.tableName to c.operation) in allowed && isPendingPurchaseSnapshot(s) &&
+                    (c.tableName == "purchase_plan" || reference != null))
+        }
+        val chosen = policy.select(rows)
+        return MasterPlanIsolation(detail,chosen.mapNotNull { r -> snapshots.singleOrNull {
+            it.change.tableName==r.table && it.change.recordSyncId==r.id
+        }?.change })
+    }
+
+    /** Exact reference rejection only; read-only bounded scan, no partial apply. */
+    private fun cloudPendingMasterProblem(current: CloudSession,db: AppDatabase,book: LedgerBook,
+                                         error: CloudApiException,batch: List<SyncChangeRecord>): String? {
+        if (error.statusCode != 409 ||
+            !error.message.orEmpty().contains("新增业务不能引用已删除或停用的资料，请核对商品或营业位置") ||
+            batch.isEmpty() || batch.any { it.tableName != "purchase_plan_item" || it.operation != "UPSERT" })
+            return null
+        return runCatching {
+            val refs = batch.mapNotNull { db.pendingPlanMasterReference(it.tableName,it.recordSyncId) }
+                .filter { it.fruitId > 0 && it.fruitSyncId.isNotBlank() && it.fruitVersion > 0 }
+            if (refs.isEmpty()) return@runCatching null
+            val ids = refs.map { it.fruitSyncId }.toSet()
+            val latest = mutableMapOf<String,PullEvent>()
+            var cursor = db.getServerCursor()
+            var complete = false
+            for (page in 0 until 4) {
+                if (session() != current) return@runCatching null
+                val pull = pullBatch(current,book,cursor)
+                for (event in pull.events) {
+                    if (event.tableName != "fruit" || event.syncId !in ids) continue
+                    val prior = latest[event.syncId]
+                    if (prior == null || prior.rowVersion < event.rowVersion) latest[event.syncId] = event
+                }
+                if (!pull.hasMore) { complete = true; break }
+                if (pull.nextCursor <= cursor) return@runCatching null
+                cursor = pull.nextCursor
+            }
+            if (!complete || session() != current) return@runCatching null
+            val problems = refs.mapNotNull { ref ->
+                val event = latest[ref.fruitSyncId] ?: return@mapNotNull null
+                if (event.rowVersion <= ref.fruitVersion || event.payload.optLong("id",-1L) != ref.fruitId)
+                    return@mapNotNull null
+                val status = when {
+                    event.operation == "DELETE" -> "已删除"
+                    event.operation == "UPSERT" && event.payload.optInt("deleted",-1) == 1 -> "已删除"
+                    event.operation == "UPSERT" && event.payload.optInt("deleted",-1) == 0 &&
+                        event.payload.optInt("enabled",-1) == 0 -> "已停用"
+                    else -> null
+                } ?: return@mapNotNull null
+                "${ref.date} ${ref.fruitName} 云端$status"
+            }.distinct()
+            if (problems.isEmpty()) null else "基础资料：" + problems.take(3).joinToString("；") +
+                "，本机状态落后，请更换有效商品或取消待采购；未改动云端资料"
+        }.getOrNull()
+    }
+
     // The rejected link and existing order tombstone are retained as one
     // proof; each recovery is re-read before dispatch, never synthesized.
     private data class SharedDeleteProof(
@@ -2800,6 +2930,7 @@ class CloudSyncManager(
             db.getManualSyncConflictCount()
         val blockedTables = linkedSetOf<String>()
         var sharedCollisionDeferred = false
+        var masterDeferredDetail: String? = null
         var isolationDatesKnown = true
         val heldSharedDates = linkedSetOf<String>()
         val allowedOperations = db.getSyncableTableNames().flatMap { table ->
@@ -2810,6 +2941,20 @@ class CloudSyncManager(
         }.toSet()
 
         if (canEdit && conflictCount == 0) {
+            val master = masterPlanIsolation(db,blockedTables,allowedOperations)
+            if (master != null) {
+                masterDeferredDetail = master.detail
+                sharedCollisionDeferred = true
+                setTableSyncError(book.id,"purchase_plan_item",master.detail)
+                setTableSyncError(book.id,"purchase_collaboration",master.detail)
+            } else {
+                // Only remove our own stale local diagnostics. Other server errors
+                // remain until their normal successful table acknowledgement.
+                for (table in listOf("purchase_plan_item","purchase_collaboration")) {
+                    if (getTableSyncError(book.id,table).startsWith("基础资料："))
+                        clearTableSyncError(book.id,table)
+                }
+            }
             var priorityRounds = if (purchasePriority) 6 else 0
             val attemptedRecoveryLinks = linkedSetOf<String>()
             var recoveryRounds = 0
@@ -2823,8 +2968,9 @@ class CloudSyncManager(
                 val proof = sharedDeleteRecovery.firstOrNull()
                 if (proof != null) sharedDeleteRecovery = sharedDeleteRecovery.drop(1)
                 val isSharedDeleteRecovery = proof != null
-                val isolatedPlanOnly = sharedCollisionDeferred && !isSharedDeleteRecovery
-                if (isolatedPlanOnly && isolationBatches++ >= SharedPurchaseIsolationPolicy.maxIsolationBatches) break
+                val masterPlanOnly = masterDeferredDetail != null
+                val isolatedPlanOnly = sharedCollisionDeferred && !isSharedDeleteRecovery && !masterPlanOnly
+                if ((isolatedPlanOnly || masterPlanOnly) && isolationBatches++ >= SharedPurchaseIsolationPolicy.maxIsolationBatches) break
                 val recoveryBatch = if (proof == null) emptyList() else {
                     if (recoveryDispatches >= SharedRecoveryOrderPolicy.maxDispatches) {
                         sharedCollisionDeferred = true
@@ -2851,14 +2997,16 @@ class CloudSyncManager(
                     recoveryDispatches++
                     listOf(proof.order)
                 }
-                val priorityBatch = if (!isolatedPlanOnly && !isSharedDeleteRecovery && priorityRounds > 0) {
+                val priorityBatch = if (!masterPlanOnly && !isolatedPlanOnly && !isSharedDeleteRecovery && priorityRounds > 0) {
                     priorityRounds--
                     pendingPurchasePriorityBatch(db, blockedTables, allowedOperations)
                 } else emptyList()
                 val isPriorityBatch = priorityBatch.isNotEmpty()
                 if (!isPriorityBatch) priorityRounds = 0
                 val pending =
-                    if (isolatedPlanOnly) {
+                    if (masterPlanOnly) {
+                        masterPlanIsolation(db,blockedTables,allowedOperations)?.candidates.orEmpty()
+                    } else if (isolatedPlanOnly) {
                         if (isolationDatesKnown) independentPendingPlanBatch(db,heldSharedDates,blockedTables,allowedOperations)
                         else emptyList()
                     } else if (isSharedDeleteRecovery) recoveryBatch
@@ -2890,7 +3038,7 @@ class CloudSyncManager(
 
                 // Before legacy purchase writes, look for complete independent
                 // orders (including other eligible orders beyond the current row).
-                val tryAtomic = !isolatedPlanOnly && !isSharedDeleteRecovery &&
+                val tryAtomic = !masterPlanOnly && !isolatedPlanOnly && !isSharedDeleteRecovery &&
                     (allowedPending.any { it.tableName in AtomicPurchaseV92Policy.tables } ||
                         db.getPendingSyncChangeCount(setOf("purchase_order")) > 0) && atomicEnabled()
                 if (tryAtomic) {
@@ -2924,6 +3072,7 @@ class CloudSyncManager(
                             pendingPlanOnly = isPriorityBatch,
                             sharedDeleteOnly = isSharedDeleteRecovery,
                             independentHeldDates = if (isolatedPlanOnly) heldSharedDates.toSet() else null,
+                            masterPlanOnly = masterPlanOnly,
                             atomicUsername = current.username.takeIf { tryAtomic }
                         ).also {
                             if (!sharedCollisionDeferred) clearTableSyncError(
@@ -2934,6 +3083,25 @@ class CloudSyncManager(
                     } catch (
                         error: Throwable
                     ) {
+                        if (!masterPlanOnly && !isolatedPlanOnly && !isSharedDeleteRecovery &&
+                            error is CloudApiException && tableName == "purchase_plan_item") {
+                            val cloudProblem = cloudPendingMasterProblem(current,db,book,error,tableBatch)
+                            if (cloudProblem != null) {
+                                masterDeferredDetail = cloudProblem
+                                sharedCollisionDeferred = true
+                                setTableSyncError(book.id,"purchase_plan_item",cloudProblem)
+                                setTableSyncError(book.id,"purchase_collaboration",cloudProblem)
+                                break
+                            }
+                        }
+                        if (masterPlanOnly && error is CloudApiException && error.statusCode == 409) {
+                            // Cloud-only identity differences cannot be safely attributed
+                            // to another local group. Do not guess or bypass the server.
+                            val detail = masterDeferredDetail.orEmpty() + "；另有云端校验拒绝，请核对"
+                            masterDeferredDetail = detail
+                            setTableSyncError(book.id,tableName,detail)
+                            break
+                        }
                         if (error is CloudApiException &&
                             SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
                         ) {
@@ -3053,7 +3221,7 @@ class CloudSyncManager(
                         .isNotEmpty()
                 ) {
                     db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
-                    if (!isolatedPlanOnly) autoResolveStoredConflicts(
+                    if (!isolatedPlanOnly && !masterPlanOnly) autoResolveStoredConflicts(
                         current = current,
                         db = db,
                         book = book,
@@ -3070,7 +3238,7 @@ class CloudSyncManager(
                     setTableSyncError(book.id, tableName, SharedPurchaseCollisionPolicy.userMessage)
                     continue
                 }
-                if (isolatedPlanOnly && pushResult.selectionChanged) break
+                if ((isolatedPlanOnly || masterPlanOnly) && pushResult.selectionChanged) break
                 if (conflictCount > 0) {
                     break
                 }
@@ -3194,7 +3362,7 @@ class CloudSyncManager(
                     lastSyncAt = now
                 )
         } else if (sharedCollisionDeferred) {
-            db.setLastCloudSync(db.getLastCloudSyncAt(), SharedPurchaseCollisionPolicy.userMessage)
+            db.setLastCloudSync(db.getLastCloudSyncAt(), masterDeferredDetail ?: SharedPurchaseCollisionPolicy.userMessage)
         } else if (
             storeDailyBackfill.unresolved >
             0
@@ -3221,6 +3389,9 @@ class CloudSyncManager(
 
         val message =
             when {
+                masterDeferredDetail != null ->
+                    "部分同步：上传 ${uploadedCount} 条；$masterDeferredDetail；正式采购、库存、营业及结算写入保留本机。"
+
                 sharedCollisionDeferred ->
                     "部分同步：上传 ${uploadedCount} 条；共享采购仍待核对，关联采购、库存、营业及结算写入保留本机。"
 
@@ -4131,6 +4302,7 @@ class CloudSyncManager(
         pendingPlanOnly: Boolean = false,
         sharedDeleteOnly: Boolean = false,
         independentHeldDates: Set<String>? = null,
+        masterPlanOnly: Boolean = false,
         atomicUsername: String? = null
     ): PushBatchResult {
         check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执未确认，禁止普通分表上传" }
@@ -4168,6 +4340,21 @@ class CloudSyncManager(
                     Triple(c.tableName,c.recordSyncId,c.rowVersion) !in identities ||
                     pending.none { it.recordSyncId == c.recordSyncId && it.rowVersion == c.rowVersion }
             }) return PushBatchResult(emptyList(),emptyList(),selectionChanged = true)
+        }
+
+        if (masterPlanOnly) {
+            val allowed = PendingMasterIsolationPolicy.planTables.mapNotNull { table ->
+                val candidate = SyncChangeRecord(0L,table,"","UPSERT",0L,"",0L)
+                if (canPushChange(cloudBook,candidate)) table to "UPSERT" else null
+            }.toSet()
+            val current = masterPlanIsolation(db,emptySet(),allowed)?.candidates.orEmpty()
+            val exact = current.map { Triple(it.tableName,it.recordSyncId,it.rowVersion) }.toSet()
+            if (snapshots.size != pending.size || snapshots.any { s ->
+                val c = s.change
+                !isPendingPurchaseSnapshot(s) ||
+                    Triple(c.tableName,c.recordSyncId,c.rowVersion) !in exact ||
+                    pending.none { it.tableName==c.tableName && it.recordSyncId==c.recordSyncId && it.rowVersion==c.rowVersion }
+            }) return PushBatchResult(emptyList(),emptyList(),selectionChanged=true)
         }
 
         // Recheck the latest snapshot; a concurrent local undo must never

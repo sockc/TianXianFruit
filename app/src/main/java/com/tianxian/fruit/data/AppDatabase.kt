@@ -62,7 +62,8 @@ data class PurchaseLineInput(
     val unit: String,
     val quantity: Double,
     val totalCost: Double,
-    val unitWeightJin: Double = 0.0
+    val unitWeightJin: Double = 0.0,
+    val historicalItemId: Long? = null
 )
 
 data class PurchaseOrderRecord(
@@ -4490,6 +4491,40 @@ class AppDatabase(
 
     /** Resolve business day from the actual local row/parent, including a
      * queued tombstone. Never infer from changed_at or a name. */
+    internal data class PendingPlanMasterReference(val group: String, val date: String, val problem: String?,
+        val fruitId: Long, val fruitSyncId: String, val fruitVersion: Long, val fruitName: String)
+
+    /** Resolve only the original live, uncompleted plan item's identity.
+     * This is read-only and never changes a master, queue row or cloud cursor.
+     */
+    internal fun pendingPlanMasterReference(table: String, sid: String): PendingPlanMasterReference? {
+        val source = when (table) {
+            "purchase_plan_item" -> "purchase_plan_item i JOIN purchase_plan p ON p.id=i.plan_id"
+            "purchase_collaboration" -> "purchase_collaboration c JOIN purchase_plan_item i ON i.sync_id=c.plan_item_sync_id JOIN purchase_plan p ON p.id=i.plan_id"
+            else -> return null
+        }
+        val predicate = if (table == "purchase_plan_item") "i.sync_id=?" else
+            "c.sync_id=? AND c.deleted=0 AND COALESCE(c.purchase_order_sync_id,'')='' AND c.completed_at=0 AND c.actual_quantity=0 AND c.actual_amount=0"
+        return readableDatabase.rawQuery(
+            "SELECT i.sync_id,p.plan_date,i.fruit_name,f.id,f.enabled,f.deleted,f.sync_id,f.row_version,i.fruit_id FROM $source " +
+                "LEFT JOIN fruit f ON f.id=i.fruit_id WHERE $predicate AND i.status=0 AND i.deleted=0 AND p.deleted=0 LIMIT 2",
+            arrayOf(sid)
+        ).use { c ->
+            if (!c.moveToFirst()) null else {
+                val name = c.getString(2)
+                val issue = when {
+                    c.isNull(3) -> "$name 商品资料不存在"
+                    c.isNull(5) || c.getInt(5) != 0 -> "$name 已删除"
+                    c.isNull(4) || c.getInt(4) != 1 -> "$name 已停用"
+                    else -> null
+                }
+                val row = PendingPlanMasterReference(c.getString(0),c.getString(1),issue,
+                    c.getLong(8),if (c.isNull(6)) "" else c.getString(6),c.getLong(7),name)
+                if (c.moveToNext()) null else row
+            }
+        }
+    }
+
     internal fun sharedIsolationDate(table: String, syncId: String): String? {
         val query = when (table) {
             "purchase_plan" -> "SELECT plan_date FROM purchase_plan WHERE sync_id=?"
@@ -4922,6 +4957,57 @@ class AppDatabase(
             }
             db.delete("sync_conflict", "table_name=? AND record_sync_id=?",
                 arrayOf(conflict.tableName, conflict.recordSyncId))
+            setRemoteApply(db, false)
+            db.setTransactionSuccessful()
+        } finally {
+            runCatching { setRemoteApply(db, false) }
+            db.endTransaction()
+        }
+    }
+
+    // V94 receipt acknowledges only the selected fruit, never the pull cursor.
+    // Preserve any local business edits made before/during the request by rebasing
+    // them onto the acknowledged server version instead of overwriting local data.
+    internal fun completeFruitRestore(
+        conflict: SyncConflictRecord,
+        acceptedVersion: Long,
+        serverPayload: JSONObject,
+        snapshot: SyncUploadSnapshot
+    ) {
+        require(conflict.tableName == "fruit" && acceptedVersion == conflict.serverVersion + 1)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = getSyncPayload("fruit", conflict.recordSyncId)
+                ?: error("商品已不存在，恢复回执需重新核对")
+            check(MasterRecordIdentity.exactWireId(current.opt("id")) ==
+                MasterRecordIdentity.exactWireId(serverPayload.opt("id"))) { "商品恢复回执身份不一致" }
+            val metadata = setOf("row_version", "updated_at", "modified_by", "sync_status")
+            val localKeys = current.keys().asSequence().toSet() - metadata
+            val serverKeys = serverPayload.keys().asSequence().toSet() - metadata
+            val changed = (localKeys + serverKeys).any {
+                current.opt(it)?.toString() != serverPayload.opt(it)?.toString()
+            } || current.optLong("row_version") != snapshot.change.rowVersion
+            val nextVersion = if (changed) acceptedVersion + 1 else acceptedVersion
+            val now = maxOf(System.currentTimeMillis(), serverPayload.optLong("updated_at"))
+            setRemoteApply(db, true)
+            check(db.update("fruit", ContentValues().apply {
+                put("row_version", nextVersion)
+                put("modified_by", if (changed) deviceId else serverPayload.optString("modified_by"))
+                put("updated_at", if (changed) now else serverPayload.optLong("updated_at"))
+                put("sync_status", if (changed) 2 else 0)
+            }, "sync_id=?", arrayOf(conflict.recordSyncId)) == 1)
+            snapshot.localChangeIds.forEach { id ->
+                db.execSQL("UPDATE sync_change_log SET uploaded=1 WHERE id=?", arrayOf(id))
+            }
+            if (changed) {
+                val operation = if (current.optInt("deleted") == 1) "DELETE" else "UPSERT"
+                db.execSQL("UPDATE sync_change_log SET row_version=?,operation=? WHERE table_name='fruit' AND record_sync_id=? AND uploaded=0",
+                    arrayOf<Any>(nextVersion,operation,conflict.recordSyncId))
+                db.execSQL("INSERT INTO sync_change_log(table_name,record_sync_id,operation,row_version,device_id,changed_at,uploaded) VALUES('fruit',?,?,?,?,?,0)",
+                    arrayOf<Any>(conflict.recordSyncId,operation,nextVersion,deviceId,now))
+            }
+            db.delete("sync_conflict", "table_name='fruit' AND record_sync_id=?", arrayOf(conflict.recordSyncId))
             setRemoteApply(db, false)
             db.setTransactionSuccessful()
         } finally {
@@ -6006,7 +6092,7 @@ class AppDatabase(
     private fun ensureTotalProduct(db: SQLiteDatabase) {
         val existing =
             db.rawQuery(
-                "SELECT id,enabled FROM fruit WHERE name=? LIMIT 1",
+                "SELECT id,enabled FROM fruit WHERE name=? AND deleted=0 LIMIT 1",
                 arrayOf("总价")
             ).use { c ->
                 if (c.moveToFirst()) {
@@ -6037,7 +6123,7 @@ class AppDatabase(
                     put("sync_status", 2)
                     put("updated_at", System.currentTimeMillis())
                 },
-                "id=?",
+                "id=? AND deleted=0",
                 arrayOf(existing.first.toString())
             )
         }
@@ -6085,9 +6171,27 @@ class AppDatabase(
         }
     }
 
+    /** New procurement can only use a live, enabled, exact local master.
+     * Historical snapshots retain their original product ID and display name.
+     */
+    internal fun activePurchaseFruit(db: SQLiteDatabase, fruit: FruitOption): Boolean =
+        db.rawQuery("SELECT 1 FROM fruit WHERE id=? AND name=? AND enabled=1 AND deleted=0 LIMIT 1",
+            arrayOf(fruit.id.toString(),fruit.name)).use { it.moveToFirst() }
+
+    fun purchaseFruitProblem(fruitId: Long): String? =
+        readableDatabase.rawQuery("SELECT name,enabled,deleted FROM fruit WHERE id=? LIMIT 1",
+            arrayOf(fruitId.toString())).use { c ->
+            if (!c.moveToFirst()) "商品不存在，请重新选择"
+            else when {
+                c.int("deleted") != 0 -> "${c.str("name")} 已删除，请更换商品或取消待采购"
+                c.int("enabled") != 1 -> "${c.str("name")} 已停用，请更换商品或取消待采购"
+                else -> null
+            }
+        }
+
     fun getFruits(): List<FruitOption> = readableDatabase.rawQuery(
         "SELECT id,name,default_unit FROM fruit " +
-            "WHERE enabled=1 " +
+            "WHERE enabled=1 AND deleted=0 " +
             "ORDER BY sort_order ASC,id ASC",
         null
     ).use { c ->
@@ -6104,81 +6208,93 @@ class AppDatabase(
         }
     }
 
+    data class FruitAddMatch(
+        val id: Long,
+        val name: String,
+        val defaultUnit: String,
+        val enabled: Int,
+        val deleted: Int,
+        val syncId: String,
+        val rowVersion: Long
+    )
+
+    private fun fruitAddMatch(db: SQLiteDatabase, name: String): FruitAddMatch? =
+        db.rawQuery(
+            "SELECT id,name,default_unit,enabled,deleted,sync_id,row_version FROM fruit WHERE name=? LIMIT 1",
+            arrayOf(name.trim())
+        ).use { c ->
+            if (!c.moveToFirst()) null else FruitAddMatch(
+                c.long("id"), c.str("name"), c.str("default_unit"), c.int("enabled"),
+                c.int("deleted"), c.str("sync_id"), c.long("row_version")
+            )
+        }
+
+    fun fruitAddMatch(name: String): FruitAddMatch? = fruitAddMatch(readableDatabase, name)
+
     fun addFruit(name: String, defaultUnit: String): Long {
         val clean = name.trim()
         if (clean.isBlank()) return -1
-
-        val existing = readableDatabase.rawQuery(
-            "SELECT id,enabled FROM fruit WHERE name=? LIMIT 1",
-            arrayOf(clean)
-        ).use { c ->
-            if (c.moveToFirst()) c.long("id") to c.int("enabled") else null
-        }
-
-        if (existing != null) {
-            val id = existing.first
-
-            val nextOrder =
-                readableDatabase.rawQuery(
-                    "SELECT COALESCE(MAX(sort_order),0)+1 AS n " +
-                        "FROM fruit WHERE enabled=1",
-                    null
-                ).use {
-                    c ->
-                    if (c.moveToFirst()) {
-                        c.long("n")
-                    } else {
-                        1L
-                    }
-                }
-
-            writableDatabase.update(
-                "fruit",
-                ContentValues().apply {
-                    put("enabled", 1)
-                    put("default_unit", defaultUnit)
-                    put(
-                        "sort_order",
-                        nextOrder
-                    )
-                    put("sync_status", 2)
-                    put("updated_at", System.currentTimeMillis())
-                },
-                "id=?",
-                arrayOf(id.toString())
-            )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // A same-name row owns the name even if it is hidden. Never overwrite it here.
+            if (fruitAddMatch(db, clean) != null) return -1
+            val nextOrder = db.rawQuery(
+                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit", null
+            ).use { c -> if (c.moveToFirst()) c.long("n") else 1L }
+            val id = insertNewMasterRow(db, "fruit", baseSyncValues().apply {
+                put("name", clean)
+                put("default_unit", defaultUnit)
+                put("enabled", 1)
+                put("sort_order", nextOrder)
+            })
+            if (id <= 0) return -1
+            db.setTransactionSuccessful()
             return id
+        } finally {
+            db.endTransaction()
         }
+    }
 
-        val nextOrder =
-            readableDatabase.rawQuery(
-                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit",
+    // Only called after explicit confirmation. Preserve UUID, numeric ID, unit and history.
+    // Recheck the exact snapshot in the write transaction; never overwrite a newer cloud row.
+    fun restoreFruitForAdd(expected: FruitAddMatch): Boolean {
+        if (expected.name == "总价" || expected.syncId.isBlank() ||
+            (expected.deleted == 0 && expected.enabled == 1)) return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = fruitAddMatch(db, expected.name)
+            if (current != expected) return false
+            val nextOrder = db.rawQuery(
+                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit WHERE enabled=1 AND deleted=0",
                 null
-            ).use {
-                c ->
-                if (c.moveToFirst()) {
-                    c.long("n")
-                } else {
-                    1L
-                }
-            }
-
-        return insertNewMasterRow(writableDatabase, "fruit", baseSyncValues().apply {
-            put("name", clean)
-            put("default_unit", defaultUnit)
-            put("enabled", 1)
-            put("sort_order", nextOrder)
-        })
+            ).use { c -> if (c.moveToFirst()) c.long("n") else 1L }
+            val changed = db.update("fruit", ContentValues().apply {
+                put("enabled", 1)
+                put("deleted", 0)
+                put("sort_order", nextOrder)
+                put("sync_status", 2)
+                put("updated_at", System.currentTimeMillis())
+            }, "id=? AND sync_id=? AND row_version=? AND name=? AND enabled=? AND deleted=?",
+                arrayOf(expected.id.toString(), expected.syncId, expected.rowVersion.toString(),
+                    expected.name, expected.enabled.toString(), expected.deleted.toString()))
+            if (changed != 1) return false
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun getAllFruits(includeDisabled: Boolean = false): List<FruitOption> =
         readableDatabase.rawQuery(
             if (includeDisabled)
-                "SELECT id,name,default_unit FROM fruit " +
+                "SELECT id,name,default_unit FROM fruit WHERE deleted=0 " +
                     "ORDER BY enabled DESC,sort_order ASC,id ASC"
             else
                 "SELECT id,name,default_unit FROM fruit " +
-                    "WHERE enabled=1 " +
+                    "WHERE enabled=1 AND deleted=0 " +
                     "ORDER BY sort_order ASC,id ASC",
             null
         ).use { c ->
@@ -6190,7 +6306,7 @@ class AppDatabase(
         }
 
     fun getFruitAdminRecords(): List<FruitAdminRecord> = readableDatabase.rawQuery(
-        "SELECT id,name,default_unit,enabled FROM fruit " +
+        "SELECT id,name,default_unit,enabled FROM fruit WHERE deleted=0 " +
             "ORDER BY enabled DESC,sort_order ASC,id ASC",
         null
     ).use { c ->
@@ -6243,7 +6359,7 @@ class AppDatabase(
                             now
                         )
                     },
-                    "id=?",
+                    "id=? AND deleted=0",
                     arrayOf(
                         id.toString()
                     )
@@ -6262,7 +6378,7 @@ class AppDatabase(
         if (clean.isBlank()) return false
         val currentName =
             readableDatabase.rawQuery(
-                "SELECT name FROM fruit WHERE id=? LIMIT 1",
+                "SELECT name FROM fruit WHERE id=? AND deleted=0 LIMIT 1",
                 arrayOf(id.toString())
             ).use { c -> if (c.moveToFirst()) c.str("name") else "" }
         if (currentName == "总价" && clean != "总价") return false
@@ -6275,7 +6391,7 @@ class AppDatabase(
                 put("updated_at", System.currentTimeMillis())
                 put("sync_status", 2)
             },
-            "id=?",
+            "id=? AND deleted=0",
             arrayOf(id.toString())
         ) > 0
     }
@@ -6295,7 +6411,9 @@ class AppDatabase(
                 put("sync_status", 2)
                 put("updated_at", System.currentTimeMillis())
             },
-            "id=?",
+            "id=? AND deleted=0 AND NOT EXISTS (" +
+                "SELECT 1 FROM purchase_plan_item i JOIN purchase_plan p ON p.id=i.plan_id " +
+                "WHERE i.fruit_id=fruit.id AND i.status=0 AND i.deleted=0 AND p.deleted=0)",
             arrayOf(id.toString())
         ) > 0
     }
@@ -6306,7 +6424,7 @@ class AppDatabase(
         val nextOrder =
             readableDatabase.rawQuery(
                 "SELECT COALESCE(MAX(sort_order),0)+1 AS n " +
-                    "FROM fruit WHERE enabled=1",
+                    "FROM fruit WHERE enabled=1 AND deleted=0",
                 null
             ).use {
                 c ->
@@ -6328,7 +6446,7 @@ class AppDatabase(
                 put("sync_status", 2)
                 put("updated_at", System.currentTimeMillis())
             },
-            "id=?",
+            "id=? AND deleted=0",
             arrayOf(id.toString())
         ) > 0
     }
@@ -6844,6 +6962,7 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            if (lines.any { !activePurchaseFruit(db,it.fruit) }) return -1
             val total =
                 lines.sumOf {
                     it.totalCost
@@ -7077,6 +7196,21 @@ class AppDatabase(
         try {
             if (com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(db, id)))
                 return false
+            // A historical protected product may only be corrected in its
+            // original live line, with the exact original product identity.
+            // Never recreate a deleted/stopped product as a new business row.
+            val originals = getPurchaseItems(id).associateBy { it.id }
+            val protectedLines = mutableMapOf<Int,Long>()
+            val retainedIds = mutableSetOf<Long>()
+            for ((index,line) in lines.withIndex()) {
+                if (activePurchaseFruit(db,line.fruit)) continue
+                if (oldDate != date) return false
+                val original = line.historicalItemId?.let { originals[it] } ?: return false
+                if (original.fruitId != line.fruit.id || original.fruitName != line.fruit.name ||
+                    !retainedIds.add(original.id)) return false
+                protectedLines[index] = original.id
+            }
+
             val now =
                 System.currentTimeMillis()
 
@@ -7152,14 +7286,12 @@ class AppDatabase(
                         now
                     )
                 },
-                "order_id=? AND deleted=0",
-                arrayOf(
-                    id.toString()
-                )
+                "order_id=? AND deleted=0" +
+                    if (retainedIds.isEmpty()) "" else " AND id NOT IN(${retainedIds.joinToString(",") { "?" }})",
+                (listOf(id.toString()) + retainedIds.map { it.toString() }).toTypedArray()
             )
 
-            lines.forEach {
-                line ->
+            lines.forEachIndexed { index, line ->
                 val price =
                     if (
                         line.quantity >
@@ -7171,7 +7303,23 @@ class AppDatabase(
                         0.0
                     }
 
-                db.insert(
+                val retained = protectedLines[index]
+                if (retained != null) {
+                    // Leave fruit_id, fruit_name, sync_id and parent unchanged.
+                    val count = db.update("purchase_item",ContentValues().apply {
+                        put("unit",line.unit)
+                        put("quantity",line.quantity)
+                        put("total_cost",line.totalCost)
+                        put("unit_price",price)
+                        put("unit_weight_jin",line.unitWeightJin.coerceAtLeast(0.0))
+                        put("sync_status",2)
+                        put("updated_at",now)
+                    },"id=? AND order_id=? AND deleted=0",
+                        arrayOf(retained.toString(),id.toString()))
+                    if (count != 1) return false
+                    return@forEachIndexed
+                }
+                db.insertOrThrow(
                     "purchase_item",
                     null,
                     baseSyncValues().apply {
@@ -7498,6 +7646,7 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            if (!activePurchaseFruit(db,fruit)) return -1
             val existingPlanId =
                 db.rawQuery(
                     "SELECT id FROM purchase_plan " +
@@ -7935,6 +8084,11 @@ class AppDatabase(
             return -1
         }
 
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+        if (!activePurchaseFruit(db,fruit)) return -1
+        if (buyer != null && getPartnerById(buyer.id) != buyer) return -1
         val existing =
             if (itemId != null) {
                 readableDatabase.rawQuery(
@@ -7977,6 +8131,7 @@ class AppDatabase(
                 null
             }
 
+        if (itemId != null && existing == null) return -1
         val resolvedItemId =
             upsertCollaborationPlanItem(
                 date = date,
@@ -8004,8 +8159,8 @@ class AppDatabase(
                 if (c.moveToFirst()) c.str("sync_id") else ""
             }
 
-        if (planItemSyncId.isNotBlank()) {
-            writableDatabase.update(
+        if (planItemSyncId.isBlank()) return -1
+        val assigned = db.update(
                 "purchase_collaboration",
                 ContentValues().apply {
                     put("buyer_id", buyer?.id ?: 0L)
@@ -8016,9 +8171,10 @@ class AppDatabase(
                 "plan_item_sync_id=? AND deleted=0",
                 arrayOf(planItemSyncId)
             )
-        }
-
+        if (assigned != 1) return -1
+        db.setTransactionSuccessful()
         return resolvedItemId
+        } finally { db.endTransaction() }
     }
 
     /**
@@ -8096,6 +8252,8 @@ class AppDatabase(
         val now =
             System.currentTimeMillis()
 
+        db.beginTransaction()
+        try {
         val item =
             db.rawQuery(
                 "SELECT plan_id,sync_id,status " +
@@ -8126,9 +8284,14 @@ class AppDatabase(
             return false
         }
 
-        db.beginTransaction()
-
-        try {
+            // Recheck under the write lock; never cancel a completed
+            // order through the pending-item path.
+            val linkedCompletion = db.rawQuery(
+                "SELECT 1 FROM purchase_collaboration WHERE plan_item_sync_id=? AND deleted=0 AND " +
+                    "(COALESCE(purchase_order_sync_id,'')<>'' OR completed_at<>0 OR actual_quantity<>0 OR actual_amount<>0) LIMIT 1",
+                arrayOf(item.second)
+            ).use { it.moveToFirst() }
+            if (linkedCompletion) return false
             val changed =
                 db.update(
                     "purchase_plan_item",
@@ -8146,11 +8309,12 @@ class AppDatabase(
                             now
                         )
                     },
-                    "id=?",
+                    "id=? AND deleted=0 AND status=0",
                     arrayOf(
                         itemId.toString()
                     )
                 )
+            if (changed != 1) return false
 
             db.update(
                 "purchase_collaboration",
@@ -8168,7 +8332,7 @@ class AppDatabase(
                         now
                     )
                 },
-                "plan_item_sync_id=?",
+                "plan_item_sync_id=? AND deleted=0",
                 arrayOf(
                     item.second
                 )
@@ -8303,6 +8467,9 @@ class AppDatabase(
                     "当前项目不可完成采购"
                 )
             }
+
+            if (!activePurchaseFruit(db,FruitOption(fruitId,fruitName,unit)))
+                return CollaborationCompleteResult(false,"$fruitName 已删除、停用或身份改变，请先修改待采购")
 
             val orderSyncId =
                 "collab-order-" +
@@ -9287,6 +9454,7 @@ class AppDatabase(
 
         db.beginTransaction()
         try {
+            if (lines.any { !activePurchaseFruit(db,it.fruit) }) return -1
             val existingId = db.rawQuery(
                 "SELECT id FROM purchase_plan WHERE plan_date=? LIMIT 1",
                 arrayOf(date)
@@ -10619,7 +10787,7 @@ class AppDatabase(
             while (c.moveToNext()) { val cid=c.str("catalog_sync_id"); if (cid in ids) profiles[cid]=fruitProfileFromCursor(c) }
         }
         val links = mutableMapOf<String, MutableList<FruitOption>>()
-        readableDatabase.rawQuery("SELECT id,name,default_unit,season_catalog_sync_id FROM fruit WHERE enabled=1 AND COALESCE(season_catalog_sync_id,'')<>'' ORDER BY sort_order,id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id,name,default_unit,season_catalog_sync_id FROM fruit WHERE enabled=1 AND deleted=0 AND COALESCE(season_catalog_sync_id,'')<>'' ORDER BY sort_order,id", null).use { c ->
             while (c.moveToNext()) { val cid=c.str("season_catalog_sync_id"); if (cid in ids) links.getOrPut(cid){mutableListOf()}.add(FruitOption(c.long("id"),c.str("name"),c.str("default_unit"))) }
         }
         return catalogs.map { FruitSeasonOverviewRecord(it, aliases[it.syncId].orEmpty(), regions[it.syncId].orEmpty(), profiles[it.syncId], links[it.syncId].orEmpty()) }
