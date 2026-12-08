@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object SharedPurchaseImportBridge {
     private data class Cached(val at: Long, val capabilities: SimpleSharedPurchaseClient.Capabilities)
     private val cache = ConcurrentHashMap<String,Cached>()
+    private val quietSweeps = SharedImportQuietSweepPolicy()
     private fun scope(session: CloudSession, book: String) =
         MessageDigest.getInstance("SHA-256").digest(
             "${session.baseUrl.trimEnd('/')}|${session.username}|$book".toByteArray(Charsets.UTF_8)
@@ -95,6 +96,8 @@ internal object SharedPurchaseImportBridge {
         }
         if (!caps.automaticImport || !active() || db.getPendingSyncChangeCount() != 0 ||
             db.getManualSyncConflictCount() != 0) return Outcome.NONE
+        val ledgerCursor = db.getServerCursor()
+        if (quietSweeps.shouldDefer(capKey, ledgerCursor, SystemClock.elapsedRealtime())) return Outcome.NONE
         metrics.requests++
         val pref = api.importPreference(book)
         if (!pref.enabled || !pref.automaticAvailable) return Outcome.NONE
@@ -107,6 +110,8 @@ internal object SharedPurchaseImportBridge {
         if (!active()) return Outcome.NONE
         var attempted = 0
         var scopesRead = 0
+        var hadReady = false
+        var skippedScope = false
         fun savePage(after: SimpleSharedPurchaseClient.ImportCursor?) {
             if (!active()) return
             prefs.edit().apply {
@@ -127,12 +132,14 @@ internal object SharedPurchaseImportBridge {
             val candidates = try { api.importCandidates(s.invitationId,book,s.sourceBookId,s.date) }
                 catch (e: CloudApiException) {
                     if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return Outcome.NONE
+                    skippedScope = true
                     // Explicit revoked/forbidden scope: skip for this sweep, not forever.
                     savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
                     continue
                 } catch (_: Exception) { return Outcome.NONE }
             val ready = candidates.filter { it.status in setOf("READY_FOR_IMPORT","READY_FOR_CORRECTION","READY_FOR_RETRACTION") &&
                 it.admissionDigest != null }
+            if (ready.isNotEmpty()) hadReady = true
             if (ready.map { it.orderId }.distinct().size != ready.size) return Outcome.NONE
             val after = prefs.getString("scan:order",null).takeIf { prefs.getString("scan:scope",null)==scopeKey }
             val remaining = SharedImportScanPolicy.remaining(ready.map { it.orderId },after)
@@ -187,6 +194,11 @@ internal object SharedPurchaseImportBridge {
             savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
         }
         savePage(work.next)
+        // Only the last page of a quiet sweep earns a short cooldown. A newer
+        // ordinary cursor or new login immediately bypasses it. Never cache
+        // authority or candidate admission; never persist this timing hint.
+        if (clean() && work.next == null && !hadReady && !skippedScope)
+            quietSweeps.markQuiet(capKey, ledgerCursor, SystemClock.elapsedRealtime())
         return Outcome.NONE
     }
 }

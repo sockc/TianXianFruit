@@ -59,3 +59,24 @@ internal class SharedImportReadbackLimiter(private val cooldownMs: Long = 30_000
     }
     @Synchronized fun clear() = last.clear()
 }
+
+/** Bound repeated empty discovery on an unchanged, authenticated ledger.
+ * Remote changes may precede a local cursor change, so expire promptly even
+ * when the cursor is unchanged. Does not skip source seals or persist state. */
+internal class SharedImportQuietSweepPolicy(private val cooldownMs: Long = 30_000L) {
+    private data class Quiet(val cursor: Long, val at: Long)
+    private val recent = linkedMapOf<String, Quiet>()
+    @Synchronized fun shouldDefer(scope: String, cursor: Long, now: Long): Boolean {
+        val old = recent[scope] ?: return false
+        if (old.cursor != cursor || now < old.at || now - old.at >= cooldownMs) {
+            recent.remove(scope)
+            return false
+        }
+        return true
+    }
+    @Synchronized fun markQuiet(scope: String, cursor: Long, now: Long) {
+        recent.remove(scope)
+        recent[scope] = Quiet(cursor, now)
+        if (recent.size > 32) recent.remove(recent.keys.first())
+    }
+}

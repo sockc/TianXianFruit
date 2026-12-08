@@ -40,6 +40,19 @@ class SharedPurchaseIsolationPolicyTest {
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)
         assertTrue(SharedPurchaseIsolationPolicy.select((1..101).map { row("purchase_plan_item",it.toString(),tomorrow) },setOf(today),false,false).isEmpty())
     }
+    @Test fun quietSweepCooldownExpiresAndNewCursorOrSessionBypassesIt() {
+        val policy = SharedImportQuietSweepPolicy()
+        assertFalse(policy.shouldDefer("a",10,1000))
+        policy.markQuiet("a",10,1000)
+        assertTrue(policy.shouldDefer("a",10,30999))
+        assertFalse(policy.shouldDefer("b",10,2000))
+        assertFalse(policy.shouldDefer("a",10,31000))
+        policy.markQuiet("a",10,32000)
+        assertFalse(policy.shouldDefer("a",11,32001))
+        assertFalse(policy.shouldDefer("a",10,32002))
+        policy.markQuiet("a",11,34000)
+        assertFalse(policy.shouldDefer("a",11,33000))
+    }
     @Test fun uncertainReadbackIsBoundedAndIndependentByBook() {
         val limiter = SharedImportReadbackLimiter()
         assertTrue(limiter.allow("a", 1000))
