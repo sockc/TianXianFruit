@@ -152,12 +152,24 @@ class CloudSyncManager(
     // the new token; explicit logout/account switching clears these aliases.
     private val replacedAccessTokens = linkedSetOf<String>()
 
-    // Read-only shared import scans run outside the ordinary sync monitor.
-    // Financial POSTs still use that monitor and a fresh ordinary-sync ticket.
-    private val sharedImportExecutor = Executors.newSingleThreadExecutor()
-    private val sharedImportQueue = SharedImportDispatchQueue<() -> Unit>()
+    // WorkManager persists only a wakeup. Admission is held in memory and
+    // invalidated by every newer ordinary sync. All map access uses this monitor.
+    private data class SharedImportAdmission(
+        val bookId: String, val cloudBookId: String, val session: CloudSession,
+        val cursor: Long, val scope: String
+    )
+    private val sharedImportAdmissions = mutableMapOf<String, SharedImportAdmission>()
+    private val sharedImportScheduled = mutableSetOf<String>()
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
-    private var sharedImportRunning = false // guarded by sharedImportQueue
+    private fun importRecoveryScope(current: CloudSession, bookId: String) =
+        SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
+            prefs.getString("shared_import_login_epoch_v212", null) ?: "legacy", bookId)
+    @Synchronized
+    private fun clearSharedImportAdmissions() {
+        sharedImportAdmissions.clear()
+        sharedImportScheduled.clear()
+        sharedImportReadbackLimiter.clear()
+    }
 
     private val autoRunning =
         AtomicBoolean(false)
@@ -375,8 +387,7 @@ class CloudSyncManager(
         registerDevice(result)
 
         synchronized(autoQueueLock) { autoQueue.clear() }
-        sharedImportQueue.clear()
-        sharedImportReadbackLimiter.clear()
+        clearSharedImportAdmissions()
         // Never let a newly logged-in account inherit cached
         // OWNER/EDITOR permissions from the previously used account.
         // listCloudBooks() below restores only books this account can access.
@@ -409,6 +420,7 @@ class CloudSyncManager(
                 KEY_SYSTEM_ROLE,
                 result.systemRole
             )
+            .putString("shared_import_login_epoch_v212", java.util.UUID.randomUUID().toString())
             .apply()
 
         // Refresh local permissions immediately. V1.4.7.58 also materializes
@@ -487,8 +499,7 @@ class CloudSyncManager(
 
     fun logout() {
         synchronized(autoQueueLock) { autoQueue.clear() }
-        sharedImportQueue.clear()
-        sharedImportReadbackLimiter.clear()
+        clearSharedImportAdmissions()
         synchronized(renewalLock) {
             replacedAccessTokens.clear()
             refreshTokenStore.clear()
@@ -501,6 +512,7 @@ class CloudSyncManager(
             .remove(KEY_USERNAME)
             .remove(KEY_DISPLAY_NAME)
             .remove(KEY_SYSTEM_ROLE)
+            .remove("shared_import_login_epoch_v212")
             .apply()
     }
 
@@ -1447,11 +1459,7 @@ class CloudSyncManager(
             autoQueue.clear()
             autoExecutor.shutdownNow()
         }
-        synchronized(sharedImportQueue) {
-            sharedImportQueue.clear()
-            sharedImportReadbackLimiter.clear()
-            sharedImportExecutor.shutdownNow()
-        }
+        clearSharedImportAdmissions()
     }
 
     fun resolveConflictUseCloud(
@@ -2515,10 +2523,12 @@ class CloudSyncManager(
         db: AppDatabase,
         book: LedgerBook,
         expectedAutoKey: AutoSyncBookKey?,
-        purchasePriority: Boolean = false
+        purchasePriority: Boolean = false,
+        scheduleSharedImport: Boolean = true,
+        expectedRecoveryScope: String? = null
     ): CloudSyncResult {
         // Even an unsuccessful newer ordinary sync invalidates older admission.
-        sharedImportQueue.invalidate(book.id)
+        sharedImportAdmissions.remove(book.id)
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
         val changedTables = linkedSetOf<String>()
@@ -2526,6 +2536,8 @@ class CloudSyncManager(
         val hadConflicts = db.getSyncConflictCount() > 0
         var fullRefresh = hadConflicts
         val current = requireSession()
+        if (expectedRecoveryScope != null)
+            check(importRecoveryScope(current, book.id) == expectedRecoveryScope) { "后台同步账号已切换" }
         if (expectedAutoKey != null) check(expectedAutoKey == AutoSyncBookKey(current.baseUrl, current.username, book.id)) {
             "自动同步账号或账本已切换，本机修改保留"
         }
@@ -3112,7 +3124,7 @@ class CloudSyncManager(
         if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
             storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0 &&
             db.getManualSyncConflictCount() == 0) {
-            enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor())
+            enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor(), scheduleSharedImport, expectedRecoveryScope)
         }
         return CloudSyncResult(
             uploaded =
@@ -3132,84 +3144,133 @@ class CloudSyncManager(
     }
 
     private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
-        admittedCursor: Long) {
-        synchronized(sharedImportQueue) {
-            if (closed) return
-            sharedImportQueue.offer(book.id) { generation ->
-                {
-                    fun active(): Boolean {
-                        val live = session()
-                        return !closed && !Thread.currentThread().isInterrupted &&
-                            sharedImportQueue.isCurrent(generation) &&
-                            live?.baseUrl == current.baseUrl && live.username == current.username &&
-                            live.token == current.token
-                    }
-                    if (active()) {
-                        var opened: AppDatabase? = null
-                        try {
-                            val liveBook = ledgerManager.getBook(book.id)
-                            if (liveBook != null && liveBook.permission == "OWNER" &&
-                                liveBook.cloudBookId == cloudBookId && !V69ReadOnlyPolicy.isDedicated(liveBook.name)) {
-                                val local = AppDatabase(appContext, dbFileName = liveBook.databaseName,
-                                    ledgerId = liveBook.id, ledgerName = liveBook.name,
-                                    deviceId = ledgerManager.deviceId, deviceName = ledgerManager.deviceName,
-                                    seedDefaults = false)
-                                opened = local
-                                fun clean(): Boolean = active() && local.getServerCursor() == admittedCursor &&
-                                    local.getPendingSyncChangeCount() == 0 && local.getManualSyncConflictCount() == 0
-                                if (clean()) {
-                                    val outcome = SharedPurchaseImportBridge.run(appContext, local, current,
-                                        cloudBookId, serverDeviceId(current), active = { clean() },
-                                        write = { operation ->
-                                            // Only a single admitted POST holds the original monitor.
-                                            // A newer ordinary sync, account change or dirty DB vetoes it.
-                                            synchronized(this@CloudSyncManager) {
-                                                val latest = ledgerManager.getBook(book.id)
-                                                if (!clean() || latest?.permission != "OWNER" ||
-                                                    latest.cloudBookId != cloudBookId) null
-                                                else operation()
-                                            }
-                                        })
-                                    if (active()) {
-                                        val readback = when (outcome) {
-                                            SharedPurchaseImportBridge.Outcome.IMPORTED -> true
-                                            SharedPurchaseImportBridge.Outcome.NEEDS_READBACK ->
-                                                sharedImportReadbackLimiter.allow(book.id, android.os.SystemClock.elapsedRealtime())
-                                            SharedPurchaseImportBridge.Outcome.NONE -> false
-                                        }
-                                        if (readback) {
-                                            SharedPurchaseRefreshBus.publish(current, cloudBookId)
-                                            scheduleAutoSync(liveBook, purchasePriority = true)
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            android.util.Log.w("TianXianSync", "Shared purchase background import deferred", e)
-                        } finally {
-                            runCatching { opened?.close() }
-                        }
-                    }
-                }
-            }
-            startSharedImportWorkerLocked()
+        admittedCursor: Long, schedule: Boolean, expectedScope: String?) {
+        // Called from the synchronized ordinary sync only.
+        val live = session() ?: return
+        val scope = importRecoveryScope(live, book.id)
+        if (closed || live != current || (expectedScope != null && scope != expectedScope)) return
+        sharedImportAdmissions[book.id] = SharedImportAdmission(book.id, cloudBookId, current, admittedCursor, scope)
+        if (!schedule) return
+        // APPEND only on a new in-process admission chain, including the race
+        // where the preceding Worker is about to report completion. Repeated
+        // ordinary syncs during a pending chain use KEEP, not new work chains.
+        val first = sharedImportScheduled.add(scope)
+        try {
+            SharedImportRecoveryWorker.enqueue(appContext, book.id, scope, first)
+        } catch (e: Exception) {
+            if (first) sharedImportScheduled.remove(scope)
+            android.util.Log.w("TianXianSync", "Shared import wakeup could not be scheduled", e)
         }
     }
 
-    private fun startSharedImportWorkerLocked() {
-        if (closed || sharedImportRunning || !sharedImportQueue.hasPending()) return
-        sharedImportRunning = true
-        sharedImportExecutor.execute {
-            try {
-                while (!closed) {
-                    val next = sharedImportQueue.poll() ?: break
-                    try { next.value.invoke() }
-                    finally { sharedImportQueue.finish(next) }
+    private fun recoveryBook(bookId: String): LedgerBook? =
+        ledgerManager.getBook(bookId)?.takeIf {
+            it.permission == "OWNER" && it.cloudEnabled && it.cloudBookId == bookId &&
+                !V69ReadOnlyPolicy.isDedicated(it.name)
+        }
+
+    private fun openRecoveryDb(book: LedgerBook) = AppDatabase(appContext,
+        dbFileName = book.databaseName, ledgerId = book.id, ledgerName = book.name,
+        deviceId = ledgerManager.deviceId, deviceName = ledgerManager.deviceName, seedDefaults = false)
+
+    private fun recoveryScopeActive(bookId: String, scope: String): Boolean =
+        !closed && session()?.let { importRecoveryScope(it, bookId) == scope } == true
+
+    /** Worker starts from a fresh ordinary admission after process death.
+     * Read-only network scanning is outside the ordinary monitor. Every
+     * financial POST rechecks the process-local admission under that monitor. */
+    internal fun runSharedImportRecovery(bookId: String, scope: String, attempt: Int,
+        stopped: () -> Boolean): SharedImportRecoveryPolicy.Decision {
+        val retry = SharedImportRecoveryPolicy.Decision.RETRY
+        val done = SharedImportRecoveryPolicy.Decision.DONE
+        val exhausted = SharedImportRecoveryPolicy.Decision.EXHAUSTED
+        fun finishLocked(decision: SharedImportRecoveryPolicy.Decision): SharedImportRecoveryPolicy.Decision {
+            if (decision != retry) {
+                sharedImportScheduled.remove(scope)
+                if (sharedImportAdmissions[bookId]?.scope == scope) sharedImportAdmissions.remove(bookId)
+            }
+            return decision
+        }
+        fun retryLocked(): SharedImportRecoveryPolicy.Decision =
+            finishLocked(if (SharedImportRecoveryPolicy.canRetry(attempt)) retry else exhausted)
+        val admission = try {
+            synchronized(this) {
+                if (!recoveryScopeActive(bookId, scope) || recoveryBook(bookId) == null)
+                    return finishLocked(done)
+                if (stopped()) return retryLocked()
+                sharedImportScheduled.add(scope)
+                val live = session() ?: return finishLocked(done)
+                val old = sharedImportAdmissions[bookId]
+                if (old == null || old.scope != scope || old.session != live) {
+                    val book = recoveryBook(bookId) ?: return finishLocked(done)
+                    val local = openRecoveryDb(book)
+                    try {
+                        val result = syncCurrentBook(local, book, AutoSyncBookKey(live.baseUrl, live.username, bookId),
+                            purchasePriority = true, scheduleSharedImport = false, expectedRecoveryScope = scope)
+                        runCatching { autoSyncListener?.invoke(bookId, result.changedTables) }
+                    } finally { local.close() }
                 }
-            } finally {
-                synchronized(sharedImportQueue) {
-                    sharedImportRunning = false
-                    startSharedImportWorkerLocked()
+                // Conflicts, unsupported tables and revoked permission do not
+                // grant admission. Stop until a new normal sync resolves them.
+                sharedImportAdmissions[bookId]?.takeIf { it.scope == scope }
+                    ?: return finishLocked(done)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("TianXianSync", "Shared import recovery sync deferred", e)
+            return synchronized(this) {
+                if (!recoveryScopeActive(bookId, scope) ||
+                    (e is CloudApiException && e.statusCode in setOf(401,403,404,410,422))) finishLocked(done)
+                else retryLocked()
+            }
+        }
+        val outcome = try {
+            val book = synchronized(this) { recoveryBook(bookId) }
+                ?: return synchronized(this) { finishLocked(done) }
+            val local = openRecoveryDb(book)
+            try {
+                fun active(): Boolean = synchronized(this) {
+                    !stopped() && recoveryScopeActive(bookId, scope) &&
+                        sharedImportAdmissions[bookId] === admission &&
+                        session() == admission.session && recoveryBook(bookId)?.cloudBookId == admission.cloudBookId
+                }
+                fun clean(): Boolean = active() && local.getServerCursor() == admission.cursor &&
+                    local.getPendingSyncChangeCount() == 0 && local.getManualSyncConflictCount() == 0
+                if (!clean()) SharedPurchaseImportBridge.Outcome.RETRY
+                else SharedPurchaseImportBridge.run(appContext, local, admission.session,
+                    admission.cloudBookId, serverDeviceId(admission.session), active = { clean() },
+                    write = { operation ->
+                        synchronized(this@CloudSyncManager) {
+                            if (!clean()) null else operation()
+                        }
+                    })
+            } finally { local.close() }
+        } catch (e: Exception) {
+            android.util.Log.w("TianXianSync", "Shared import recovery deferred", e)
+            SharedPurchaseImportBridge.Outcome.RETRY
+        }
+        return synchronized(this) {
+            if (!recoveryScopeActive(bookId, scope) || recoveryBook(bookId) == null)
+                return@synchronized finishLocked(done)
+            if (sharedImportAdmissions[bookId] !== admission)
+                return@synchronized retryLocked()
+            when (outcome) {
+                SharedPurchaseImportBridge.Outcome.NONE ->
+                    if (stopped()) retryLocked() else finishLocked(done)
+                SharedPurchaseImportBridge.Outcome.MORE_WORK -> retryLocked()
+                SharedPurchaseImportBridge.Outcome.RETRY -> {
+                    sharedImportAdmissions.remove(bookId)
+                    retryLocked()
+                }
+                SharedPurchaseImportBridge.Outcome.IMPORTED,
+                SharedPurchaseImportBridge.Outcome.NEEDS_READBACK -> {
+                    sharedImportAdmissions.remove(bookId)
+                    val readback = outcome == SharedPurchaseImportBridge.Outcome.IMPORTED ||
+                        sharedImportReadbackLimiter.allow(bookId, android.os.SystemClock.elapsedRealtime())
+                    if (readback) {
+                        SharedPurchaseRefreshBus.publish(admission.session, admission.cloudBookId)
+                        recoveryBook(bookId)?.let { scheduleAutoSync(it, purchasePriority = true) }
+                    }
+                    retryLocked()
                 }
             }
         }

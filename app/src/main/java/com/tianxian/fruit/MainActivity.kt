@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import com.tianxian.fruit.data.AppDatabase
 import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.SharedImportRecoveryRuntime
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.LedgerManager
 import com.tianxian.fruit.sync.V69ReadOnlyPolicy
@@ -44,19 +45,13 @@ class MainActivity : FragmentActivity() {
             .isAppearanceLightStatusBars =
             true
 
-        ledgerManager =
-            LedgerManager(
-                applicationContext
-            )
+        val runtime = SharedImportRecoveryRuntime.get(applicationContext)
+        ledgerManager = runtime.ledgerManager
 
         currentBook =
             ledgerManager.currentBook()
 
-        cloudSyncManager =
-            CloudSyncManager(
-                applicationContext,
-                ledgerManager
-            )
+        cloudSyncManager = runtime.cloud
 
         cloudSyncManager
             .setAutoSyncListener { bookId, tables ->
@@ -175,7 +170,8 @@ class MainActivity : FragmentActivity() {
                 .setAutoSyncListener(
                     null
                 )
-            cloudSyncManager.shutdown()
+            // Process-owned sync runtime is also used by WorkManager.
+            // Do not cancel admitted background tasks on Activity destruction.
         }
 
         if (::db.isInitialized) {
