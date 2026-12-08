@@ -103,7 +103,7 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
                             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.weight(1f))
                         OutlinedTextField(value=price,onValueChange={ v ->
                             price=v
-                            amountOf(quantity,v)?.let { amount=it }
+                            amount=amountOf(quantity,v).orEmpty()
                         },label={Text("单价")},singleLine=true,enabled=!busy&&!uncertain,
                             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.weight(1f))
                     }
@@ -133,17 +133,21 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
             TextButton(enabled=eligible&&!busy,onClick={ action="DELETE" }) { Text("删除整单",color=MaterialTheme.colorScheme.error) }
         } else TextButton(enabled=(eligible||uncertain)&&!busy&&
             (action!="EDIT" || (state.completedEditSupported || uncertain) && validEdit()),onClick={
+            if (busy) return@TextButton
             val active=session ?: return@TextButton
             val bid=viewer ?: return@TextButton
             val mode=action ?: return@TextButton
+            val submittedQuantity=quantity
+            val submittedAmount=amount
             busy=true;warning=""
             state.deletingItems=state.deletingItems+row.pendingKey()
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        if (mode=="EDIT") cloud.editCompletedSharedPurchase(db,active,bid,row,state.purchaseDate,p,quantity,amount)
+                        if (mode=="EDIT") cloud.editCompletedSharedPurchase(db,active,bid,row,state.purchaseDate,p,submittedQuantity,submittedAmount)
                         else cloud.cancelCompletedSharedPurchase(db,active,bid,row,state.purchaseDate,p,mode)
                     }
+                    SharedPurchaseImportBridge.requestRefresh(active,bid)
                     SharedPurchaseRefreshBus.publish(active,bid,state.purchaseDate)
                     state.refresh()
                     onSaved()

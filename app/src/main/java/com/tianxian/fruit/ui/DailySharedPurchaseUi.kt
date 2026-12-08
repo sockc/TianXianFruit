@@ -1,6 +1,8 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -309,16 +311,21 @@ internal fun rememberDailySharedPurchaseState(
 
 /** One compact visual language for local and shared purchase rows.
  * Amounts are already calculated by the caller; this component never accounts. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CompactPurchaseStatusCard(
     name: String, completed: Boolean, quantity: String, unit: String,
     amount: String, unitPrice: String?, buyer: String? = null,
     source: String? = null, stock: String? = null, remark: String = "",
-    statusOverride: String? = null, clickable: Boolean = true, onClick: () -> Unit
+    statusOverride: String? = null, clickable: Boolean = true, onLongClick: (() -> Unit)? = null, onClick: () -> Unit
 ) {
     val accent = if (completed) Color(0xFF13A868) else Color(0xFF8A6D00)
     Card(
-        modifier = Modifier.fillMaxWidth().then(if (clickable) Modifier.clickable(onClick = onClick) else Modifier),
+        modifier = Modifier.fillMaxWidth().then(when {
+            !clickable -> Modifier
+            onLongClick != null -> Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            else -> Modifier.clickable(onClick = onClick)
+        }),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor =
             if (completed) Color(0xFFE7F7ED) else Color(0xFFF7F5F8))
@@ -361,6 +368,7 @@ internal fun DailySharedPurchaseRow(
     stale: Boolean,
     alreadyAccounted: Boolean = false,
     importStatus: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onComplete: () -> Unit
 ) {
     val item = row.item
@@ -387,7 +395,7 @@ internal fun DailySharedPurchaseRow(
             !pending -> "共享展示 · 入账待核对"
             else -> null
         },
-        clickable = true, onClick = onComplete)
+        clickable = true, onLongClick = onLongClick.takeIf { !pending && !busy && !stale }, onClick = onComplete)
 }
 
 @Composable

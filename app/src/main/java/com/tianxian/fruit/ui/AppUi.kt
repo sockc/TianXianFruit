@@ -7863,6 +7863,7 @@ private fun PurchaseScreen(
     var remoteAction by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
+    var remoteDelete by remember(buyerKey, date, sharedSession?.token) { mutableStateOf(false) }
     var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -9043,6 +9044,7 @@ private fun PurchaseScreen(
                     if (showGroup && group != null) PurchaseBuyerGroupHeader(group.name, remote.sourceBookName,
                         groupEntries.size, purchaseProgressAmount(groupEntries.map { it.second?.item?.estimatedAmount }))
                     DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems || remote.pendingKey() in dailyShared.deletingItems, dailyShared.stale) {
+                        remoteDelete = false
                         remoteAction = remote
                     }
                 }
@@ -9439,7 +9441,9 @@ private fun PurchaseScreen(
                 items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
                     DailySharedPurchaseRow(row, busy = row.pendingKey() in dailyShared.deletingItems,
                         stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row),
-                        importStatus = dailyShared.importStatus(row), onComplete = { remoteAction = row })
+                        importStatus = dailyShared.importStatus(row),
+                        onLongClick = { remoteDelete = true; remoteAction = row },
+                        onComplete = { remoteDelete = false; remoteAction = row })
                 }
             }
         }
@@ -9666,8 +9670,9 @@ private fun PurchaseScreen(
     remoteAction?.let { row ->
         if (row.item.status == "COMPLETED") {
             SharedCompletedActionDialog(row,dailyShared,sharedSession,cloudSyncManager,db,
-                onDismiss = { remoteAction = null },
-                onSaved = { remoteAction = null; cloudSyncManager.scheduleAutoSync(currentBook,purchasePriority=true); message = "共享采购操作已确认，正在后台同步"; onChanged() })
+                onDismiss = { remoteAction = null; remoteDelete = false },
+                onSaved = { remoteAction = null; remoteDelete = false; cloudSyncManager.scheduleAutoSync(currentBook,purchasePriority=true); message = "共享采购操作已确认，正在后台同步"; onChanged() },
+                initialDelete = remoteDelete)
         } else DailySharedActionDialog(row, dailyShared, sharedSession, cloudSyncManager, onDismiss = { remoteAction = null }, onComplete = {
             remoteAction = null
             remoteCompletion = row
