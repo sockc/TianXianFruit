@@ -7104,6 +7104,16 @@ class AppDatabase(
             result.mapValues { it.value.toSet() }
         }
 
+    /** Only a live line of the exact imported header on the requested date.
+     * This snapshot is for routing; the server independently authorizes writes. */
+    internal fun sharedMirrorIdentity(date: String, orderId: Long, itemId: Long): Pair<String,String>? =
+        readableDatabase.rawQuery(
+            "SELECT o.sync_id,i.sync_id FROM purchase_order o JOIN purchase_item i ON i.order_id=o.id " +
+                "WHERE o.id=? AND i.id=? AND o.date=? AND o.deleted=0 AND i.deleted=0 " +
+                "AND o.sync_id LIKE 'shared-import-v84-%' AND i.sync_id LIKE 'shared-import-v84-%'",
+            arrayOf(orderId.toString(),itemId.toString(),date)
+        ).use { c -> if (c.moveToFirst()) c.getString(0) to c.getString(1) else null }
+
     fun isSharedImportedPurchase(id: Long): Boolean =
         com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(readableDatabase, id))
 

@@ -16,7 +16,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRow,state: DailySharedPurchaseState,
-    session: CloudSession?,cloud: CloudSyncManager,db: AppDatabase,onDismiss: ()->Unit,onSaved: ()->Unit) {
+    session: CloudSession?,cloud: CloudSyncManager,db: AppDatabase,onDismiss: ()->Unit,onSaved: ()->Unit,
+    initialDelete: Boolean = false) {
     val scope=rememberCoroutineScope()
     val viewer=state.viewerBookId
     val current=state.rows.singleOrNull { it.sourceBookId==row.sourceBookId && it.item.syncId==row.item.syncId && it.orderSyncId==row.orderSyncId }
@@ -39,6 +40,7 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
                     check(cloud.session()==active) { "当前登录已变化" }
                     SimpleSharedPurchaseClient(active).previewCompleted(row,state.purchaseDate,bid,device)
                 }
+                if (initialDelete) action="DELETE"
             } catch(e: CancellationException) { throw e }
             catch(e: CloudApiException) { warning=when(e.statusCode) {
                 401,403,410 -> "共享授权或采购人不符合操作条件"
@@ -62,6 +64,7 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
                 Text("整张采购单：${p.lines.size}项 · ${purchaseProgressAmount(listOf(p.total))}")
                 p.lines.forEach { line -> Text("${line.name}  ${line.quantity}${line.unit}  ${purchaseProgressAmount(listOf(line.amount))}",style=MaterialTheme.typography.bodySmall) }
                 if (p.mirrorCount>0) Text("同时撤销本账本已核对的共享入账副本。")
+                Text("恢复和删除均作用于上方整张采购单，不是只删除当前商品。",style=MaterialTheme.typography.bodySmall)
                 if (action!=null) Text(if (action=="RESTORE") "确认恢复待采购？原正式采购单将撤销。" else "确认删除整张采购单？关联待采购也将删除，不再恢复。",color=MaterialTheme.colorScheme.error)
             }
             if (warning.isNotBlank()) Text(warning,color=MaterialTheme.colorScheme.error)
@@ -95,4 +98,56 @@ internal fun SharedCompletedActionDialog(row: SimpleSharedPurchaseClient.DailyRo
             }
         }) { Text(if (uncertain) "核对原请求" else "确认",color=MaterialTheme.colorScheme.error) }
     },dismissButton={ TextButton(enabled=!busy,onClick=onDismiss) { Text("关闭") } })
+}
+
+/** The historical mirror is never edited or deleted locally. Resolve the
+ * exact source line through the authenticated dated board, without changing
+ * the selected work date or starting another polling loop. */
+internal data class SharedHistorySelection(val date: String,val orderId: Long,val itemId: Long,val delete: Boolean)
+
+@Composable
+internal fun SharedHistoryActionDialog(selection: SharedHistorySelection,book: LedgerBook,
+    session: CloudSession?,cloud: CloudSyncManager,db: AppDatabase,onDismiss: ()->Unit,onSaved: ()->Unit) {
+    val viewer=book.cloudBookId.ifBlank { book.id }
+    val state=remember(selection,viewer,session?.token) { DailySharedPurchaseState(selection.date,viewer) }
+    var row by remember(state) { mutableStateOf<SimpleSharedPurchaseClient.DailyRow?>(null) }
+    var loading by remember(state) { mutableStateOf(true) }
+    var failure by remember(state) { mutableStateOf("") }
+    var serial by remember(state) { mutableIntStateOf(0) }
+    LaunchedEffect(state,serial) {
+        loading=true; failure=""; row=null
+        try {
+            val active=session ?: error("请先登录云端账号")
+            val found=withContext(Dispatchers.IO) {
+                check(book.cloudEnabled && cloud.session()==active) { "账本或账号状态已变化" }
+                val pair=db.sharedMirrorIdentity(selection.date,selection.orderId,selection.itemId)
+                    ?: error("本账本共享入账记录已变化，请刷新")
+                val api=SimpleSharedPurchaseClient(active)
+                val caps=api.capabilities()
+                check(caps.daily && caps.completedCancel) { "服务器尚未支持共享采购操作" }
+                val candidates=api.parseDay(api.dayRaw(selection.date,viewer,caps.period),selection.date)
+                    .filter { it.item.status=="COMPLETED" &&
+                        SharedPurchaseProgressDedup.matchesMirror(viewer,it.sourceBookId,it.orderSyncId,it.item.syncId,pair.first,pair.second) }
+                check(candidates.size==1) { "来源采购或共享授权已变化，暂不能操作" }
+                check(cloud.session()==active && db.sharedMirrorIdentity(selection.date,selection.orderId,selection.itemId)==pair) {
+                    "账本记录已变化，请刷新"
+                }
+                candidates.single()
+            }
+            state.rows=listOf(found); state.stale=false; state.completedCancelSupported=true
+            row=found
+        } catch(e: CancellationException) { throw e }
+        catch(e: Exception) { failure=e.message ?: "来源采购核对失败" }
+        finally { loading=false }
+    }
+    val matched=row
+    if (matched!=null) {
+        SharedCompletedActionDialog(matched,state,session,cloud,db,onDismiss=onDismiss,onSaved={
+            cloud.scheduleAutoSync(book,purchasePriority=true)
+            onSaved()
+        },initialDelete=selection.delete)
+    } else AlertDialog(onDismissRequest=onDismiss,title={ Text("共享入账采购") },
+        text={ Text(if (loading) "正在自动核对原采购身份…" else failure) },
+        confirmButton={ if (!loading) TextButton(onClick={ serial++ }) { Text("重试") } },
+        dismissButton={ TextButton(onClick=onDismiss) { Text("关闭") } })
 }

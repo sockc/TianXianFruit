@@ -11,6 +11,10 @@ class SharedPurchaseProgressDedupTest {
         val i="shared-import-v84-0f9f26e9999ad37e5c7ebd70f5eedf39abc2a0dcaf87863b7dfe7cf5abf3"
         val p=SharedPurchaseProgressDedup
         assertTrue(p.isAccounted(d,s,"source-order","line-1",mapOf(h to setOf(i))))
+        assertTrue(p.matchesMirror(d,s,"source-order","line-1",h,i))
+        assertFalse(p.matchesMirror(d,s,"source-order","line-2",h,i))
+        assertFalse(p.matchesMirror(d,s,"source-order","line-1","wrong",i))
+        assertFalse(p.matchesMirror(s,d,"source-order","line-1",h,i))
         assertFalse(p.isAccounted(d,s,"source-order","line-2",mapOf(h to setOf(i))))
         assertFalse(p.isAccounted(d,s,"source-order","line-1",mapOf("wrong" to setOf(i))))
         assertFalse(p.isAccounted(d,s,"source-order","line-1",mapOf(h to emptySet())))
