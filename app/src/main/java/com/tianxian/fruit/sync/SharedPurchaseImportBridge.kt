@@ -82,7 +82,15 @@ internal object SharedPurchaseImportBridge {
                     db.getManualSyncConflictCount() != 0) break
                 attempted++
                 try {
-                    if (api.importOrder(book, device, s, candidate)) imported++
+                    if (!db.sharedImportTargetReady(s.date)) continue
+                    val targetCursor = db.getServerCursor()
+                    if (!active() || !db.sharedImportTargetReady(s.date)) break
+                    if (api.importOrder(book, device, s, candidate, targetCursor)) {
+                        // Each write advances the ledger cursor. Force normal
+                        // readback before another write; keep this page for replay.
+                        SharedPurchaseRefreshBus.publish(session, book)
+                        return imported + 1
+                    }
                 } catch (e: CloudApiException) {
                     if (e.statusCode == 401) return imported
                     // A stale admission digest or a protected date never blocks

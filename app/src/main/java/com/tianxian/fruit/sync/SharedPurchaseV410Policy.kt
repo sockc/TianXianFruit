@@ -115,3 +115,9 @@ internal object SharedPurchasePeriodPolicy {
         java.time.LocalDate.parse(start).plusDays(days.toLong() - 1L).toString()
     }.getOrDefault(start)
 }
+
+/** Imported purchases remain server-managed even when sharing is disabled. */
+internal object SharedPurchaseMirrorPolicy {
+    const val READ_ONLY_MESSAGE = "共享入账采购请在来源账本修改或删除"
+    fun isMirror(syncId: String?): Boolean = syncId?.startsWith("shared-import-v84-") == true
+}

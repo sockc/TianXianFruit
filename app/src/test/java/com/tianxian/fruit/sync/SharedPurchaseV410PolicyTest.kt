@@ -171,4 +171,12 @@ class SharedPurchaseV410PolicyTest {
         assertFalse(policy.covers("invalid", 7, "2026-12-08"))
         assertFalse(policy.covers("2026-12-08", 1, "2026-12-09"))
     }
+
+    @Test fun importedMirrorIsReadOnlyIndependentOfSharingSettings() {
+        assertTrue(SharedPurchaseMirrorPolicy.isMirror("shared-import-v84-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("collab-v73-order-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("shared-import-v83-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("abc-shared-import-v84-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror(null))
+    }
 }

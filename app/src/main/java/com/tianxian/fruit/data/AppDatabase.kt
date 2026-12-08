@@ -6845,6 +6845,30 @@ class AppDatabase(
         }
     }
 
+    fun isSharedImportedPurchase(id: Long): Boolean =
+        com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(readableDatabase, id))
+
+    /** Conservative local veto. Server independently verifies the same date
+     * and source/target finance under book locks. This is not a cross-device lock. */
+    internal fun sharedImportTargetReady(date: String): Boolean {
+        if (runCatching { java.time.LocalDate.parse(date).toString() == date }.getOrDefault(false).not())
+            return false
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            if (getPendingSyncChangeCount() != 0 || getManualSyncConflictCount() != 0) return false
+            val protected = listOf("profit_distribution", "daily_cash_settlement", "settlement_partner", "settlement_transfer")
+                .any { table -> sql.rawQuery("SELECT 1 FROM $table WHERE deleted=0 AND date=? LIMIT 1",
+                    arrayOf(date)).use { it.moveToFirst() } } ||
+                sql.rawQuery("SELECT 1 FROM profit_settlement_batch WHERE deleted=0 AND (settlement_date=? OR (period_start<=? AND period_end>=?)) LIMIT 1",
+                    arrayOf(date,date,date)).use { it.moveToFirst() } ||
+                sql.rawQuery("SELECT 1 FROM profit_settlement_item WHERE deleted=0 AND profit_date=? LIMIT 1",
+                    arrayOf(date)).use { it.moveToFirst() }
+            sql.setTransactionSuccessful()
+            return !protected
+        } finally { sql.endTransaction() }
+    }
+
     fun updatePurchaseOrder(
         id: Long,
         date: String,
@@ -6911,6 +6935,8 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            if (com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(db, id)))
+                return false
             val now =
                 System.currentTimeMillis()
 
@@ -7066,7 +7092,7 @@ class AppDatabase(
 
     fun deletePurchaseOrder(
         id: Long
-    ) {
+    ): Boolean {
         val now = System.currentTimeMillis()
         val db = writableDatabase
         val orderSyncId = getPurchaseOrderSyncId(db, id)
@@ -7081,6 +7107,9 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            val currentSyncId = getPurchaseOrderSyncId(db, id)
+            if (currentSyncId.isBlank() || currentSyncId != orderSyncId ||
+                com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(currentSyncId)) return false
             val affectedPlanIds = mutableSetOf<Long>()
 
             if (orderSyncId.isNotBlank()) {
@@ -7183,6 +7212,7 @@ class AppDatabase(
             }
 
             db.setTransactionSuccessful()
+            return true
         } finally {
             db.endTransaction()
         }
