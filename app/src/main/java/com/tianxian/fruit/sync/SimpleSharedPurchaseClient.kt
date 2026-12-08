@@ -81,6 +81,25 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             if (period) "&period=true" else "")
     }
 
+    // Authenticated sources exist even before either side creates a purchase.
+    data class DailySource(val sourceBookId: String, val sourceBookName: String, val invitationId: String)
+    internal fun parseDailySources(raw: String, date: String): List<DailySource> {
+        val data = JSONObject(raw)
+        require(data.getString("purchase_date") == date)
+        val sources = data.getJSONArray("sources")
+        val result = mutableListOf<DailySource>()
+        for (i in 0 until sources.length()) {
+            val source = sources.getJSONObject(i)
+            val duration = source.optInt("duration_days", 1)
+            if (duration > 1 && (duration !in SharedPurchasePeriodPolicy.choices || source.optLong("grant_revision") <= 0L)) continue
+            val expiry = runCatching { java.time.OffsetDateTime.parse(source.getString("expires_at")).toInstant().toEpochMilli() }.getOrDefault(0L)
+            if (expiry <= System.currentTimeMillis()) continue
+            result.add(DailySource(id(source.getString("book_id")), source.optString("book_name").take(120),
+                id(source.getString("invitation_id"))))
+        }
+        return result.distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
+    }
+
     internal fun parseDay(raw: String, date: String): List<DailyRow> {
         val data = JSONObject(raw)
         require(data.getString("purchase_date") == date)
@@ -189,7 +208,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false,
         val pendingDelete: Boolean = false, val deltaDiscovery: Boolean = false,
         val orderCandidatePage: Boolean = false, val pendingEdit: Boolean = false,
-        val completedCancel: Boolean = false)
+        val completedCancel: Boolean = false, val completedEdit: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -207,7 +226,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optBoolean("shared_import_delta_v89"),
             enabled && caps.optBoolean("shared_import_order_page_v90"),
             enabled && caps.optBoolean("shared_pending_edit_v91"),
-            enabled && caps.optBoolean("shared_completed_cancel_v93"))
+            enabled && caps.optBoolean("shared_completed_cancel_v93"),
+            enabled && caps.optBoolean("shared_completed_edit_v95"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -449,6 +469,33 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             result.getString("operation_id")==operation && result.getString("action")==action &&
             result.getString("digest")==preview.digest && result.getInt("item_count")==preview.lines.size &&
             result.getInt("mirror_count")==preview.mirrorCount) { "撤销或删除整单回执待核对" }
+    }
+
+    fun editCompleted(row: DailyRow,date: String,viewer: String,device: String,preview: CompletedPreview,quantity: String,amount: String) {
+        fun number(v: String,scale: Int): java.math.BigDecimal {
+            require(v.matches(Regex("^[0-9]{1,20}(\\.[0-9]{1,3})?$"))) { "请输入有效十进制数" }
+            val n=java.math.BigDecimal(v)
+            require(n.signum()>=0 && n<=java.math.BigDecimal("1000000") && n.stripTrailingZeros().scale()<=scale)
+            return n
+        }
+        val q=number(quantity,3); val a=number(amount,2)
+        require(q.signum()>0 && a.divide(q,12,java.math.RoundingMode.HALF_UP)<=java.math.BigDecimal("1000000"))
+        val selected=preview.lines.single { it.syncId==row.item.syncId }
+        val total=java.math.BigDecimal(preview.total).subtract(java.math.BigDecimal(selected.amount)).add(a)
+        val body=completedSelection(row,date,viewer,device).put("actual_quantity",q.stripTrailingZeros().toPlainString())
+            .put("actual_amount",a.stripTrailingZeros().toPlainString())
+            .put("expected_digest",preview.digest).put("expected_target_cursor",preview.targetCursor)
+        val operation=UUID.nameUUIDFromBytes(("shared-edit-v95|${session.username}|${id(row.invitationId)}|"+body.toString())
+            .toByteArray(Charsets.UTF_8)).toString()
+        body.put("operation_id",operation)
+        val result=JSONObject(wire.request("POST","/api/v1/purchase-collab/simple/edit-completed-v95/${id(row.invitationId)}",body))
+        check(completedIdentity(result,row,date,viewer) && result.getBoolean("completed_edited") &&
+            result.getString("status") in setOf("edited","already_applied") &&
+            result.getString("operation_id")==operation && result.getString("digest")==preview.digest &&
+            result.getInt("item_count")==preview.lines.size && result.getInt("mirror_count")==preview.mirrorCount &&
+            java.math.BigDecimal(result.getString("actual_quantity")).compareTo(q)==0 &&
+            java.math.BigDecimal(result.getString("actual_amount")).compareTo(a)==0 &&
+            java.math.BigDecimal(result.getString("total_cost")).compareTo(total)==0) { "共享采购修改回执待核对" }
     }
 
     data class ImportPreference(val enabled: Boolean, val revision: Long, val automaticAvailable: Boolean)

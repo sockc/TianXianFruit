@@ -23,6 +23,8 @@ import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
 import com.tianxian.fruit.sync.SimpleSharedPurchaseClient
+import com.tianxian.fruit.sync.SharedPurchaseImportBridge
+import com.tianxian.fruit.sync.SharedPurchaseRefreshBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -99,6 +101,12 @@ internal fun SimpleSharedPurchaseCard(
         catch (e: Exception) { importPreference = null; settingError = "设置读取失败，显示上次保存的选择" }
         finally { settingBusy = false }
     }
+    fun wakeImport() {
+        if (cloudSyncManager.session() != session) return
+        SharedPurchaseImportBridge.requestRefresh(session, settingBook)
+        SharedPurchaseRefreshBus.publish(session, settingBook, date)
+        cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
+    }
     fun setImportEnabled(value: Boolean) {
         val prior = importPreference ?: return
         if (settingBusy) return
@@ -109,6 +117,7 @@ internal fun SimpleSharedPurchaseCard(
                 importPreference = result
                 importEnabled = result.enabled
                 prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
+                if (result.enabled) wakeImport()
                 settingError = ""
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
@@ -311,19 +320,20 @@ internal fun SimpleSharedPurchaseCard(
                     if (snapshot.autoProductResolution && importEnabled)
                         Text("商品同名自动识别，缺失自动新增，无需对应商品。",
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    if (snapshot.payerMappingSupported && importEnabled && sharedState != null) {
-                        val sources = sharedState.rows.filter { it.item.status == "COMPLETED" }
-                            .distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
-                        if (sources.isEmpty()) Text("暂无可核对的对方已采购付款人",
+                    if (snapshot.payerMappingSupported && sharedState != null) {
+                        val sources = sharedState.sources
+                        if (sources.isEmpty()) Text(if (sharedState.stale) "共享授权待刷新" else "暂无有效的双向共享账本",
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        sources.forEach { row ->
-                            key(preferenceKey, session.token, date, row.sourceBookId, row.invitationId) {
+                        sources.forEach { source ->
+                            key(preferenceKey, session.token, date, source.sourceBookId, source.invitationId) {
                                 var previewVersion by remember { mutableIntStateOf(0) }
-                                SharedPayerMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
-                                if (snapshot.productMappingSupported && !snapshot.autoProductResolution)
-                                    SharedProductMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
-                                if (snapshot.importPreviewSupported)
-                                    SharedImportPreviewSection(api, settingBook, date, row, previewVersion)
+                                val sourceRows = sharedState.rows.filter { it.sourceBookId == source.sourceBookId }
+                                SharedPayerMappingSection(api, settingBook, date, source, sourceRows,
+                                    onSaved = { previewVersion++; wakeImport() })
+                                if (importEnabled && snapshot.productMappingSupported && !snapshot.autoProductResolution)
+                                    SharedProductMappingSection(api, settingBook, date, source, onSaved = { previewVersion++; wakeImport() })
+                                if (importEnabled && snapshot.importPreviewSupported && sourceRows.any { it.item.status == "COMPLETED" })
+                                    SharedImportPreviewSection(api, settingBook, date, source, previewVersion)
                             }
                         }
                     }
@@ -770,14 +780,15 @@ private fun SimpleSharedPurchaseRow(
 
 @Composable
 private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: String,
-    date: String, source: SimpleSharedPurchaseClient.DailyRow, onSaved: () -> Unit) {
+    date: String, source: SimpleSharedPurchaseClient.DailySource,
+    sourceRows: List<SimpleSharedPurchaseClient.DailyRow>, onSaved: () -> Unit) {
     var data by remember { mutableStateOf<SimpleSharedPurchaseClient.PayerMappings?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var serial by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(serial) {
+    LaunchedEffect(serial, sourceRows.map { Triple(it.item.status,it.item.buyerName,it.item.syncId) }) {
         busy = true
         try {
             data = withContext(Dispatchers.IO) { api.payerMappings(source.invitationId, book, source.sourceBookId, date) }
@@ -808,12 +819,14 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
         TextButton(onClick = { serial++ }, enabled = !busy) { Text("刷新") }
     }
-    Text("按对方正式采购单实际付款人设置，记住对应关系；未匹配不入账。",
+    Text("可提前设置共享采购人，实际付款人仍按正式采购单核对；未匹配不入账。",
         style = MaterialTheme.typography.bodySmall, color = Color.Gray)
     if (busy && data == null) Text("读取中", style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.error)
     data?.let { current ->
+        if (current.payers.isEmpty()) Text("暂无已授权且身份可核对的采购人；旧版服务器可能仅支持完成后映射。",
+            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         if (current.unresolved > 0) Text("${current.unresolved}笔来源付款人尚未核对，请对方修正原采购单。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         current.payers.forEach { payer ->
@@ -837,7 +850,7 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
 
 @Composable
 private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: String,
-    date: String, source: SimpleSharedPurchaseClient.DailyRow, onSaved: () -> Unit) {
+    date: String, source: SimpleSharedPurchaseClient.DailySource, onSaved: () -> Unit) {
     var data by remember { mutableStateOf<SimpleSharedPurchaseClient.ProductMappings?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -904,7 +917,7 @@ private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: S
 
 @Composable
 private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: String,
-    date: String, source: SimpleSharedPurchaseClient.DailyRow, version: Int) {
+    date: String, source: SimpleSharedPurchaseClient.DailySource, version: Int) {
     var candidates by remember { mutableStateOf<List<SimpleSharedPurchaseClient.ImportCandidate>?>(null) }
     var serial by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }

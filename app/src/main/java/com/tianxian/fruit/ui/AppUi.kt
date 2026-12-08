@@ -7850,7 +7850,9 @@ private fun PurchaseScreen(
     val fruits = remember(dataVersion) { db.getFruits() }
     val partners = remember(dataVersion) { db.getPartners() }
     val sharedSession = cloudSyncManager.session()
-    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date) {
+    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date) { changed ->
+        if (changed && sharedSession != null) com.tianxian.fruit.sync.SharedPurchaseImportBridge.requestRefresh(
+            sharedSession, currentBook.cloudBookId.ifBlank { currentBook.id })
         cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
     }
     val buyerKey = "${sharedSession?.baseUrl.orEmpty()}|${sharedSession?.username.orEmpty()}|${currentBook.id}"
@@ -7861,6 +7863,7 @@ private fun PurchaseScreen(
     var remoteAction by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
+    var remoteDelete by remember(buyerKey, date, sharedSession?.token) { mutableStateOf(false) }
     var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -7915,6 +7918,7 @@ private fun PurchaseScreen(
     val syncedFingerprints = remember { mutableStateMapOf<Long, String>() }
     var editingOrderId by remember { mutableStateOf<Long?>(null) }
     var deleteOrder by remember { mutableStateOf<PurchaseOrderDetail?>(null) }
+    var sharedHistorySelection by remember(buyerKey, sharedSession?.token) { mutableStateOf<SharedHistorySelection?>(null) }
     var historyActionDetail by remember { mutableStateOf<PurchaseOrderDetail?>(null) }
     var historyActionFruitName by remember { mutableStateOf("") }
     var historyEditTarget by remember {
@@ -8287,7 +8291,12 @@ private fun PurchaseScreen(
     }
 
     fun loadHistoryOrderForEdit(detail: PurchaseOrderDetail) {
-        if (db.isSharedImportedPurchase(detail.order.id)) { message = "共享入账采购请在来源账本修改或删除"; return }
+        if (db.isSharedImportedPurchase(detail.order.id)) {
+            val item = detail.items.firstOrNull()
+            if (item == null) message = "共享采购明细待核对"
+            else sharedHistorySelection = SharedHistorySelection(detail.order.date,detail.order.id,item.id,false)
+            return
+        }
         editingOrderId = detail.order.id
         onWorkDateChange(detail.order.date)
         editBuyerId = detail.order.buyerId
@@ -9035,6 +9044,7 @@ private fun PurchaseScreen(
                     if (showGroup && group != null) PurchaseBuyerGroupHeader(group.name, remote.sourceBookName,
                         groupEntries.size, purchaseProgressAmount(groupEntries.map { it.second?.item?.estimatedAmount }))
                     DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems || remote.pendingKey() in dailyShared.deletingItems, dailyShared.stale) {
+                        remoteDelete = false
                         remoteAction = remote
                     }
                 }
@@ -9430,7 +9440,10 @@ private fun PurchaseScreen(
                 }
                 items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
                     DailySharedPurchaseRow(row, busy = row.pendingKey() in dailyShared.deletingItems,
-                        stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row), onComplete = { remoteAction = row })
+                        stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row),
+                        importStatus = dailyShared.importStatus(row),
+                        onLongClick = { remoteDelete = true; remoteAction = row },
+                        onComplete = { remoteDelete = false; remoteAction = row })
                 }
             }
         }
@@ -9533,10 +9546,14 @@ private fun PurchaseScreen(
                                         Modifier
                                             .weight(1f)
                                             .clickable {
-                                                protectHistoricalAction(
+                                                val originals = buyerDetails.filterNot { db.isSharedImportedPurchase(it.order.id) }
+                                                if (originals.isEmpty()) {
+                                                    message = "请点击下方共享商品，直接管理来源采购"
+                                                } else protectHistoricalAction(
                                                     historyDate,
-                                                    "编辑 $historyDate · $buyerName 的采购记录"
+                                                    "编辑 $historyDate · $buyerName 的本账本原始采购记录"
                                                 ) {
+                                                    if (originals.size != buyerDetails.size) message = "仅编辑本账本原始采购，共享采购请点击对应商品"
                                                     historyEditTarget =
                                                         PurchaseHistoryEditTarget(
                                                             mode =
@@ -9544,7 +9561,7 @@ private fun PurchaseScreen(
                                                             date =
                                                                 historyDate,
                                                             details =
-                                                                buyerDetails,
+                                                                originals,
                                                             buyerName =
                                                                 buyerName
                                                         )
@@ -9568,7 +9585,9 @@ private fun PurchaseScreen(
                                             .combinedClickable(
                                                 onClick = {
                                                     if (db.isSharedImportedPurchase(detail.order.id)) {
-                                                        message = "共享入账采购请在来源账本修改或删除"
+                                                        protectHistoricalAction(historyDate,"管理 $historyDate · ${item.fruitName} 共享采购") {
+                                                            sharedHistorySelection = SharedHistorySelection(historyDate,detail.order.id,item.id,false)
+                                                        }
                                                     } else protectHistoricalAction(
                                                         historyDate,
                                                         "修改 $historyDate · ${item.fruitName} 采购记录"
@@ -9590,7 +9609,9 @@ private fun PurchaseScreen(
                                                 },
                                                 onLongClick = {
                                                     if (db.isSharedImportedPurchase(detail.order.id)) {
-                                                        message = "共享入账采购请在来源账本修改或删除"
+                                                        protectHistoricalAction(historyDate,"删除 $historyDate · ${item.fruitName} 共享采购整单") {
+                                                            sharedHistorySelection = SharedHistorySelection(historyDate,detail.order.id,item.id,true)
+                                                        }
                                                     } else protectHistoricalAction(
                                                         historyDate,
                                                         "删除 $historyDate · ${item.fruitName} 采购记录"
@@ -9640,11 +9661,18 @@ private fun PurchaseScreen(
         )
     }
 
+    sharedHistorySelection?.let { selection ->
+        SharedHistoryActionDialog(selection,currentBook,sharedSession,cloudSyncManager,db,
+            onDismiss={ sharedHistorySelection=null },
+            onSaved={ sharedHistorySelection=null; dailyShared.refresh(); message="共享采购操作已确认，正在后台同步"; onChanged() })
+    }
+
     remoteAction?.let { row ->
         if (row.item.status == "COMPLETED") {
             SharedCompletedActionDialog(row,dailyShared,sharedSession,cloudSyncManager,db,
-                onDismiss = { remoteAction = null },
-                onSaved = { remoteAction = null; message = "共享采购操作已确认，正在后台同步"; onChanged() })
+                onDismiss = { remoteAction = null; remoteDelete = false },
+                onSaved = { remoteAction = null; remoteDelete = false; cloudSyncManager.scheduleAutoSync(currentBook,purchasePriority=true); message = "共享采购操作已确认，正在后台同步"; onChanged() },
+                initialDelete = remoteDelete)
         } else DailySharedActionDialog(row, dailyShared, sharedSession, cloudSyncManager, onDismiss = { remoteAction = null }, onComplete = {
             remoteAction = null
             remoteCompletion = row
@@ -16627,6 +16655,8 @@ private fun MoreScreen(
             ) {
                 HistoryContent(
                     db = db,
+                    currentBook = currentBook,
+                    cloudSyncManager = cloudSyncManager,
                     dataVersion = dataVersion,
                     canEdit =
                         BookPermissions.has(
@@ -22883,6 +22913,8 @@ private fun SubPage(
 @Composable
 private fun HistoryContent(
     db: AppDatabase,
+    currentBook: LedgerBook,
+    cloudSyncManager: CloudSyncManager,
     dataVersion: Int,
     canEdit: Boolean,
     protectHistoricalAction:
@@ -23013,6 +23045,9 @@ private fun HistoryContent(
             .sortedByDescending { it.first }
     }
 
+    var sharedHistorySelection by remember(currentBook.id,cloudSyncManager.session()?.token) {
+        mutableStateOf<SharedHistorySelection?>(null)
+    }
     var deleteOrder by remember {
         mutableStateOf<PurchaseOrderDetail?>(null)
     }
@@ -23329,17 +23364,21 @@ private fun HistoryContent(
                                         if (canEdit && buyerOrders.size == 1) {
                                             val detail = buyerOrders.first()
                                             TextButton(
-                                                enabled = !db.isSharedImportedPurchase(detail.order.id),
+                                                enabled = !db.isSharedImportedPurchase(detail.order.id) || detail.items.isNotEmpty(),
                                                 onClick = {
                                                     protectHistoricalAction(
                                                         detail.order.date,
-                                                        "删除 ${detail.order.date} · $buyerName 采购单"
+                                                        "管理 ${detail.order.date} · $buyerName 采购单"
                                                     ) {
-                                                        deleteOrder = detail
+                                                        if (db.isSharedImportedPurchase(detail.order.id)) {
+                                                            detail.items.firstOrNull()?.let { item ->
+                                                                sharedHistorySelection = SharedHistorySelection(detail.order.date,detail.order.id,item.id,false)
+                                                            }
+                                                        } else deleteOrder = detail
                                                     }
                                                 }
                                             ) {
-                                                Text(if (db.isSharedImportedPurchase(detail.order.id)) "共享入账" else "删除")
+                                                Text(if (db.isSharedImportedPurchase(detail.order.id)) "管理共享" else "删除")
                                             }
                                         }
                                     }
@@ -23362,17 +23401,21 @@ private fun HistoryContent(
                                         ) {
                                             buyerOrders.forEachIndexed { orderIndex, detail ->
                                                 TextButton(
-                                                    enabled = !db.isSharedImportedPurchase(detail.order.id),
+                                                    enabled = !db.isSharedImportedPurchase(detail.order.id) || detail.items.isNotEmpty(),
                                                     onClick = {
                                                         protectHistoricalAction(
                                                             detail.order.date,
-                                                            "删除 ${detail.order.date} · $buyerName 采购单"
+                                                            "管理 ${detail.order.date} · $buyerName 采购单"
                                                         ) {
-                                                            deleteOrder = detail
+                                                            if (db.isSharedImportedPurchase(detail.order.id)) {
+                                                                detail.items.firstOrNull()?.let { item ->
+                                                                    sharedHistorySelection = SharedHistorySelection(detail.order.date,detail.order.id,item.id,false)
+                                                                }
+                                                            } else deleteOrder = detail
                                                         }
                                                     }
                                                 ) {
-                                                    Text(if (db.isSharedImportedPurchase(detail.order.id)) "共享入账" else "删除单${orderIndex + 1}")
+                                                    Text(if (db.isSharedImportedPurchase(detail.order.id)) "管理共享单${orderIndex + 1}" else "删除单${orderIndex + 1}")
                                                 }
                                             }
                                         }
@@ -23808,6 +23851,11 @@ private fun HistoryContent(
     }
 
     if (canEdit) {
+        sharedHistorySelection?.let { selection ->
+            SharedHistoryActionDialog(selection,currentBook,cloudSyncManager.session(),cloudSyncManager,db,
+                onDismiss={ sharedHistorySelection=null },
+                onSaved={ sharedHistorySelection=null; onChanged() })
+        }
         deleteOrder?.let { p ->
             ConfirmDelete(
                 "删除这张采购单？",

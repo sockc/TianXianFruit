@@ -17,6 +17,13 @@ internal object SharedPurchaseProgressDedup {
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         return "shared-import-v84-"+hex.take(60)
     }
+    // Exact source-derived identity, never match by name, amount or buyer.
+    fun matchesMirror(dest: String,source: String,order: String,line: String,
+                      mirrorOrder: String,mirrorItem: String): Boolean {
+        if (!uuid(dest) || !uuid(source) || dest==source || !identity(order) || !identity(line)) return false
+        return mirrorOrder==mirror(dest,source,order,"order","") &&
+            mirrorItem==mirror(dest,source,order,"item",line)
+    }
     fun isAccounted(dest: String,source: String,order: String,line: String,
                     active: Map<String,Set<String>>): Boolean {
         if (!uuid(dest) || !uuid(source) || dest==source || !identity(order) || !identity(line)) return false
