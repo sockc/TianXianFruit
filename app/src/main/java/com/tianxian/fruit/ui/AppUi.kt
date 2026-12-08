@@ -9438,7 +9438,8 @@ private fun PurchaseScreen(
                 }
                 items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
                     DailySharedPurchaseRow(row, busy = row.pendingKey() in dailyShared.deletingItems,
-                        stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row), onComplete = { remoteAction = row })
+                        stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row),
+                        importStatus = dailyShared.importStatus(row), onComplete = { remoteAction = row })
                 }
             }
         }

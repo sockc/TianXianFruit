@@ -26,6 +26,8 @@ import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
 import com.tianxian.fruit.sync.SimpleSharedPurchaseClient
 import com.tianxian.fruit.sync.SharedPurchaseRefreshBus
+import com.tianxian.fruit.sync.SharedPurchaseImportStatusBus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -47,6 +49,22 @@ internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBook
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     var sources by mutableStateOf<List<SimpleSharedPurchaseClient.DailySource>>(emptyList())
+    private data class ImportObservation(val row: SimpleSharedPurchaseClient.DailyRow,val status: String,val observedAt: Long)
+    private var importObservations by mutableStateOf<Map<String,ImportObservation>>(emptyMap())
+    fun observeImport(event: SharedPurchaseImportStatusBus.Observation) {
+        if (stale || event.date!=purchaseDate) return
+        val observed=rows.filter { it.sourceBookId==event.source && it.item.status=="COMPLETED" && it.orderSyncId in event.statuses }
+            .associate { it.pendingKey() to ImportObservation(it,event.statuses.getValue(it.orderSyncId),event.observedAt) }
+        importObservations=(importObservations+observed).filterValues { it.row in rows }.entries.takeLastBounded()
+    }
+    private fun Set<Map.Entry<String,ImportObservation>>.takeLastBounded(): Map<String,ImportObservation> =
+        sortedByDescending { it.value.observedAt }.take(300).associate { it.key to it.value }
+    fun expireImportObservations() {
+        val now=android.os.SystemClock.elapsedRealtime()
+        importObservations=importObservations.filterValues { now-it.observedAt in 0..90_000L && it.row in rows }
+    }
+    fun importStatus(row: SimpleSharedPurchaseClient.DailyRow): String? =
+        if(stale) null else importObservations[row.pendingKey()]?.takeIf { it.row==row }?.status
     var pendingItems by mutableStateOf<Set<String>>(emptySet())
     var warning by mutableStateOf("")
     var deliveryWarning by mutableStateOf("")
@@ -121,6 +139,17 @@ internal fun rememberDailySharedPurchaseState(
         if (session != null && withContext(Dispatchers.IO) { journal.forCurrentAccount(session).isNotEmpty() }) {
             runCatching { SimplePurchaseSyncWorker.enqueue(context) }
         }
+    }
+    LaunchedEffect(state) {
+        val active=session ?: return@LaunchedEffect
+        val viewer=state.viewerBookId ?: return@LaunchedEffect
+        val statusScope=SharedPurchaseImportStatusBus.scope(active,viewer)
+        SharedPurchaseImportStatusBus.events.collect { event ->
+            if(event.scope==statusScope && event.date==state.purchaseDate) state.observeImport(event)
+        }
+    }
+    LaunchedEffect(state) {
+        while(true) { delay(15_000L); state.expireImportObservations() }
     }
     LaunchedEffect(state) {
         if (session == null) return@LaunchedEffect
@@ -328,6 +357,7 @@ internal fun DailySharedPurchaseRow(
     busy: Boolean,
     stale: Boolean,
     alreadyAccounted: Boolean = false,
+    importStatus: String? = null,
     onComplete: () -> Unit
 ) {
     val item = row.item
@@ -345,7 +375,15 @@ internal fun DailySharedPurchaseRow(
     CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
         amount = if (amount.isBlank()) "金额待核对" else "¥$amount", unitPrice = unitPrice?.let { "¥$it" }, buyer = item.buyerName.ifBlank { "未指定采购人" },
         source = row.sourceBookName, remark = item.remark,
-        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else if (!pending && alreadyAccounted) "本机已入账" else null,
+        statusOverride = when {
+            busy -> "待同步"
+            stale -> "待刷新"
+            pending && !canComplete -> "待采购 · 查看"
+            !pending && importStatus != null -> SharedPurchaseImportStatusBus.label(importStatus,alreadyAccounted)
+            !pending && alreadyAccounted -> "本机已入账"
+            !pending -> "共享展示 · 入账待核对"
+            else -> null
+        },
         clickable = true, onClick = onComplete)
 }
 

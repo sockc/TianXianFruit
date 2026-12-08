@@ -229,6 +229,9 @@ internal object SharedPurchaseImportBridge {
                 delta.forget(capKey)
                 return Outcome.MORE_WORK
             }
+            // Read-only status from the very same bounded scan; never authorize
+            // a write or advance a ledger cursor from this UI observation.
+            SharedPurchaseImportStatusBus.publish(session,book,s.sourceBookId,s.date,candidates)
             metrics.ordersInspected += candidates.size
             val ready = candidates.filter { it.status in setOf("READY_FOR_IMPORT","READY_FOR_CORRECTION","READY_FOR_RETRACTION") &&
                 it.admissionDigest != null }
