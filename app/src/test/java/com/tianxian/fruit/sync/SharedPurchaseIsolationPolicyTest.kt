@@ -40,6 +40,28 @@ class SharedPurchaseIsolationPolicyTest {
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)
         assertTrue(SharedPurchaseIsolationPolicy.select((1..101).map { row("purchase_plan_item",it.toString(),tomorrow) },setOf(today),false,false).isEmpty())
     }
+    @Test fun deltaOnlySelectsNewOrChangedSourcesAndForcesPeriodicFullSweep() {
+        val p = SharedImportDeltaPolicy()
+        val initial = mapOf("a" to "1", "b" to "1")
+        assertNull(p.changedSources("book",initial,1000))
+        p.completeQuiet("book",initial,1000,full=true)
+        assertEquals(emptySet<String>(),p.changedSources("book",initial,2000))
+        val changed = mapOf("a" to "2","b" to "1","c" to "1")
+        assertEquals(setOf("a","c"),p.changedSources("book",changed,3000))
+        assertEquals(setOf("a","c"),p.changedSources("book",changed,4000))
+        p.completeQuiet("book",changed,5000,full=false)
+        assertEquals(emptySet<String>(),p.changedSources("book",changed,6000))
+        assertNull(p.changedSources("another",changed,6000))
+        assertNull(p.changedSources("book",changed,301000))
+    }
+    @Test fun interruptedOrRejectedDeltaCannotEstablishBaseline() {
+        val p = SharedImportDeltaPolicy()
+        p.completeQuiet("book",mapOf("a" to "1"),1000,full=false)
+        assertNull(p.changedSources("book",mapOf("a" to "1"),2000))
+        p.completeQuiet("book",mapOf("a" to "1"),3000,full=true)
+        p.forget("book")
+        assertNull(p.changedSources("book",mapOf("a" to "1"),4000))
+    }
     @Test fun quietSweepCooldownExpiresAndNewCursorOrSessionBypassesIt() {
         val policy = SharedImportQuietSweepPolicy()
         assertFalse(policy.shouldDefer("a",10,1000))

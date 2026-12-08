@@ -13,6 +13,7 @@ internal object SharedPurchaseImportBridge {
     private data class Cached(val at: Long, val capabilities: SimpleSharedPurchaseClient.Capabilities)
     private val cache = ConcurrentHashMap<String,Cached>()
     private val quietSweeps = SharedImportQuietSweepPolicy()
+    private val delta = SharedImportDeltaPolicy()
     private fun scope(session: CloudSession, book: String) =
         MessageDigest.getInstance("SHA-256").digest(
             "${session.baseUrl.trimEnd('/')}|${session.username}|$book".toByteArray(Charsets.UTF_8)
@@ -105,15 +106,52 @@ internal object SharedPurchaseImportBridge {
             prefs.getString("work:invitation", null)?.let { SimpleSharedPurchaseClient.ImportCursor(date, it) }
         }
         if (!active()) return Outcome.NONE
+        // Resume markers belong exclusively to the ordinary unfiltered sweep.
+        // A delta sweep never persists its pagination or candidate position.
+        val fresh = cursor == null && prefs.getString("scan:scope", null) == null
+        var discoveryState: Map<String, String>? = null
+        var changed: Set<String>? = null
+        if (caps.deltaDiscovery && fresh) {
+            discoveryState = try {
+                metrics.requests++
+                api.importWorkState(book)
+            } catch (_: Exception) { null }
+            if (!active()) return Outcome.NONE
+            if (discoveryState != null)
+                changed = delta.changedSources(capKey, discoveryState, SystemClock.elapsedRealtime())
+            else delta.forget(capKey)
+        } else delta.forget(capKey)
+        if (changed != null && changed.isEmpty()) {
+            quietSweeps.markQuiet(capKey, ledgerCursor, SystemClock.elapsedRealtime())
+            return Outcome.NONE
+        }
         metrics.requests++
-        val work = api.importWork(book, cursor)
+        var filtered = changed != null
+        var work = if (filtered) {
+            try { api.importWork(book, null, changed) }
+            catch (_: Exception) {
+                delta.forget(capKey)
+                filtered = false
+                metrics.requests++
+                api.importWork(book, cursor)
+            }
+        } else api.importWork(book, cursor)
+        if (!active()) return Outcome.NONE
+        if (filtered && (work.next != null || work.scopes.size > SharedImportScanPolicy.maxScopes)) {
+            // Large filtered results fall back to the normal persisted sweep.
+            delta.forget(capKey)
+            filtered = false
+            discoveryState = null
+            metrics.requests++
+            work = api.importWork(book, cursor)
+        }
         if (!active()) return Outcome.NONE
         var attempted = 0
         var scopesRead = 0
         var hadReady = false
         var skippedScope = false
         fun savePage(after: SimpleSharedPurchaseClient.ImportCursor?) {
-            if (!active()) return
+            if (!active() || filtered) return
             prefs.edit().apply {
                 if (after == null) remove("work:date").remove("work:invitation")
                 else putString("work:date",after.date).putString("work:invitation",after.invitationId)
@@ -133,13 +171,17 @@ internal object SharedPurchaseImportBridge {
                 catch (e: CloudApiException) {
                     if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return Outcome.NONE
                     skippedScope = true
+                    delta.forget(capKey)
                     // Explicit revoked/forbidden scope: skip for this sweep, not forever.
                     savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
                     continue
                 } catch (_: Exception) { return Outcome.NONE }
             val ready = candidates.filter { it.status in setOf("READY_FOR_IMPORT","READY_FOR_CORRECTION","READY_FOR_RETRACTION") &&
                 it.admissionDigest != null }
-            if (ready.isNotEmpty()) hadReady = true
+            if (ready.isNotEmpty()) {
+                hadReady = true
+                delta.forget(capKey)
+            }
             if (ready.map { it.orderId }.distinct().size != ready.size) return Outcome.NONE
             val after = prefs.getString("scan:order",null).takeIf { prefs.getString("scan:scope",null)==scopeKey }
             val remaining = SharedImportScanPolicy.remaining(ready.map { it.orderId },after)
@@ -148,7 +190,7 @@ internal object SharedPurchaseImportBridge {
                 val candidate = ready.single { it.orderId == id }
                 attempted++
                 fun markAttempt() {
-                    if (!active()) return
+                    if (!active() || filtered) return
                     prefs.edit().putString("scan:scope",scopeKey).putString("scan:order",id).apply()
                 }
                 var dispatched = false
@@ -197,8 +239,14 @@ internal object SharedPurchaseImportBridge {
         // Only the last page of a quiet sweep earns a short cooldown. A newer
         // ordinary cursor or new login immediately bypasses it. Never cache
         // authority or candidate admission; never persist this timing hint.
-        if (clean() && work.next == null && !hadReady && !skippedScope)
-            quietSweeps.markQuiet(capKey, ledgerCursor, SystemClock.elapsedRealtime())
+        if (clean() && work.next == null && !hadReady && !skippedScope) {
+            val finishedAt = SystemClock.elapsedRealtime()
+            quietSweeps.markQuiet(capKey, ledgerCursor, finishedAt)
+            // Snapshot is taken BEFORE discovery. Any concurrent event will
+            // differ on the next state read. Never adopt a partial page.
+            if (fresh && discoveryState != null && work.scopes.size <= SharedImportScanPolicy.maxScopes)
+                delta.completeQuiet(capKey, discoveryState, finishedAt, full = !filtered)
+        }
         return Outcome.NONE
     }
 }

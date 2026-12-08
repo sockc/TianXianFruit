@@ -185,7 +185,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false,
         val productMappings: Boolean = false, val importPreview: Boolean = false,
         val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false,
-        val pendingDelete: Boolean = false)
+        val pendingDelete: Boolean = false, val deltaDiscovery: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -199,7 +199,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_source_seal_v84"),
             enabled && caps.optBoolean("automatic_product_resolution"),
-            enabled && caps.optBoolean("shared_pending_delete_v87"))
+            enabled && caps.optBoolean("shared_pending_delete_v87"),
+            enabled && caps.optBoolean("shared_import_delta_v89"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -475,18 +476,45 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             result.optString("status") == "SEALED"
     }
 
-    fun importWork(book: String, cursor: ImportCursor?): ImportWork {
-        val query = cursor?.let {
-            require(java.time.LocalDate.parse(it.date).toString() == it.date)
-            "?after_date=${it.date}&after_invitation=${id(it.invitationId)}"
-        }.orEmpty()
+    /** Read-only source revisions; absence or invalid response must fall back. */
+    fun importWorkState(book: String): Map<String, String>? {
+        val json = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/import-work-state/${id(book)}"))
+        require(json.getString("book_id") == id(book))
+        if (!json.getBoolean("available")) return null
+        val rows = json.getJSONArray("sources")
+        require(rows.length() <= 32)
+        val result = linkedMapOf<String, String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val source = id(row.getString("source_book_id"))
+            val revision = row.getString("revision")
+            require(revision.matches(Regex("^[0-9a-f]{64}$")) && source !in result)
+            result[source] = revision
+        }
+        return result
+    }
+
+    fun importWork(book: String, cursor: ImportCursor?, sourceBooks: Set<String>? = null): ImportWork {
+        val params = mutableListOf<String>()
+        if (cursor != null) {
+            require(java.time.LocalDate.parse(cursor.date).toString() == cursor.date)
+            params += "after_date=${cursor.date}"
+            params += "after_invitation=${id(cursor.invitationId)}"
+        }
+        if (sourceBooks != null) {
+            require(sourceBooks.isNotEmpty() && sourceBooks.size <= 32)
+            params += "source_books=" + sourceBooks.map { id(it) }.sorted().joinToString(",")
+        }
+        val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         val json = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/import-work/${id(book)}$query"))
         require(json.getString("book_id") == id(book))
         val scopes = json.getJSONArray("scopes")
         require(scopes.length() <= 20)
         return ImportWork((0 until scopes.length()).map {
             val row = scopes.getJSONObject(it)
-            ImportScope(id(row.getString("invitation_id")), id(row.getString("source_book_id")),
+            val source = id(row.getString("source_book_id"))
+            require(sourceBooks == null || source in sourceBooks)
+            ImportScope(id(row.getString("invitation_id")), source,
                 java.time.LocalDate.parse(row.getString("purchase_date")).toString())
         }, json.optJSONObject("next_cursor")?.let {
             ImportCursor(java.time.LocalDate.parse(it.getString("purchase_date")).toString(),

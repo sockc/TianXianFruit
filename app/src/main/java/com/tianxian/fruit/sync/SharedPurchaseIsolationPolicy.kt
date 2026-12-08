@@ -80,3 +80,27 @@ internal class SharedImportQuietSweepPolicy(private val cooldownMs: Long = 30_00
         if (recent.size > 32) recent.remove(recent.keys.first())
     }
 }
+
+/** A process-local optimization, never a financial checkpoint. Only a complete
+ * quiet single-page sweep can establish a baseline. Changes are compared by
+ * exact source identity. Full discovery is forced at least every five minutes
+ * when ordinary sync continues, even if no hint changes. */
+internal class SharedImportDeltaPolicy(private val fullIntervalMs: Long = 300_000L) {
+    private data class Baseline(val revisions: Map<String, String>, val fullAt: Long)
+    private val recent = linkedMapOf<String, Baseline>()
+    @Synchronized fun changedSources(scope: String, current: Map<String, String>, now: Long): Set<String>? {
+        val baseline = recent[scope] ?: return null
+        if (now < baseline.fullAt || now - baseline.fullAt >= fullIntervalMs) {
+            recent.remove(scope)
+            return null
+        }
+        return current.filter { (source, revision) -> baseline.revisions[source] != revision }.keys.toSet()
+    }
+    @Synchronized fun completeQuiet(scope: String, current: Map<String, String>, now: Long, full: Boolean) {
+        val fullAt = if (full) now else recent[scope]?.fullAt ?: return
+        recent.remove(scope)
+        recent[scope] = Baseline(current.toMap(), fullAt)
+        if (recent.size > 32) recent.remove(recent.keys.first())
+    }
+    @Synchronized fun forget(scope: String) { recent.remove(scope) }
+}
