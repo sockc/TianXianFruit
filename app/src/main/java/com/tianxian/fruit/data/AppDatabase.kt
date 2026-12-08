@@ -4402,6 +4402,19 @@ class AppDatabase(
         )
     }
 
+    internal fun sharedPurchaseResetDate(collaborationSyncId: String): String? =
+        readableDatabase.rawQuery(
+            "SELECT pp.plan_date FROM purchase_collaboration pc " +
+                "JOIN purchase_plan_item pi ON pi.sync_id=pc.plan_item_sync_id " +
+                "JOIN purchase_plan pp ON pp.id=pi.plan_id " +
+                "WHERE pc.sync_id=? LIMIT 2", arrayOf(collaborationSyncId)
+        ).use { c ->
+            if (!c.moveToFirst()) null else {
+                val date = c.getString(0)
+                if (c.moveToNext()) null else date
+            }
+        }
+
     fun getSyncPayload(
         tableName: String,
         syncId: String
@@ -7110,6 +7123,42 @@ class AppDatabase(
             val currentSyncId = getPurchaseOrderSyncId(db, id)
             if (currentSyncId.isBlank() || currentSyncId != orderSyncId ||
                 com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(currentSyncId)) return false
+            // Queue the original order tombstone before its plan/collaboration reset.
+            db.update(
+                "purchase_order",
+                ContentValues().apply {
+                    put("deleted", 1)
+                    put("sync_status", 2)
+                    put("updated_at", now)
+                },
+                "id=?",
+                arrayOf(id.toString())
+            )
+
+            db.update(
+                "purchase_item",
+                ContentValues().apply {
+                    put("deleted", 1)
+                    put("sync_status", 2)
+                    put("updated_at", now)
+                },
+                "order_id=?",
+                arrayOf(id.toString())
+            )
+
+            if (orderSyncId.isNotBlank()) {
+                db.update(
+                    "purchase_activity",
+                    ContentValues().apply {
+                        put("deleted", 1)
+                        put("sync_status", 2)
+                        put("updated_at", now)
+                    },
+                    "order_sync_id=?",
+                    arrayOf(orderSyncId)
+                )
+            }
+
             val affectedPlanIds = mutableSetOf<Long>()
 
             if (orderSyncId.isNotBlank()) {
@@ -7165,41 +7214,6 @@ class AppDatabase(
                         arrayOf(linked.third)
                     )
                 }
-            }
-
-            db.update(
-                "purchase_order",
-                ContentValues().apply {
-                    put("deleted", 1)
-                    put("sync_status", 2)
-                    put("updated_at", now)
-                },
-                "id=?",
-                arrayOf(id.toString())
-            )
-
-            db.update(
-                "purchase_item",
-                ContentValues().apply {
-                    put("deleted", 1)
-                    put("sync_status", 2)
-                    put("updated_at", now)
-                },
-                "order_id=?",
-                arrayOf(id.toString())
-            )
-
-            if (orderSyncId.isNotBlank()) {
-                db.update(
-                    "purchase_activity",
-                    ContentValues().apply {
-                        put("deleted", 1)
-                        put("sync_status", 2)
-                        put("updated_at", now)
-                    },
-                    "order_sync_id=?",
-                    arrayOf(orderSyncId)
-                )
             }
 
             affectedPlanIds.forEach { planId ->
