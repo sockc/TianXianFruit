@@ -8401,16 +8401,14 @@ private fun PurchaseScreen(
             return false
         }
 
+        val invalid = rowsToSave.firstOrNull { row -> fruits.none { it.id == row.fruitId } }
+        if (invalid != null) {
+            message = invalid.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
+            return false
+        }
         var savedCount = 0
         rowsToSave.forEach { row ->
-            val fruit =
-                fruits.firstOrNull { it.id == row.fruitId }
-                    ?: row.fruitId?.let { id ->
-                        row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                            FruitOption(id, name, row.unit)
-                        }
-                    }
-                    ?: return@forEach
+            val fruit = fruits.firstOrNull { it.id == row.fruitId } ?: return@forEach
             val buyer = row.buyerId?.let { id -> partners.firstOrNull { it.id == id } }
             val itemId =
                 db.upsertPurchaseDraftToCollaboration(
@@ -8477,15 +8475,9 @@ private fun PurchaseScreen(
             return false
         }
 
-        val fruit =
-            fruits.firstOrNull { it.id == row.fruitId }
-                ?: row.fruitId?.let { id ->
-                    row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                        FruitOption(id, name, row.unit)
-                    }
-                }
+        val fruit = fruits.firstOrNull { it.id == row.fruitId }
         if (fruit == null) {
-            message = "商品已失效，请重新选择"
+            message = row.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
             return false
         }
 
@@ -8673,15 +8665,14 @@ private fun PurchaseScreen(
             return
         }
 
+        val invalidFruit = pendingRows.firstOrNull { row -> fruits.none { it.id == row.fruitId } }
+        if (invalidFruit != null) {
+            message = invalidFruit.fruitId?.let { db.purchaseFruitProblem(it) } ?: "商品已失效，请重新选择"
+            return
+        }
         val targets =
             pendingRows.mapNotNull { row ->
-                val fruit =
-                    fruits.firstOrNull { it.id == row.fruitId }
-                        ?: row.fruitId?.let { id ->
-                            row.fruitNameSnapshot.takeIf { it.isNotBlank() }?.let { name ->
-                                FruitOption(id, name, row.unit)
-                            }
-                        }
+                val fruit = fruits.firstOrNull { it.id == row.fruitId }
                 val buyer = row.buyerId?.let { id -> partners.firstOrNull { it.id == id } }
                 if (fruit == null || buyer == null) null else Triple(row, fruit, buyer)
             }
@@ -9063,6 +9054,11 @@ private fun PurchaseScreen(
                             purchaseProgressAmount(groupEntries.map { pair ->
                                 pair.first?.let { collaborationItemFor(it)?.estimatedAmount?.toString() }
                             }))
+                        if (fruits.none { it.id == planItem.fruitId }) {
+                            Text(db.purchaseFruitProblem(planItem.fruitId) ?: "${planItem.fruitName} 已失效，请修改",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         PurchasePlanStatusCard(
                             item = planItem,
                             completed = false,
@@ -9706,7 +9702,7 @@ private fun PurchaseScreen(
                     message = "商品已添加"
                     onChanged()
                 } else {
-                    message = "商品保存失败"
+                    message = "商品保存失败：名称可能属于已删除或停用商品，请在商品管理核对"
                 }
                 addFruitDialog = false
                 pendingFruitRowId = null
@@ -9826,7 +9822,11 @@ private fun PurchaseScreen(
                 }
             },
             onComplete = {
-                protectHistoricalAction(date, if (completed) "把 ${item.fruitName} 的历史采购恢复为未完成" else "完成 ${item.fruitName} 的历史采购") {
+                val problem = if (completed) null else db.purchaseFruitProblem(item.fruitId)
+                if (problem != null) {
+                    message = problem
+                    planActionItem = null
+                } else protectHistoricalAction(date, if (completed) "把 ${item.fruitName} 的历史采购恢复为未完成" else "完成 ${item.fruitName} 的历史采购") {
                     planActionItem = null
                     if (completed) restoreCompletedItem = item else {
                         completeDialogItem = item
