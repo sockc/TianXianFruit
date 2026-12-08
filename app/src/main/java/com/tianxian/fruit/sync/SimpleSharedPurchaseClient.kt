@@ -54,7 +54,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val item: Item, val planVersion: Long,
         val orderSyncId: String = "", val canComplete: Boolean = false,
         val expiresAtMillis: Long = 0L,
-        val grantRevision: Long? = null
+        val grantRevision: Long? = null,
+        val completedGrantRevision: Long? = null
     )
 
     fun acceptDay(invitation: ScopedPurchaseInvitationClient.Invitation, ownBookId: String?, inviterBuyerId: Long? = null) {
@@ -114,7 +115,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                         row.optString("estimated_amount"))
                     val version = row.optLong("expected_plan_version")
                     result.add(DailyRow(bid, name, iid, sid, item, version, order,
-                        allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0, expiry, grantRevision))
+                        allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0, expiry, grantRevision,
+                        source.optLong("grant_revision").takeIf { it > 0L }))
                 }
             }
         }
@@ -186,7 +188,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val productMappings: Boolean = false, val importPreview: Boolean = false,
         val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false,
         val pendingDelete: Boolean = false, val deltaDiscovery: Boolean = false,
-        val orderCandidatePage: Boolean = false, val pendingEdit: Boolean = false)
+        val orderCandidatePage: Boolean = false, val pendingEdit: Boolean = false,
+        val completedCancel: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -203,7 +206,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optBoolean("shared_pending_delete_v87"),
             enabled && caps.optBoolean("shared_import_delta_v89"),
             enabled && caps.optBoolean("shared_import_order_page_v90"),
-            enabled && caps.optBoolean("shared_pending_edit_v91"))
+            enabled && caps.optBoolean("shared_pending_edit_v91"),
+            enabled && caps.optBoolean("shared_completed_cancel_v93"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -389,6 +393,62 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             result.optLong("collaboration_version") == row.item.collaborationVersion + 1L &&
             result.optLong("plan_version") == row.planVersion + 1L) { "修改回执待核对" }
         return result
+    }
+
+    data class CompletedLine(val syncId: String,val name: String,val quantity: String,val unit: String,val amount: String)
+    data class CompletedPreview(val digest: String,val targetCursor: Long,val lines: List<CompletedLine>,
+        val total: String,val canRestore: Boolean,val mirrorCount: Int)
+
+    private fun completedSelection(row: DailyRow,date: String,viewerBookId: String,device: String): JSONObject {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        require(row.item.status == "COMPLETED" && row.orderSyncId.isNotBlank() && row.completedGrantRevision != null)
+        return JSONObject().put("source_book_id",id(row.sourceBookId)).put("viewer_book_id",id(viewerBookId))
+            .put("purchase_date",date).put("expected_grant_revision",row.completedGrantRevision)
+            .put("order_sync_id",row.orderSyncId).put("item_sync_id",row.item.syncId).put("device_id",device)
+    }
+
+    private fun completedIdentity(result: JSONObject,row: DailyRow,date: String,viewer: String): Boolean =
+        result.getString("source_book_id") == id(row.sourceBookId) &&
+            result.getString("viewer_book_id") == id(viewer) &&
+            result.getString("invitation_id") == id(row.invitationId) &&
+            result.getString("purchase_date") == date &&
+            result.getString("order_sync_id") == row.orderSyncId &&
+            result.getString("item_sync_id") == row.item.syncId
+
+    fun previewCompleted(row: DailyRow,date: String,viewer: String,device: String): CompletedPreview {
+        val result=JSONObject(wire.request("POST","/api/v1/purchase-collab/simple/completed-preview-v93/${id(row.invitationId)}",
+            completedSelection(row,date,viewer,device)))
+        check(completedIdentity(result,row,date,viewer)) { "已完成采购身份不一致" }
+        val lines=result.getJSONArray("items")
+        val count=result.getInt("item_count")
+        val mirror=result.getInt("mirror_count")
+        val cursor=AtomicPurchaseV92Policy.integer(result.get("target_cursor")) ?: error("账本游标无效")
+        val digest=result.getString("digest")
+        check(count in 1..30 && lines.length()==count && mirror in 0..1 && cursor>=0 && digest.matches(Regex("^[0-9a-f]{64}$")))
+        val members=(0 until count).map { i ->
+            val line=lines.getJSONObject(i)
+            CompletedLine(line.getString("sync_id"),line.getString("name"),line.getString("quantity"),
+                line.getString("unit"),line.getString("amount"))
+        }
+        check(members.map { it.syncId }.toSet().size==count && members.any { it.syncId==row.item.syncId })
+        val total=result.getString("total_cost")
+        check(SharedCompletedCancelPolicy.amountsMatch(total,members.map { it.amount })) { "采购整单金额待核对" }
+        return CompletedPreview(digest,cursor,members,total,result.getBoolean("can_restore"),mirror)
+    }
+
+    fun cancelCompleted(row: DailyRow,date: String,viewer: String,device: String,preview: CompletedPreview,action: String) {
+        require(action=="DELETE" || action=="RESTORE" && preview.canRestore)
+        val body=completedSelection(row,date,viewer,device).put("action",action)
+            .put("expected_digest",preview.digest).put("expected_target_cursor",preview.targetCursor)
+        val operation=UUID.nameUUIDFromBytes(("shared-cancel-v93|${session.username}|${id(row.invitationId)}|"+body.toString())
+            .toByteArray(Charsets.UTF_8)).toString()
+        body.put("operation_id",operation)
+        val result=JSONObject(wire.request("POST","/api/v1/purchase-collab/simple/cancel-completed-v93/${id(row.invitationId)}",body))
+        check(completedIdentity(result,row,date,viewer) && result.getBoolean("completed_cancelled") &&
+            result.getString("status") in setOf("cancelled","already_applied") &&
+            result.getString("operation_id")==operation && result.getString("action")==action &&
+            result.getString("digest")==preview.digest && result.getInt("item_count")==preview.lines.size &&
+            result.getInt("mirror_count")==preview.mirrorCount) { "撤销或删除整单回执待核对" }
     }
 
     data class ImportPreference(val enabled: Boolean, val revision: Long, val automaticAvailable: Boolean)

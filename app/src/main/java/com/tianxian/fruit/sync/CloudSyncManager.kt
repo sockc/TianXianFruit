@@ -144,6 +144,8 @@ class CloudSyncManager(
     // unknown financial operation. No credentials are persisted in it.
     private val v69DailyPrefs = appContext.getSharedPreferences("v69_daily_operations_rc12", Context.MODE_PRIVATE)
 
+    private val atomicPurchaseJournal = AtomicPurchaseV92Journal(appContext)
+
     private val autoExecutor =
         Executors.newSingleThreadExecutor()
     private val refreshTokenStore = SecureRefreshTokenStore(appContext)
@@ -1472,11 +1474,13 @@ class CloudSyncManager(
         clearSharedImportAdmissions()
     }
 
+    @Synchronized
     fun resolveConflictUseCloud(
         db: AppDatabase,
         book: LedgerBook,
         conflict: SyncConflictRecord
     ): CloudSyncResult {
+        check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执待核对，请先同步；暂不处理普通冲突" }
         db.resolveConflictUseCloud(
             conflict
         )
@@ -1487,11 +1491,13 @@ class CloudSyncManager(
         )
     }
 
+    @Synchronized
     fun resolveConflictsUseCloud(
         db: AppDatabase,
         book: LedgerBook,
         conflicts: List<SyncConflictRecord>
     ): CloudSyncResult {
+        check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执待核对，请先同步；暂不处理普通冲突" }
         conflicts.forEach {
             db.resolveConflictUseCloud(it)
         }
@@ -1502,11 +1508,13 @@ class CloudSyncManager(
         )
     }
 
+    @Synchronized
     fun resolveConflictUseLocal(
         db: AppDatabase,
         book: LedgerBook,
         conflict: SyncConflictRecord
     ): CloudSyncResult {
+        check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执待核对，请先同步；暂不处理普通冲突" }
         val current =
             requireSession()
 
@@ -1533,11 +1541,13 @@ class CloudSyncManager(
         )
     }
 
+    @Synchronized
     fun resolveConflictsUseLocal(
         db: AppDatabase,
         book: LedgerBook,
         conflicts: List<SyncConflictRecord>
     ): CloudSyncResult {
+        check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执待核对，请先同步；暂不处理普通冲突" }
         val current =
             requireSession()
 
@@ -2524,6 +2534,135 @@ class CloudSyncManager(
         return result.values.toList()
     }
 
+    private data class AtomicPurchaseRound(val uploaded: Int, val held: Int, val more: Boolean)
+
+    private fun atomicPurchaseCapability(current: CloudSession): Boolean {
+        val result = try {
+            requestJson(current.baseUrl,"GET","/api/v1/sync/purchase-order-atomic-v92/capabilities",
+                null,current.token) as JSONObject
+        } catch (e: CloudApiException) {
+            if (e.statusCode == 404) return false
+            throw e
+        }
+        if (!result.getBoolean("standalone_new_temporary")) return false
+        check(result.getInt("version") == 1 && result.getInt("max_items") == AtomicPurchaseV92Policy.maxItems) {
+            "原子采购接口契约变化，保留本机订单"
+        }
+        return true
+    }
+
+    /** Replay frozen originals before new work. A definite V92 rollback can
+     * isolate one order; all other failures keep the journal and stop legacy
+     * push, conflict resolution, pull, and financial admission.
+     */
+    private fun atomicPurchaseRound(
+        current: CloudSession, db: AppDatabase, book: LedgerBook, cloudBook: CloudBookInfo,
+        enabled: Boolean, attempted: MutableSet<String>, preferred: List<SyncChangeRecord> = emptyList()
+    ): AtomicPurchaseRound {
+        val policy = AtomicPurchaseV92Policy
+        val device = serverDeviceId(current)
+        val scope = SharedImportRecoveryPolicy.scope(current.baseUrl,current.username,device,cloudBook.id)
+        val entries = atomicPurchaseJournal.read(book.id).toMutableList()
+        var uploaded = 0
+        if (entries.isNotEmpty()) {
+            check(enabled && cloudBook.id == book.id && cloudBook.ownerUsername == current.username &&
+                entries.all { it.scope == scope && it.request().getString("book_id") == cloudBook.id &&
+                    it.request().getString("device_id") == device }) {
+                "原子采购待核对，原账号、设备、账本或接口已变化；禁止普通同步"
+            }
+        }
+        if (!enabled) return AtomicPurchaseRound(0,0,false)
+        if (db.getSyncConflictCount() != 0) return AtomicPurchaseRound(0,entries.size,false)
+
+        fun checkSession() {
+            val live = session()
+            check(live != null && live.baseUrl == current.baseUrl && live.username == current.username &&
+                !closed && serverDeviceId(live) == device) { "原子采购账号或设备已变化，本机记录保留" }
+        }
+        fun finish(entry: AtomicPurchaseV92Journal.Entry) {
+            // A confirmed journal survives a crash between response and local acknowledgement.
+            db.acknowledgeAtomicPurchaseV92(entry.keys(),entry.localIds)
+            uploaded += entry.localIds.size
+            entries.removeAll { it.orderId == entry.orderId }
+            atomicPurchaseJournal.write(book.id,entries)
+            SharedPurchaseRefreshBus.publish(current,cloudBook.id)
+        }
+        fun send(entry: AtomicPurchaseV92Journal.Entry) {
+            if (entry.confirmed) {
+                finish(entry)
+                return
+            }
+            checkSession()
+            check(db.getSyncConflictCount() == 0) { "原子采购遇到人工冲突，原记录保留" }
+            // Recommit before every POST: a failed disk commit must never be bypassed.
+            atomicPurchaseJournal.write(book.id,entries)
+            val response = try {
+                requestJson(current.baseUrl,"POST","/api/v1/sync/purchase-order-atomic-v92",
+                    entry.request(),current.token) as JSONObject
+            } catch (e: CloudApiException) {
+                // Only this exact rollback code is isolatable. In particular,
+                // permission, other 409, or lost response may be ambiguous.
+                if (e.statusCode == 409 && e.message == "V92_ATOMIC_ORDER_REJECTED") {
+                    // Keep every original request, including a prior unknown outcome.
+                    // Rotate exact refusals to the tail for fair subsequent retries.
+                    entries.removeAll { it.orderId == entry.orderId }
+                    entries += entry.copy(rejected=true)
+                    atomicPurchaseJournal.write(book.id,entries)
+                    return
+                }
+                throw e
+            }
+            val accepted = response.getJSONArray("accepted")
+            val receipts = (0 until accepted.length()).map { i ->
+                val r = accepted.getJSONObject(i)
+                AtomicPurchaseV92Policy.Receipt(
+                    AtomicPurchaseV92Policy.Key(r.getString("table_name"),r.getString("sync_id"),
+                        policy.integer(r.get("row_version")) ?: error("原子采购回执版本异常")),
+                    r.getString("status"))
+            }
+            check(policy.exactReceipt(entry.keys(),receipts,response.getJSONArray("conflicts").length())) {
+                "原子采购整单回执未核对，保留原请求"
+            }
+            val confirmed = entry.copy(confirmed=true,rejected=false)
+            val index = entries.indexOfFirst { it.orderId == entry.orderId }
+            check(index >= 0)
+            entries[index] = confirmed
+            atomicPurchaseJournal.write(book.id,entries)
+            finish(confirmed)
+        }
+        // Finish durable confirmations first without a network slot.
+        for (e in entries.filter { it.confirmed }) finish(e)
+        val existing = entries.filterNot { it.orderId in attempted }
+        val retries = policy.retryIds(existing.filterNot { it.rejected }.map { it.orderId },
+            existing.filter { it.rejected }.map { it.orderId }, policy.maxDispatches-attempted.size)
+        for (id in retries) {
+            val e = entries.single { it.orderId == id }
+            if (attempted.add(id)) send(e)
+        }
+        val heads = db.getPendingSyncChangesExcludingTables(emptySet(),101,setOf("purchase_order" to "UPSERT"))
+        val candidates = (preferred.mapNotNull { db.atomicPurchaseParentSyncId(it.tableName,it.recordSyncId) } +
+            heads.map { it.recordSyncId }).distinct()
+        var more = false
+        for (sid in candidates) {
+            if (sid in attempted || entries.any { it.orderId == sid }) continue
+            val group = db.standaloneAtomicPurchaseSnapshot(sid,current.username) ?: continue
+            if (group.any { !canPushChange(cloudBook,it.change) }) continue
+            if (attempted.size >= policy.maxDispatches || entries.size >= 32) { more = true; break }
+            checkSession()
+            val changes = JSONArray(group.map { s ->
+                JSONObject().put("table_name",s.change.tableName).put("sync_id",s.change.recordSyncId)
+                    .put("row_version",s.change.rowVersion).put("operation",s.change.operation).put("payload",s.payload)
+            })
+            val body = JSONObject().put("book_id",cloudBook.id).put("device_id",device).put("changes",changes)
+            val entry = AtomicPurchaseV92Journal.Entry(scope,body.toString(),group.flatMap { it.localChangeIds })
+            check(entry.keys().size == entry.localIds.size)
+            entries += entry
+            attempted += sid
+            send(entry)
+        }
+        return AtomicPurchaseRound(uploaded,entries.size,more)
+    }
+
     @Synchronized
     fun syncCurrentBook(db: AppDatabase, book: LedgerBook): CloudSyncResult =
         syncCurrentBook(db, book, null)
@@ -2617,6 +2756,34 @@ class CloudSyncManager(
             db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
 
+        // A pending atomic journal must be resolved before ordinary conflict
+        // resolution, which can otherwise upload or overwrite individual rows.
+        var uploadedCount = 0
+        val atomicAttempted = linkedSetOf<String>()
+        var atomicCapability: Boolean? = null
+        fun atomicEnabled(): Boolean {
+            if (!canEdit || cloudBook.id != book.id || cloudBook.ownerUsername != current.username ||
+                cloudBook.role !in setOf("OWNER","SUPERADMIN")) return false
+            atomicCapability?.let { return it }
+            return atomicPurchaseCapability(current).also { atomicCapability = it }
+        }
+        fun partialAtomic(round: AtomicPurchaseRound): CloudSyncResult {
+            val detail = if (round.held > 0)
+                "原子采购：${round.held} 笔订单待核对，其他符合条件订单已独立处理；原记录保留，普通同步暂缓"
+            else "原子采购：本轮达到处理上限，其余订单保留待同步"
+            setTableSyncError(book.id,"purchase_order",detail)
+            db.setLastCloudSync(db.getLastCloudSyncAt(),detail)
+            if (round.held == 0 && round.more) scheduleAutoSync(book,purchasePriority=true)
+            return CloudSyncResult(uploadedCount,0,db.getManualSyncConflictCount(),db.getServerCursor(),detail,null)
+        }
+        if (atomicPurchaseJournal.has(book.id)) {
+            val round = atomicPurchaseRound(current,db,book,cloudBook,atomicEnabled(),atomicAttempted)
+            uploadedCount += round.uploaded
+            if (round.held > 0 || round.more) return partialAtomic(round)
+        }
+        if (getTableSyncError(book.id,"purchase_order").startsWith("原子采购："))
+            clearTableSyncError(book.id,"purchase_order")
+
         // V1.4.7.62：普通版本冲突不再打断用户。按记录 updated_at 判定最新内容，
         // 时间相同再比较 row_version；仍相同则云端作为稳定仲裁。
         // 只有“批量删除保护”会保留为人工确认。
@@ -2629,7 +2796,6 @@ class CloudSyncManager(
         )
 
         if (priorFinance != db.v64FinanceCorrection()) fullRefresh = true
-        var uploadedCount = 0
         var conflictCount =
             db.getManualSyncConflictCount()
         val blockedTables = linkedSetOf<String>()
@@ -2722,6 +2888,18 @@ class CloudSyncManager(
                     break
                 }
 
+                // Before legacy purchase writes, look for complete independent
+                // orders (including other eligible orders beyond the current row).
+                val tryAtomic = !isolatedPlanOnly && !isSharedDeleteRecovery &&
+                    (allowedPending.any { it.tableName in AtomicPurchaseV92Policy.tables } ||
+                        db.getPendingSyncChangeCount(setOf("purchase_order")) > 0) && atomicEnabled()
+                if (tryAtomic) {
+                    val round = atomicPurchaseRound(current,db,book,cloudBook,true,atomicAttempted,allowedPending)
+                    uploadedCount += round.uploaded
+                    if (round.held > 0 || round.more) return partialAtomic(round)
+                    if (round.uploaded > 0) continue
+                }
+
                 // 同一业务表单独推送，避免新版业务表暂未被服务器接受时
                 // 把采购、营业、结算等旧表的同步一起阻塞。
                 val tableName =
@@ -2745,7 +2923,8 @@ class CloudSyncManager(
                             cloudBook,
                             pendingPlanOnly = isPriorityBatch,
                             sharedDeleteOnly = isSharedDeleteRecovery,
-                            independentHeldDates = if (isolatedPlanOnly) heldSharedDates.toSet() else null
+                            independentHeldDates = if (isolatedPlanOnly) heldSharedDates.toSet() else null,
+                            atomicUsername = current.username.takeIf { tryAtomic }
                         ).also {
                             if (!sharedCollisionDeferred) clearTableSyncError(
                                 book.id,
@@ -3816,6 +3995,23 @@ class CloudSyncManager(
             .apply()
     }
 
+    /** Serialize remote cancellation with normal push/pull. Never modify
+     * local financial rows optimistically; the next ordinary pull applies events.
+     */
+    @Synchronized
+    internal fun cancelCompletedSharedPurchase(
+        db: AppDatabase, current: CloudSession, viewer: String,
+        row: SimpleSharedPurchaseClient.DailyRow, date: String,
+        preview: SimpleSharedPurchaseClient.CompletedPreview, action: String
+    ) {
+        check(session()==current && !closed) { "当前登录已变化" }
+        check(!atomicPurchaseJournal.has(db.ledgerId)) { "有原子采购待核对，请先同步" }
+        check(db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0) { "本账本有待同步记录，请先同步" }
+        check(db.getServerCursor()==preview.targetCursor) { "本账本云端数据已变化，请先同步再操作" }
+        check(SimplePurchaseJournal(appContext).forCurrentAccount(current).isEmpty()) { "仍有共享采购待同步，请先核对" }
+        SimpleSharedPurchaseClient(current).cancelCompleted(row,date,viewer,serverDeviceId(current),preview,action)
+    }
+
     /** Reuse this account's registered cloud device identity for scoped buys. */
     internal fun simplePurchaseDeviceId(): String? =
         session()?.let { serverDeviceId(it) }
@@ -3934,14 +4130,23 @@ class CloudSyncManager(
         cloudBook: CloudBookInfo,
         pendingPlanOnly: Boolean = false,
         sharedDeleteOnly: Boolean = false,
-        independentHeldDates: Set<String>? = null
+        independentHeldDates: Set<String>? = null,
+        atomicUsername: String? = null
     ): PushBatchResult {
+        check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执未确认，禁止普通分表上传" }
         val changes = JSONArray()
         val snapshots = pending.map { change ->
             db.getSyncUploadSnapshot(change)
                 ?: throw IllegalStateException("待同步记录不存在：${change.tableName}")
         }.filter { canPushChange(cloudBook, it.change) }
         if (snapshots.isEmpty()) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
+        // Recheck actual membership at the legacy dispatch boundary. A newly
+        // complete order must be reconsidered in the atomic selection loop.
+        if (atomicUsername != null && snapshots.any { s ->
+                db.atomicPurchaseParentSyncId(s.change.tableName,s.change.recordSyncId)?.let { sid ->
+                    db.standaloneAtomicPurchaseSnapshot(sid,atomicUsername) != null
+                } == true
+            }) return PushBatchResult(emptyList(),emptyList(),selectionChanged=true)
         // The UI can edit a plan between queue selection and snapshot creation.
         // Fall back to the original queue rather than priority-send a completion.
         if (pendingPlanOnly && (snapshots.size != pending.size ||

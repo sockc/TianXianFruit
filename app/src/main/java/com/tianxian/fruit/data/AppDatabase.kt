@@ -4361,6 +4361,92 @@ class AppDatabase(
         } finally { db.endTransaction() }
     }
 
+    /** Read the complete new temporary order in ONE SQLite transaction.
+     * Including tombstones and previously acknowledged history is deliberate:
+     * neither a partially sent legacy group nor an edited order may enter V92.
+     * This is only a snapshot; no queue entries are acknowledged here.
+     */
+    internal fun standaloneAtomicPurchaseSnapshot(
+        orderSyncId: String, username: String
+    ): List<SyncUploadSnapshot>? {
+        val policy = com.tianxian.fruit.sync.AtomicPurchaseV92Policy
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            if (getManualSyncConflictCount() != 0 ||
+                getPendingSyncChangeCount(setOf("fruit","partner","store")) != 0) return null
+            val order = getSyncPayload("purchase_order",orderSyncId) ?: return null
+            val pk = policy.integer(order.opt("id"))?.takeIf { it > 0 } ?: return null
+            if (sql.rawQuery("SELECT 1 FROM purchase_collaboration WHERE purchase_order_sync_id=? LIMIT 1",
+                    arrayOf(orderSyncId)).use { it.moveToFirst() }) return null
+            fun ids(query: String, arg: String): List<String> =
+                sql.rawQuery(query,arrayOf(arg)).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0)) }
+                }
+            val items = ids("SELECT sync_id FROM purchase_item WHERE order_id=? ORDER BY sync_id LIMIT 31",pk.toString())
+            val activities = ids("SELECT sync_id FROM purchase_activity WHERE order_sync_id=? LIMIT 2",orderSyncId)
+            if (items.size !in 1..policy.maxItems || activities.size != 1) return null
+            val members = listOf("purchase_order" to orderSyncId) +
+                items.map { "purchase_item" to it } + ("purchase_activity" to activities.single())
+            val snapshots = members.map { (table,sid) ->
+                val change = sql.rawQuery(
+                    "SELECT * FROM sync_change_log WHERE table_name=? AND record_sync_id=? ORDER BY id LIMIT 2",
+                    arrayOf(table,sid)
+                ).use { c ->
+                    if (!c.moveToFirst() || c.int("uploaded") != 0) return null
+                    val row = SyncChangeRecord(c.long("id"),table,sid,c.str("operation"),
+                        c.long("row_version"),c.str("device_id"),c.long("changed_at"))
+                    if (c.moveToNext()) return null
+                    row
+                }
+                if (change.deviceId != deviceId || change.rowVersion != 1L ||
+                    change.operation != "UPSERT") return null
+                val payload = getSyncPayload(table,sid) ?: return null
+                if (payload.optString("modified_by") != deviceId) return null
+                SyncUploadSnapshot(change,payload,listOf(change.id))
+            }
+            val rows = snapshots.map { s ->
+                val c = s.change
+                com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Row(com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Key(c.tableName,c.recordSyncId,c.rowVersion),c.operation,
+                    s.payload.keys().asSequence().associateWith { s.payload.get(it) })
+            }
+            if (!policy.validGroup(rows,username)) return null
+            sql.setTransactionSuccessful()
+            return snapshots
+        } finally { sql.endTransaction() }
+    }
+
+    internal fun atomicPurchaseParentSyncId(table: String, sid: String): String? {
+        val row = getSyncPayload(table,sid) ?: return null
+        return when (table) {
+            "purchase_order" -> sid
+            "purchase_activity" -> row.optString("order_sync_id").takeIf { it.isNotBlank() }
+            "purchase_item" -> parentSyncId("purchase_order",row.optLong("order_id"))
+            else -> null
+        }
+    }
+
+    /** Only acknowledge original, exact local log IDs; later edits stay pending.
+     * The check also prevents acknowledging unrelated IDs after a database replacement.
+     */
+    internal fun acknowledgeAtomicPurchaseV92(
+        keys: List<com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Key>, ids: List<Long>
+    ) {
+        require(keys.size in 3..32 && keys.size == ids.size && ids.toSet().size == ids.size)
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            for ((key,id) in keys.zip(ids)) {
+                check(sql.rawQuery("SELECT 1 FROM sync_change_log WHERE id=? AND table_name=? AND record_sync_id=? AND row_version=? AND operation='UPSERT' AND device_id=?",
+                    arrayOf(id.toString(),key.table,key.syncId,key.version.toString(),deviceId)).use { it.moveToFirst() }) {
+                    "原子采购原始本机日志已变化，请核对；不确认其他记录"
+                }
+            }
+            markSyncChangesUploaded(ids)
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+    }
+
     internal fun getDeleteBusinessKey(table: String, syncId: String, payload: JSONObject): String? {
         val local = getSyncPayload(table, syncId) ?: payload
         val parent = when (table) {
@@ -6764,7 +6850,7 @@ class AppDatabase(
                 }
 
             val orderId =
-                db.insert(
+                db.insertOrThrow(
                     "purchase_order",
                     null,
                     baseSyncValues().apply {
@@ -6820,7 +6906,7 @@ class AppDatabase(
                         0.0
                     }
 
-                db.insert(
+                db.insertOrThrow(
                     "purchase_item",
                     null,
                     baseSyncValues().apply {
@@ -6864,6 +6950,13 @@ class AppDatabase(
                 )
             }
 
+            // A new temporary purchase must have its activity in the same local transaction.
+            // Preserve the actual recorder; never synthesize a username during sync.
+            if (purchaseType == PurchaseTypes.TEMPORARY) {
+                check(getPurchaseOrderSyncId(db, orderId).isNotBlank())
+                upsertPurchaseActivity(db, orderId, purchaseType, recorderUsername, recorderDisplayName)
+            }
+
             // Purchase changes affect both profit allocation and the daily cash/fund settlement.
             // If the day was already settled, force derived results to be regenerated
             // instead of keeping a stale settlement against the old purchase amount.
@@ -6877,6 +6970,20 @@ class AppDatabase(
             db.endTransaction()
         }
     }
+
+    /** Display-only identity snapshot; each line must belong to its live mirror
+     * header. A stale or deleted mirror never suppresses a shared projection.
+     */
+    internal fun activeSharedMirrorLines(date: String): Map<String,Set<String>> =
+        readableDatabase.rawQuery(
+            "SELECT o.sync_id,i.sync_id FROM purchase_order o JOIN purchase_item i ON i.order_id=o.id " +
+                "WHERE o.date=? AND o.deleted=0 AND i.deleted=0 AND o.sync_id LIKE 'shared-import-v84-%'",
+            arrayOf(date)
+        ).use { c ->
+            val result=linkedMapOf<String,MutableSet<String>>()
+            while (c.moveToNext()) result.getOrPut(c.getString(0)) { linkedSetOf() }.add(c.getString(1))
+            result.mapValues { it.value.toSet() }
+        }
 
     fun isSharedImportedPurchase(id: Long): Boolean =
         com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(readableDatabase, id))
@@ -10016,7 +10123,7 @@ class AppDatabase(
             }
 
         if (existing == null) {
-            db.insert(
+            db.insertOrThrow(
                 "purchase_activity",
                 null,
                 baseSyncValues().apply {

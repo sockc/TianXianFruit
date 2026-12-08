@@ -42,6 +42,7 @@ internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBook
     var enabled by mutableStateOf(false)
     var pendingDeleteSupported by mutableStateOf(false)
     var pendingEditSupported by mutableStateOf(false)
+    var completedCancelSupported by mutableStateOf(false)
     var deletingItems by mutableStateOf<Set<String>>(emptySet())
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
@@ -207,6 +208,7 @@ internal fun rememberDailySharedPurchaseState(
                 state.enabled = result.enabled
                 state.pendingDeleteSupported = lastCapability?.pendingDelete == true
                 state.pendingEditSupported = lastCapability?.pendingEdit == true
+                state.completedCancelSupported = lastCapability?.completedCancel == true
                 state.rows = result.rows
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
@@ -226,6 +228,7 @@ internal fun rememberDailySharedPurchaseState(
                 state.stale = true
                 state.pendingDeleteSupported = false
                 state.pendingEditSupported = false
+                state.completedCancelSupported = false
                 // A failed board read must not hide a durable delivery error.
                 state.deliveryWarning = withContext(Dispatchers.IO) {
                     stateForDelivery(journal.forCurrentAccount(session), journal, session)
@@ -312,6 +315,7 @@ internal fun DailySharedPurchaseRow(
     row: SimpleSharedPurchaseClient.DailyRow,
     busy: Boolean,
     stale: Boolean,
+    alreadyAccounted: Boolean = false,
     onComplete: () -> Unit
 ) {
     val item = row.item
@@ -329,8 +333,8 @@ internal fun DailySharedPurchaseRow(
     CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
         amount = if (amount.isBlank()) "金额待核对" else "¥$amount", unitPrice = unitPrice?.let { "¥$it" }, buyer = item.buyerName.ifBlank { "未指定采购人" },
         source = row.sourceBookName, remark = item.remark,
-        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else null,
-        clickable = pending, onClick = onComplete)
+        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else if (!pending && alreadyAccounted) "本机已入账" else null,
+        clickable = true, onClick = onComplete)
 }
 
 @Composable
