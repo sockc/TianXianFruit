@@ -4416,6 +4416,37 @@ class AppDatabase(
         } finally { sql.endTransaction() }
     }
 
+    internal fun atomicPurchaseParentSyncId(table: String, sid: String): String? {
+        val row = getSyncPayload(table,sid) ?: return null
+        return when (table) {
+            "purchase_order" -> sid
+            "purchase_activity" -> row.optString("order_sync_id").takeIf { it.isNotBlank() }
+            "purchase_item" -> parentSyncId("purchase_order",row.optLong("order_id"))
+            else -> null
+        }
+    }
+
+    /** Only acknowledge original, exact local log IDs; later edits stay pending.
+     * The check also prevents acknowledging unrelated IDs after a database replacement.
+     */
+    internal fun acknowledgeAtomicPurchaseV92(
+        keys: List<com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Key>, ids: List<Long>
+    ) {
+        require(keys.size in 3..32 && keys.size == ids.size && ids.toSet().size == ids.size)
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            for ((key,id) in keys.zip(ids)) {
+                check(sql.rawQuery("SELECT 1 FROM sync_change_log WHERE id=? AND table_name=? AND record_sync_id=? AND row_version=? AND operation='UPSERT' AND device_id=?",
+                    arrayOf(id.toString(),key.table,key.syncId,key.version.toString(),deviceId)).use { it.moveToFirst() }) {
+                    "原子采购原始本机日志已变化，请核对；不确认其他记录"
+                }
+            }
+            markSyncChangesUploaded(ids)
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+    }
+
     internal fun getDeleteBusinessKey(table: String, syncId: String, payload: JSONObject): String? {
         val local = getSyncPayload(table, syncId) ?: payload
         val parent = when (table) {
