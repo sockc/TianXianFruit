@@ -71,7 +71,12 @@ private data class DailyLoad(
 
 private fun stateForDelivery(operations: List<SimpleSharedPurchaseClient.Completion>,
     journal: SimplePurchaseJournal, session: CloudSession): String {
-    return operations.map { journal.failure(session, it) }.firstOrNull { it.isNotBlank() }.orEmpty()
+    val failures = operations.map { journal.failure(session, it) }.filter { it.isNotBlank() }
+    return when (failures.size) {
+        0 -> ""
+        1 -> failures.first()
+        else -> "${failures.size}项共享采购待核对 · ${failures.first()}"
+    }
 }
 
 @Composable
@@ -196,6 +201,10 @@ internal fun rememberDailySharedPurchaseState(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 state.stale = true
+                // A failed board read must not hide a durable delivery error.
+                state.deliveryWarning = withContext(Dispatchers.IO) {
+                    stateForDelivery(journal.forCurrentAccount(session), journal, session)
+                }
                 if (e is CloudApiException && e.statusCode in setOf(401,403,404,410,503)) {
                     lastCapability = null
                     latestInvites = DailyInviteSnapshot()
@@ -209,7 +218,10 @@ internal fun rememberDailySharedPurchaseState(
                     state.rows = state.rows.filter { it.expiresAtMillis > System.currentTimeMillis() }
                     if (state.rows.isEmpty()) withContext(Dispatchers.IO) { prefs.edit().remove(cacheKey).apply() }
                 }
-                if (state.enabled) state.warning = "共享采购暂未同步 · 已显示上次读取结果"
+                state.warning = if (state.enabled && state.rows.isNotEmpty())
+                    "共享采购暂未同步 · 已显示上次读取结果"
+                else if (state.deliveryWarning.isNotBlank()) "共享清单暂未读取，待确认采购仍保留"
+                else ""
             }
             val activeSharing = state.rows.isNotEmpty() ||
                 state.invitations.incoming.any { it.status == "ACCEPTED" } ||

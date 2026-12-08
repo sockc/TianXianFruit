@@ -8,6 +8,19 @@ internal object SharedPurchaseBindingPolicy {
         if (currentCloudId in verifiedOwnedBookIds) return Selection(currentCloudId, false)
         return Selection(null, localOwner || verifiedOwnedBookIds.isNotEmpty())
     }
+
+    /** The accepted invitation must bind the exact intended ledger, not just
+     * return HTTP success. Do not treat missing or stale readback as consent. */
+    fun verifiedAcceptance(original: ScopedPurchaseInvitationClient.Invitation,
+                           expectedBook: String?,
+                           observed: List<ScopedPurchaseInvitationClient.Invitation>): Boolean {
+        val row = observed.singleOrNull { it.invitationId == original.invitationId } ?: return false
+        return row.status == "ACCEPTED" && row.purchaseDate == original.purchaseDate &&
+            row.revision >= original.revision && row.recipientBookId == expectedBook
+    }
+
+    fun boundElsewhere(boundBook: String?, currentBook: String?): Boolean =
+        boundBook != null && boundBook != currentBook
 }
 
 internal object SharedPurchaseDispatchPolicy {

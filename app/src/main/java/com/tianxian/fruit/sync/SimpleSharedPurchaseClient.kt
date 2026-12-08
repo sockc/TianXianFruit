@@ -59,6 +59,15 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         if (ownBookId != null) body.put("recipient_book_id", id(ownBookId))
         if (ownBookId != null && inviterBuyerId != null && inviterBuyerId > 0L) body.put("inviter_buyer_id", inviterBuyerId)
         wire.request("POST", "/api/v1/purchase-collab/simple/accept-day/${id(invitation.invitationId)}", body)
+        val observed = try {
+            wire.listInvitations()
+        } catch (e: Exception) {
+            // The POST may already be committed. Do not send it again here.
+            throw IllegalStateException("邀请已提交，但未能读取绑定结果，请刷新核对", e)
+        }
+        check(SharedPurchaseBindingPolicy.verifiedAcceptance(invitation, ownBookId?.let(::id), observed)) {
+            "邀请已提交，但尚未核对到选定账本的绑定结果，请刷新共享管理"
+        }
     }
 
     fun dayRaw(date: String, bookId: String?): String {

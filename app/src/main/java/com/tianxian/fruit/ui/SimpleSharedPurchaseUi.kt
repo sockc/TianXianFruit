@@ -151,12 +151,16 @@ internal fun SimpleSharedPurchaseCard(
 
     val activeOutgoing = outgoing.filter { it.status == "ACCEPTED" || it.status == "PENDING" }
     val activeIncoming = incoming.filter { it.status == "ACCEPTED" || it.status == "PENDING" }
+    val currentCloudId = currentBook.cloudBookId.ifBlank { currentBook.id }.takeIf { currentBook.cloudEnabled }
     val reciprocalNeeded = dailySupported && activeIncoming.any {
         it.status == "ACCEPTED" && it.recipientBookId == null && currentBook.permission == "OWNER"
     }
+    val elsewhere = dailySupported && activeIncoming.any {
+        it.status == "ACCEPTED" && SharedPurchaseBindingPolicy.boundElsewhere(it.recipientBookId, currentCloudId)
+    }
     val waitingCount = activeIncoming.count { it.status == "PENDING" }
     val linkedCount = activeOutgoing.count { it.status == "ACCEPTED" } +
-        activeIncoming.count { it.status == "ACCEPTED" && it.recipientBookId != null }
+        activeIncoming.count { it.status == "ACCEPTED" && it.recipientBookId != null && it.recipientBookId == currentCloudId }
     val canQuickInvite = ownerAllowed && activeOutgoing.isEmpty() && recipient.isNotBlank() &&
         partners.any { it.id == buyerId } && !working
 
@@ -187,7 +191,9 @@ internal fun SimpleSharedPurchaseCard(
                 Text(when {
                     waitingCount > 0 -> "共享采购 · ${waitingCount}条邀请"
                     reciprocalNeeded -> "共享采购 · 待双向绑定"
+                    elsewhere -> "共享采购 · 已绑定其他账本"
                     linkedCount > 0 -> "共享中 · " + (activeOutgoing.filter { it.status == "ACCEPTED" }.joinToString("、") { it.username }.ifBlank { "${linkedCount}个连接" })
+                    activeIncoming.any { it.status == "ACCEPTED" } -> "共享采购 · 单向查看"
                     activeOutgoing.isNotEmpty() -> "共享采购 · 待接受"
                     else -> "共享采购"
                 }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
@@ -196,7 +202,7 @@ internal fun SimpleSharedPurchaseCard(
                     contentPadding = PaddingValues(horizontal = 6.dp)) { Text("邀请 $recipient", maxLines = 1) }
                 TextButton(onClick = { managementOpen = true },
                     contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text(if (waitingCount > 0 || reciprocalNeeded) "处理" else "管理")
+                    Text(if (waitingCount > 0 || reciprocalNeeded || elsewhere) "处理" else "管理")
                 }
             }
         }
@@ -355,7 +361,14 @@ internal fun SimpleSharedPurchaseCard(
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") {
-                            if (dailySupported && inv.recipientBookId == null) "单向共享 · 请补齐绑定" else "已接受共享"
+                            when {
+                                !dailySupported -> "已接受共享"
+                                inv.recipientBookId == null && mayShareOwn -> "单向共享 · 请补齐绑定"
+                                inv.recipientBookId == null -> "单向共享 · 仅协助采购"
+                                SharedPurchaseBindingPolicy.boundElsewhere(inv.recipientBookId, currentCloudId) ->
+                                    "已绑定其他账本 · 切换至对应账本"
+                                else -> "本账本双向绑定已确认"
+                            }
                         } else "等待接受",
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
@@ -392,9 +405,17 @@ internal fun SimpleSharedPurchaseCard(
                                                     reverseBuyer.takeIf { selected -> binding.bookId != null && partners.any { it.id == selected } })
                                             } else invites.respond(inv, true)
                                         }
+                                        message = if (dailySupported) "已核对服务器邀请绑定结果" else "已接受邀请"
                                         onDailyChanged()
                                         serial++
-                                    } catch(e:Exception){ message = e.message ?: "接受失败" }
+                                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                    catch(e:Exception){
+                                        message = e.message ?: "接受结果待核对"
+                                        // A response or its readback can be lost after a committed POST.
+                                        // Reload the authoritative invitation before another attempt.
+                                        onDailyChanged()
+                                        serial++
+                                    }
                                     finally { working = false }
                                 }
                             }) { Text(if (inv.status == "ACCEPTED") "共享本账本" else if (mayShareOwn) "接受并共享本账本" else "接受") }

@@ -138,4 +138,23 @@ class SharedPurchaseV410PolicyTest {
         assertTrue(hint.copy(bookId = null, purchaseDate = null)
             .matches("https://server", "owner", null, "2026-12-09"))
     }
+
+    @Test fun invitationSuccessRequiresExactAcceptedBookReadback() {
+        val initial = ScopedPurchaseInvitationClient.Invitation(
+            "invitation", "session", "A", "2026-12-08", "PENDING", 3L, "")
+        val accepted = initial.copy(status = "ACCEPTED", revision = 4L, recipientBookId = "B")
+        val policy = SharedPurchaseBindingPolicy
+        assertTrue(policy.verifiedAcceptance(initial, "B", listOf(accepted)))
+        assertFalse(policy.verifiedAcceptance(initial, "B", emptyList()))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(initial)))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(accepted.copy(recipientBookId = null))))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(accepted.copy(recipientBookId = "C"))))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(accepted.copy(purchaseDate = "2026-12-09"))))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(accepted.copy(revision = 2L))))
+        assertFalse(policy.verifiedAcceptance(initial, "B", listOf(accepted, accepted)))
+        assertTrue(policy.verifiedAcceptance(initial, null, listOf(accepted.copy(recipientBookId = null))))
+        assertTrue(policy.boundElsewhere("B", "C"))
+        assertFalse(policy.boundElsewhere("B", "B"))
+        assertFalse(policy.boundElsewhere(null, "B"))
+    }
 }
