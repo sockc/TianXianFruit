@@ -49,7 +49,11 @@ class MasterIdentityPilotTest(unittest.TestCase):
         self.assertIn('requireRemoteMasterIdentity(db, tableName, syncId, existingState?.first, operation, payload)', s)
         self.assertIn('insertNewMasterRow(db, "profit_rule", values)', s)
         self.assertIn('SELECT 1 FROM $table WHERE id=? OR sync_id=? LIMIT 1', s)
-        self.assertIn('return insertNewMasterRow(writableDatabase, "fruit"', s)
+        fruit = s.split("fun addFruit(", 1)[1].split("fun restoreFruitForAdd(", 1)[0]
+        self.assertIn('val id = insertNewMasterRow(db, "fruit"', fruit)
+        self.assertLess(fruit.index("db.beginTransaction()"), fruit.index("insertNewMasterRow("))
+        self.assertIn("if (fruitAddMatch(db, clean) != null) return -1", fruit)
+        self.assertIn("return id", fruit)
         self.assertIn('return insertNewMasterRow(writableDatabase, "partner"', s)
         self.assertIn('return insertNewMasterRow(\n            writableDatabase,\n            "store"', s)
         self.assertIn('if (existing != null)', s)
