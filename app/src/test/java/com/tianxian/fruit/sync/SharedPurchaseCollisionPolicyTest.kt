@@ -44,6 +44,14 @@ class SharedPurchaseCollisionPolicyTest {
         assertFalse(SharedPurchaseCollisionPolicy.isCanonicalDelete("purchase_order", "DELETE", "collab-v73-order-invalid", 1))
     }
 
+    @Test fun recoveryRequiresExactNextVersion() {
+        assertTrue(SharedPurchaseCollisionPolicy.nextVersion(3L, 4L))
+        assertFalse(SharedPurchaseCollisionPolicy.nextVersion(3L, 3L))
+        assertFalse(SharedPurchaseCollisionPolicy.nextVersion(3L, 5L))
+        assertFalse(SharedPurchaseCollisionPolicy.nextVersion(-1L, 0L))
+        assertFalse(SharedPurchaseCollisionPolicy.nextVersion(Long.MAX_VALUE, Long.MIN_VALUE))
+    }
+
     @Test fun warningRetainsData() {
         assertTrue(SharedPurchaseCollisionPolicy.userMessage.contains("本机数据已保留"))
         assertTrue(SharedPurchaseCollisionPolicy.userMessage.contains("本批未上传"))

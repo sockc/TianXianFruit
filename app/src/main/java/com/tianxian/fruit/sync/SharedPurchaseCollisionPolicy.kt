@@ -27,6 +27,9 @@ internal object SharedPurchaseCollisionPolicy {
         table == "purchase_order" && operation == "DELETE" && deleted == 1 &&
             canonicalOrder.matches(syncId)
 
+    fun nextVersion(remote: Long, local: Long): Boolean =
+        remote in 1 until Long.MAX_VALUE && local == remote + 1L
+
     fun matches(status: Int, table: String, detail: String): Boolean =
         status == 409 && table in purchaseTables && detail in guards
 }

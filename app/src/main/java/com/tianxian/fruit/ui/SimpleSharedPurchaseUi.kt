@@ -921,6 +921,9 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
     fun label(status: String) = when (status) {
         "READY_FOR_IMPORT" -> "满足预检 · 尚未入账"
         "READY_FOR_CORRECTION" -> "原采购已修改 · 等待更正"
+        "READY_FOR_RETRACTION" -> "来源已删除 · 等待撤销入账"
+        "ALREADY_RETRACTED" -> "已撤销入账"
+        "SOURCE_RESTORED_REVIEW" -> "来源曾撤销后恢复 · 待核对"
         "ALREADY_IMPORTED" -> "已入账"
         "DISABLED" -> "未开启"
         "SETTLEMENT_PROTECTED" -> "已有结算 · 禁止自动追加"
