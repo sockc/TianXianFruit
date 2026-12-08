@@ -8,6 +8,10 @@ internal object SharedPurchaseIsolationPolicy {
     val formalTables = setOf("purchase_order", "purchase_item", "purchase_activity")
     val inspectedTables = planTables.toSet() + formalTables
     val masterTables = setOf("fruit", "partner", "store")
+    const val maxIsolationBatches = 8
+
+    fun canIsolate(status: Int, table: String, detail: String): Boolean =
+        SharedPurchaseCollisionPolicy.canRecoverReset(status,table,detail)
 
     data class Row(val table: String, val id: String, val date: String?, val pendingPlan: Boolean)
     fun validDate(date: String?): Boolean = date != null && runCatching {

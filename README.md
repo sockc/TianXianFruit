@@ -2,7 +2,7 @@
 
 用于水果经营的 Android / iOS 账本：采购、库存盘点、营业收款、合伙人资金结算、统计、天气和云同步。
 
-当前 Android 源码版本：**V1.4.14**，versionCode **202**（开发候选，尚未发布）（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
+当前 Android 源码版本：**V1.4.14**，versionCode **203**（开发候选，尚未发布）（以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布；跨设备并发冲突仍需持续监测。
 
 当前 iOS 源码版本：**V1.0.7 Build 146**（以 `ios/project.yml` 为准），最低 iOS 15.0；Build 146 已通过原构建、XCTest 及用户七项实机验收，独立正式 Release 以发布工作流结果为准。Android V1.4.10 开发候选复用已部署的 V1.0.83（Web 2.0.1 与 V82 双向采购接口合并版），服务器、Web、iOS 不变；正式发布前需完成集中回归及实机验证。正式营业历史、关联修改及关联生命周期三个已授权入口保持启用；服务器仍按成员权限、账务与来源保护判断每次操作。历史账单修改和 V69 日期规则新权限保持关闭。
 

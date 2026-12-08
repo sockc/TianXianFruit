@@ -27,6 +27,14 @@ class SharedPurchaseIsolationPolicyTest {
         assertTrue(SharedPurchaseIsolationPolicy.select(good+row("purchase_plan_item","completed",tomorrow,false),setOf(today),false,false).isEmpty())
         assertTrue(SharedPurchaseIsolationPolicy.select(good+good,setOf(today),false,false).isEmpty())
     }
+    @Test fun onlyExactCollaborationResetPermitsDateIsolation() {
+        val guard = SharedPurchaseCollisionPolicy.liveOrderGuard
+        assertTrue(SharedPurchaseIsolationPolicy.canIsolate(409,"purchase_collaboration",guard))
+        assertFalse(SharedPurchaseIsolationPolicy.canIsolate(409,"purchase_order",guard))
+        assertFalse(SharedPurchaseIsolationPolicy.canIsolate(409,"purchase_item",guard))
+        assertFalse(SharedPurchaseIsolationPolicy.canIsolate(409,"purchase_collaboration","其他版本冲突"))
+        assertFalse(SharedPurchaseIsolationPolicy.canIsolate(403,"purchase_collaboration",guard))
+    }
     @Test fun boundedPlanSelection() {
         val rows = (1..55).map { row("purchase_plan_item",it.toString(),tomorrow) }
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)

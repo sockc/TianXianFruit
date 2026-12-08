@@ -2596,11 +2596,13 @@ class CloudSyncManager(
             var priorityRounds = if (purchasePriority) 6 else 0
             val attemptedRecoveryLinks = linkedSetOf<String>()
             var recoveryRounds = 0
+            var isolationBatches = 0
             var sharedDeleteRecovery = emptyList<SyncChangeRecord>()
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
                 val isolatedPlanOnly = sharedCollisionDeferred
+                if (isolatedPlanOnly && isolationBatches++ >= SharedPurchaseIsolationPolicy.maxIsolationBatches) break
                 val isSharedDeleteRecovery = !isolatedPlanOnly && sharedDeleteRecovery.isNotEmpty()
                 val recoveryBatch = sharedDeleteRecovery
                 sharedDeleteRecovery = emptyList()
@@ -2677,12 +2679,15 @@ class CloudSyncManager(
                         if (error is CloudApiException &&
                             SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
                         ) {
-                            val newRecoveryLinks = tableBatch.filter { it.recordSyncId !in attemptedRecoveryLinks }
-                            if (!isolatedPlanOnly && recoveryRounds < 4 && newRecoveryLinks.isNotEmpty() &&
-                                SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode, tableName, error.message.orEmpty())) {
-                                recoveryRounds++
-                                attemptedRecoveryLinks += newRecoveryLinks.map { it.recordSyncId }
-                                sharedDeleteRecovery = sharedDeletePrerequisites(current, db, book, newRecoveryLinks, blockedTables, allowedOperations)
+                            if (!isolatedPlanOnly &&
+                                SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode,tableName,error.message.orEmpty())) {
+                                while (recoveryRounds < 4 && sharedDeleteRecovery.isEmpty()) {
+                                    val newRecoveryLinks = tableBatch.filter { it.recordSyncId !in attemptedRecoveryLinks }.take(8)
+                                    if (newRecoveryLinks.isEmpty()) break
+                                    recoveryRounds++
+                                    attemptedRecoveryLinks += newRecoveryLinks.map { it.recordSyncId }
+                                    sharedDeleteRecovery = sharedDeletePrerequisites(current,db,book,newRecoveryLinks,blockedTables,allowedOperations)
+                                }
                                 if (sharedDeleteRecovery.isNotEmpty()) {
                                     priorityRounds = 0
                                     // The rejected link batch remains pending. Retry only existing
@@ -2693,7 +2698,15 @@ class CloudSyncManager(
                             // Rejected rows are never acknowledged. Allow only clearly
                             // independent pending plan dates, not formal orders or finance.
                             val dates = tableBatch.map { db.sharedIsolationDate(it.tableName,it.recordSyncId) }
-                            if (dates.any { !SharedPurchaseIsolationPolicy.validDate(it) }) isolationDatesKnown = false
+                            if (!SharedPurchaseIsolationPolicy.canIsolate(error.statusCode,tableName,error.message.orEmpty()) ||
+                                dates.any { !SharedPurchaseIsolationPolicy.validDate(it) } ||
+                                tableBatch.any { change ->
+                                    val s = db.getSyncUploadSnapshot(change)
+                                    s == null || !SharedPurchaseCollisionPolicy.isReset(s.change.operation,
+                                        s.payload.optInt("deleted",-1),s.payload.optString("purchase_order_sync_id"),
+                                        s.payload.optLong("completed_at",-1L),s.payload.optDouble("actual_quantity",-1.0),
+                                        s.payload.optDouble("actual_amount",-1.0))
+                                }) isolationDatesKnown = false
                             heldSharedDates += dates.filterNotNull()
                             sharedCollisionDeferred = true
                             priorityRounds = 0
@@ -2752,7 +2765,7 @@ class CloudSyncManager(
                                 conflict.serverDeleted,
                             serverPayload =
                                 conflict.serverPayload,
-                            manualRequired = conflict.manualRequired || isSharedDeleteRecovery
+                            manualRequired = conflict.manualRequired || isSharedDeleteRecovery || isolatedPlanOnly
                         )
                     }
 
@@ -2767,7 +2780,7 @@ class CloudSyncManager(
                         .isNotEmpty()
                 ) {
                     db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
-                    autoResolveStoredConflicts(
+                    if (!isolatedPlanOnly) autoResolveStoredConflicts(
                         current = current,
                         db = db,
                         book = book,
