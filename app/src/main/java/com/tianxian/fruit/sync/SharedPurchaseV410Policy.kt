@@ -16,7 +16,8 @@ internal object SharedPurchaseBindingPolicy {
                            observed: List<ScopedPurchaseInvitationClient.Invitation>): Boolean {
         val row = observed.singleOrNull { it.invitationId == original.invitationId } ?: return false
         return row.status == "ACCEPTED" && row.purchaseDate == original.purchaseDate &&
-            row.revision >= original.revision && row.recipientBookId == expectedBook
+            row.revision >= original.revision && row.recipientBookId == expectedBook &&
+            row.durationDays == original.durationDays
     }
 
     fun boundElsewhere(boundBook: String?, currentBook: String?): Boolean =
@@ -30,7 +31,8 @@ internal object SharedPurchaseDispatchPolicy {
             row.sessionId == original.sessionId && row.item.syncId == original.itemSyncId &&
             row.item.status == "PENDING" && row.canComplete &&
             row.item.itemVersion == original.itemVersion &&
-            row.item.collaborationVersion == original.collaborationVersion
+            row.item.collaborationVersion == original.collaborationVersion &&
+            (original.grantRevision == null || row.grantRevision == original.grantRevision)
 
     fun sameSourceItem(a: SimpleSharedPurchaseClient.Completion,
                        b: SimpleSharedPurchaseClient.Completion): Boolean =
@@ -96,4 +98,20 @@ internal data class SharedPurchaseRefreshHint(
         this.baseUrl.trimEnd('/') == baseUrl.trimEnd('/') && this.username == username &&
             (this.bookId == null || this.bookId == bookId) &&
             (purchaseDate == null || purchaseDate == date)
+}
+
+/** Server calendar dates, never the device's elapsed-time approximation. */
+internal object SharedPurchasePeriodPolicy {
+    val choices = listOf(7, 30, 365)
+    fun preferredDays(value: Int): Int = value.takeIf { it in choices } ?: 30
+    fun covers(start: String, days: Int, date: String): Boolean = runCatching {
+        if (days != 1 && days !in choices) return false
+        val first = java.time.LocalDate.parse(start)
+        val day = java.time.LocalDate.parse(date)
+        !day.isBefore(first) && day.isBefore(first.plusDays(days.toLong()))
+    }.getOrDefault(false)
+    fun end(start: String, days: Int): String = runCatching {
+        if (days != 1 && days !in choices) return start
+        java.time.LocalDate.parse(start).plusDays(days.toLong() - 1L).toString()
+    }.getOrDefault(start)
 }

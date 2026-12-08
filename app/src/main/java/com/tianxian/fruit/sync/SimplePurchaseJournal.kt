@@ -135,6 +135,8 @@ internal class SimplePurchaseJournal(context: Context) {
         if (body.invitationId != null &&
             (receipt.optString("invitation_id_v82") != body.invitationId ||
                 receipt.optString("source_book_id") != body.sourceBookId)) return@synchronized false
+        if (body.grantRevision != null && receipt.optString("purchase_date") != body.purchaseDate)
+            return@synchronized false
         val entry = entries(session).firstOrNull { it.body == body } ?: return@synchronized false
         val edit = prefs.edit().remove(entry.key).remove(errorKey(entry))
         // Fence the stale PENDING projection atomically with removing the operation.

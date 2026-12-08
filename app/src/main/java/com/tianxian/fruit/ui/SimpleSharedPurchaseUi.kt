@@ -18,6 +18,7 @@ import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedPurchaseBindingPolicy
+import com.tianxian.fruit.sync.SharedPurchasePeriodPolicy
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
@@ -60,6 +61,8 @@ internal fun SimpleSharedPurchaseCard(
     val enabled = snapshot.enabled
     val dailySupported = snapshot.daily
     val ownerAllowed = snapshot.ownerAllowed
+    val periodSupported = snapshot.periodSupported
+    val importSettingsSupported = snapshot.importSettingsSupported
     val incoming = snapshot.incoming
     val outgoing = snapshot.outgoing
     var working by remember(session.token) { mutableStateOf(false) }
@@ -74,6 +77,45 @@ internal fun SimpleSharedPurchaseCard(
     }
     val preferenceKey = remember(session.baseUrl, session.username, currentBook.id) {
         "${session.baseUrl}|${session.username}|${currentBook.id}"
+    }
+    var durationDays by remember(preferenceKey) {
+        mutableIntStateOf(SharedPurchasePeriodPolicy.preferredDays(prefs.getInt("$preferenceKey:duration", 30)))
+    }
+    var importEnabled by remember(preferenceKey) { mutableStateOf(prefs.getBoolean("$preferenceKey:import", false)) }
+    var importPreference by remember(preferenceKey, session.token) { mutableStateOf<SimpleSharedPurchaseClient.ImportPreference?>(null) }
+    var settingBusy by remember(preferenceKey, session.token) { mutableStateOf(false) }
+    var settingError by remember(preferenceKey, session.token) { mutableStateOf("") }
+    val settingBook = currentBook.cloudBookId.ifBlank { currentBook.id }
+    LaunchedEffect(preferenceKey, session.token, ownerAllowed, importSettingsSupported, managementOpen) {
+        if (!ownerAllowed || !importSettingsSupported || (inlineBoard && !managementOpen)) return@LaunchedEffect
+        settingBusy = true
+        settingError = ""
+        try {
+            val result = withContext(Dispatchers.IO) { api.importPreference(settingBook) }
+            importPreference = result
+            importEnabled = result.enabled
+            prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { importPreference = null; settingError = "设置读取失败，显示上次保存的选择" }
+        finally { settingBusy = false }
+    }
+    fun setImportEnabled(value: Boolean) {
+        val prior = importPreference ?: return
+        if (settingBusy) return
+        settingBusy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { api.setImportPreference(settingBook, value, prior.revision) }
+                importPreference = result
+                importEnabled = result.enabled
+                prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
+                settingError = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                importPreference = null
+                settingError = "设置结果待核对，请重新打开管理或刷新"
+            } finally { settingBusy = false }
+        }
     }
     var recipient by remember(preferenceKey) { mutableStateOf(prefs.getString("$preferenceKey:recipient", "").orEmpty()) }
     var buyerId by remember(preferenceKey) {
@@ -132,8 +174,8 @@ internal fun SimpleSharedPurchaseCard(
                             invites.isOwnerInviteSupported(bookId)
                         DailyInviteSnapshot(true, caps.daily, owner,
                             invites.listInvitations().filter {
-                                it.purchaseDate == date && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) api.sent(bookId, date) else emptyList())
+                                it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
+                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -169,7 +211,8 @@ internal fun SimpleSharedPurchaseCard(
         scope.launch {
             working = true
             try {
-                withContext(Dispatchers.IO) { api.invite(currentBook.cloudBookId.ifBlank { currentBook.id }, date, recipient, buyerId) }
+                withContext(Dispatchers.IO) { api.invite(currentBook.cloudBookId.ifBlank { currentBook.id }, date, recipient, buyerId,
+                    if (periodSupported) durationDays else 1) }
                 prefs.edit().putString("$preferenceKey:recipient", recipient.trim())
                     .putLong("$preferenceKey:buyer", buyerId).apply()
                 message = "已发送邀请"
@@ -238,6 +281,34 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (ownerAllowed) {
+                if (periodSupported) {
+                    Text("共享有效期", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SharedPurchasePeriodPolicy.choices.forEach { days ->
+                            FilterChip(selected = durationDays == days, onClick = {
+                                durationDays = days
+                                prefs.edit().putInt("$preferenceKey:duration", days).apply()
+                            }, label = { Text("${days}天") }, enabled = !working)
+                        }
+                    }
+                    Text("从 $date 起至 ${SharedPurchasePeriodPolicy.end(date, durationDays)}，到期后可重新邀请。",
+                        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+                if (importSettingsSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("对方采购计入本账本", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (importPreference?.automaticAvailable == true)
+                                "选择将记住，关闭不删除已入账采购"
+                                else "选择将记住；自动入账功能尚未启用",
+                                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        }
+                        Switch(checked = importEnabled, onCheckedChange = ::setImportEnabled,
+                            enabled = !settingBusy && importPreference != null)
+                    }
+                    if (settingError.isNotBlank()) Text(settingError, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
                 TextButton(
                     onClick = { expanded = !expanded },
                     enabled = !working
@@ -286,7 +357,8 @@ internal fun SimpleSharedPurchaseCard(
                             }
                         }
                     }
-                    Text("邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
+                    Text(if (periodSupported) "邀请一次，有效期内每日共享原采购清单。"
+                        else "邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
                         style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     Button(
                         enabled = !working && recipient.trim().isNotBlank() && partners.any { it.id == buyerId },
@@ -303,7 +375,7 @@ internal fun SimpleSharedPurchaseCard(
                             "REJECTED" -> "已拒绝"
                             else -> "已过期"
                         }
-                        Text("${inv.username} · $state", modifier = Modifier.weight(1f),
+                        Text("${inv.username} · $state" + (if (inv.durationDays > 1) " · ${inv.durationDays}天" else ""), modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall)
                         if (inv.status in setOf("PENDING", "ACCEPTED")) {
                             TextButton(enabled = !working, onClick = {
@@ -357,7 +429,8 @@ internal fun SimpleSharedPurchaseCard(
                             }
                         }
                     }
-                    Text("${inv.bookName} · ${inv.purchaseDate}",
+                    Text("${inv.bookName} · ${inv.purchaseDate}" + (if (inv.durationDays > 1)
+                        " 至 ${SharedPurchasePeriodPolicy.end(inv.purchaseDate, inv.durationDays)}" else ""),
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") {
