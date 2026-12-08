@@ -1406,62 +1406,26 @@ internal fun CollaborationCompleteDialog(
             ) {
                 PurchaseEditingHint(item.buyerName, null)
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    CollaborationNumberField(
-                        "实际数量(${item.unit})",
-                        quantity,
-                        { value ->
-                            quantity = value
-                            val q = value.toDoubleOrNull()
-                            val p = unitPriceInput.toDoubleOrNull()
-                            if (q != null && q > 0 && p != null && p >= 0) {
-                                amount = collaborationNumber(q * p)
-                            }
-                        },
-                        Modifier.weight(1f)
-                    )
-
-                    CollaborationNumberField(
-                        "每件重量(斤/${item.unit})",
-                        unitWeightInput,
-                        { value -> unitWeightInput = value },
-                        Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    CollaborationNumberField(
-                        "实际单价",
-                        unitPriceInput,
-                        { value ->
-                            unitPriceInput = value
-                            val q = quantity.toDoubleOrNull()
-                            val p = value.toDoubleOrNull()
-                            if (q != null && q > 0 && p != null && p >= 0) {
-                                amount = collaborationNumber(q * p)
-                            }
-                        },
-                        Modifier.weight(1f)
-                    )
-
-                    CollaborationNumberField(
-                        "实际总价",
-                        amount,
-                        { value ->
-                            amount = value
-                            val q = quantity.toDoubleOrNull()
-                            val total = value.toDoubleOrNull()
-                            if (q != null && q > 0 && total != null && total >= 0) {
-                                unitPriceInput = collaborationNumber(total / q)
-                            }
-                        },
-                        Modifier.weight(1f)
-                    )
-                }
+                PurchaseCompletionFields(item.unit, quantity, unitWeightInput, unitPriceInput, amount,
+                    onQuantity = { value ->
+                        quantity = value
+                        val q = value.toDoubleOrNull()
+                        val p = unitPriceInput.toDoubleOrNull()
+                        if (q != null && q > 0 && p != null && p >= 0) amount = collaborationNumber(q * p)
+                    },
+                    onWeight = { unitWeightInput = it },
+                    onUnitPrice = { value ->
+                        unitPriceInput = value
+                        val q = quantity.toDoubleOrNull()
+                        val p = value.toDoubleOrNull()
+                        if (q != null && q > 0 && p != null && p >= 0) amount = collaborationNumber(q * p)
+                    },
+                    onTotal = { value ->
+                        amount = value
+                        val q = quantity.toDoubleOrNull()
+                        val total = value.toDoubleOrNull()
+                        if (q != null && q > 0 && total != null && total >= 0) unitPriceInput = collaborationNumber(total / q)
+                    })
 
                 Text(
                     when {

@@ -19,7 +19,8 @@ internal fun purchaseProgressAmount(values: List<String?>): String {
     val amounts = values.map { value -> value?.let { runCatching { BigDecimal(it) }.getOrNull() } }
     if (amounts.any { it == null }) return "金额待核对"
     val total = amounts.filterNotNull().fold(BigDecimal.ZERO, BigDecimal::add)
-    return "¥" + total.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    val rounded = total.setScale(2, RoundingMode.HALF_UP)
+    return "¥" + if (rounded.stripTrailingZeros().scale() <= 0) rounded.stripTrailingZeros().toPlainString() else rounded.toPlainString()
 }
 
 @Composable
@@ -27,7 +28,7 @@ internal fun PurchaseBuyerProgressLine(name: String, source: String?, pending: I
     actual: String, pendingAmount: String, stale: Boolean) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 1.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(name + (source?.let { " · $it" } ?: ""), modifier = Modifier.weight(1f),
+            Text(name + (source?.takeIf { it != name }?.let { " · $it" } ?: ""), modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text("待 $pending · 完成 $completed · $actual", color = Color(0xFF13A868),
                 style = MaterialTheme.typography.labelSmall)
@@ -42,7 +43,7 @@ internal fun PurchaseBuyerProgressLine(name: String, source: String?, pending: I
 internal fun PurchaseBuyerGroupHeader(name: String, source: String?, count: Int, amount: String) {
     Row(Modifier.fillMaxWidth().padding(top = 3.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(name + (source?.let { " · $it" } ?: ""), Modifier.weight(1f),
+        Text(name + (source?.takeIf { it != name }?.let { " · $it" } ?: ""), Modifier.weight(1f),
             color = Color(0xFF4B5563), fontWeight = FontWeight.Bold, maxLines = 1)
         Text("${count}项 · $amount", style = MaterialTheme.typography.labelMedium,
             color = Color(0xFF13A868), fontWeight = FontWeight.SemiBold)
@@ -92,3 +93,40 @@ internal fun DailySharedActionDialog(row: SimpleSharedPurchaseClient.DailyRow, s
         onDismiss, null, onComplete.takeIf { allowed }, null,
         if (allowed) "修改、删除请在来源账本操作" else "当前状态或授权不允许完成采购，请刷新核对")
 }
+
+/** Same four fields for local and shared completion. Callers retain their
+ * respective validation, permissions, precision and persistence paths. */
+@Composable
+internal fun PurchaseCompletionFields(unit: String, quantity: String, weight: String, unitPrice: String, total: String,
+    onQuantity: (String) -> Unit, onWeight: (String) -> Unit, onUnitPrice: (String) -> Unit,
+    onTotal: (String) -> Unit, quantityScale: Int = 2, weightScale: Int = 2) {
+    @Composable fun Field(label: String, value: String, change: (String) -> Unit, scale: Int, modifier: Modifier) {
+        OutlinedTextField(value, { next ->
+            if (next.length <= 24 && next.matches(Regex("^\\d*(\\.\\d{0,$scale})?$"))) change(next)
+        }, modifier = modifier, label = { Text(label) }, singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Field("实际数量($unit)", quantity, onQuantity, quantityScale, Modifier.weight(1f))
+        Field("每件重量(斤/$unit)", weight, onWeight, weightScale, Modifier.weight(1f))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Field("实际单价", unitPrice, onUnitPrice, 2, Modifier.weight(1f))
+        Field("实际总价", total, onTotal, 2, Modifier.weight(1f))
+    }
+}
+
+internal fun purchaseDerivedAmount(quantity: String, unitPrice: String): String? = runCatching {
+    val q = BigDecimal(quantity)
+    val price = BigDecimal(unitPrice)
+    require(q > BigDecimal.ZERO && price >= BigDecimal.ZERO)
+    q.multiply(price).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+}.getOrNull()
+
+internal fun purchaseDerivedUnitPrice(quantity: String, total: String): String? = runCatching {
+    val q = BigDecimal(quantity)
+    val amount = BigDecimal(total)
+    require(q > BigDecimal.ZERO && amount >= BigDecimal.ZERO)
+    amount.divide(q, 2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+}.getOrNull()

@@ -313,15 +313,16 @@ internal fun DailySharedPurchaseRow(
     val rawAmount = if (pending) item.estimatedAmount else item.actualAmount
     val amount = runCatching { BigDecimal(rawAmount).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() }
         .getOrDefault(rawAmount)
-    val quantity = runCatching { BigDecimal(item.quantity).stripTrailingZeros().toPlainString() }
-        .getOrDefault(item.quantity)
+    val rawQuantity = if (pending) item.quantity else item.actualQuantity.ifBlank { item.quantity }
+    val quantity = runCatching { BigDecimal(rawQuantity).stripTrailingZeros().toPlainString() }
+        .getOrDefault(rawQuantity)
     val unitPrice = runCatching {
-        BigDecimal(rawAmount).divide(BigDecimal(item.quantity), 2, java.math.RoundingMode.HALF_UP).toPlainString()
+        BigDecimal(rawAmount).divide(BigDecimal(rawQuantity), 2, java.math.RoundingMode.HALF_UP).toPlainString()
     }.getOrNull()
     CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
         amount = if (amount.isBlank()) "金额待核对" else "¥$amount", unitPrice = unitPrice?.let { "¥$it" }, buyer = item.buyerName.ifBlank { "未指定采购人" },
         source = row.sourceBookName, remark = item.remark,
-        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else null,
+        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else null,
         clickable = pending, onClick = onComplete)
 }
 
@@ -341,6 +342,7 @@ internal fun DailySharedCompleteDialog(
     var quantity by remember(row) { mutableStateOf(item.quantity) }
     var amount by remember(row) { mutableStateOf(item.estimatedAmount.takeIf { runCatching { BigDecimal(it) >= BigDecimal.ZERO }.getOrDefault(false) }.orEmpty()) }
     var weight by remember(row) { mutableStateOf("0") }
+    var unitPrice by remember(row) { mutableStateOf(purchaseDerivedUnitPrice(item.quantity, item.estimatedAmount).orEmpty()) }
     var warning by remember(row) { mutableStateOf("") }
     fun valid(value: String, positive: Boolean, scale: Int) = runCatching {
         val number = BigDecimal(value)
@@ -361,12 +363,21 @@ internal fun DailySharedCompleteDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PurchaseEditingHint(item.buyerName, row.sourceBookName)
                 Text("计划总价：${purchaseProgressAmount(listOf(item.estimatedAmount))} · 计入来源账本", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                OutlinedTextField(quantity, { quantity = it.take(24) }, label = { Text("实际数量（${item.unit}）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                OutlinedTextField(amount, { amount = it.take(24) }, label = { Text("实购总价") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                OutlinedTextField(weight, { weight = it.take(24) }, label = { Text("每件重量（斤）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                PurchaseCompletionFields(item.unit, quantity, weight, unitPrice, amount,
+                    onQuantity = { value ->
+                        quantity = value
+                        purchaseDerivedAmount(value, unitPrice)?.let { amount = it }
+                    },
+                    onWeight = { weight = it },
+                    onUnitPrice = { value ->
+                        unitPrice = value
+                        amount = purchaseDerivedAmount(quantity, value).orEmpty()
+                    },
+                    onTotal = { value ->
+                        amount = value
+                        unitPrice = purchaseDerivedUnitPrice(quantity, value).orEmpty()
+                    }, quantityScale = 3, weightScale = 3)
+                Text("请核对实购数量和总价后确认", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 if (!unchanged) Text("商品状态或共享授权已变化，请关闭后刷新", color = MaterialTheme.colorScheme.error)
                 if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error)
             }

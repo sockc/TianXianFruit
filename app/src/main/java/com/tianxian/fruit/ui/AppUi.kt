@@ -8973,6 +8973,7 @@ private fun PurchaseScreen(
         // Stable identity includes the source ledger. Remote rows never become local drafts.
         val remotePending = if (editingOrderId == null && dailyShared.enabled)
             dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } }
+                .distinctBy { it.sourceBookId to it.item.syncId }
         else emptyList()
         val combined: List<Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>> =
             if (editingOrderId == null && dailyShared.enabled) {
@@ -8984,7 +8985,8 @@ private fun PurchaseScreen(
         } else visiblePurchaseRows.map { it to null }
         // The visible pending list and its totals use the same source-scoped keys.
         // Never match a remote buyer to a local partner by display name alone.
-        fun localKey(id: Long, name: String) = PurchaseProgressKey(currentBook.id, id.toString(), name.ifBlank { "未指定采购人" })
+        fun localKey(id: Long, name: String) = PurchaseProgressKey(currentBook.id, id.toString(),
+            partners.firstOrNull { it.id == id && id > 0L }?.name ?: name.ifBlank { "未指定采购人" })
         fun remoteKey(remote: com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow) =
             PurchaseProgressKey(remote.sourceBookId, "", remote.item.buyerName.ifBlank { "未指定采购人" })
         fun entryKey(entry: Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>): PurchaseProgressKey? =
