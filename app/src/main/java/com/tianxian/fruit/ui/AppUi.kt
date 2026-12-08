@@ -7801,11 +7801,11 @@ private fun PurchasePlanScreen(db: AppDatabase, dataVersion: Int, onChanged: () 
 
     if (addFruitDialog) {
         AddFruitDialog(
+            db = db,
             onDismiss = { addFruitDialog = false },
-            onSave = { name, defaultUnit ->
-                val id = db.addFruit(name, defaultUnit)
+            onSaved = { id, _, _ ->
                 addFruitDialog = false
-                if (id > 0) fruitId = id
+                fruitId = id
                 onChanged()
             }
         )
@@ -9679,12 +9679,12 @@ private fun PurchaseScreen(
 
     if (addFruitDialog) {
         AddFruitDialog(
+            db = db,
             onDismiss = {
                 addFruitDialog = false
                 pendingFruitRowId = null
             },
-            onSave = { name, defaultUnit ->
-                val id = db.addFruit(name, defaultUnit)
+            onSaved = { id, name, defaultUnit ->
                 if (id > 0) {
                     val targetId = pendingFruitRowId
                     if (targetId != null) {
@@ -9705,8 +9705,6 @@ private fun PurchaseScreen(
                     }
                     message = "商品已添加"
                     onChanged()
-                } else {
-                    message = "商品保存失败：名称可能属于已删除或停用商品，请在商品管理核对"
                 }
                 addFruitDialog = false
                 pendingFruitRowId = null
@@ -26915,27 +26913,11 @@ private fun FruitManagementContent(
 
     if (addDialog) {
         AddFruitDialog(
-            onDismiss = {
+            db = db,
+            onDismiss = { addDialog = false },
+            onSaved = { _, _, _ ->
                 addDialog = false
-            },
-            onSave = {
-                name,
-                unit ->
-                val id =
-                    db.addFruit(
-                        name,
-                        unit
-                    )
-
-                addDialog = false
-
-                message =
-                    if (id > 0) {
-                        "商品已保存"
-                    } else {
-                        "保存失败，商品名称可能重复"
-                    }
-
+                message = "商品已保存"
                 onChanged()
             }
         )
@@ -26987,6 +26969,8 @@ private fun FruitManagementContent(
                 message =
                     "${f.name} 已停用"
                 onChanged()
+            } else {
+                message = "停用失败：请先处理该商品的未完成采购，或刷新商品状态"
             }
 
             disableFruit = null
@@ -29449,20 +29433,78 @@ private fun RecordCard(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun AddFruitDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+private fun AddFruitDialog(
+    db: AppDatabase,
+    onDismiss: () -> Unit,
+    onSaved: (Long, String, String) -> Unit
+) {
     var name by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("件") }
+    var error by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf<AppDatabase.FruitAddMatch?>(null) }
+    val candidate = recovery
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("新增商品") },
+        onDismissRequest = onDismiss,
+        title = { Text(if (candidate == null) "新增商品" else "恢复原商品") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("商品名称") }, singleLine = true)
-                Text("默认单位")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("箱", "筐", "件", "袋").forEach { u -> FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u) }) } }
+                if (candidate != null) {
+                    val state = if (candidate.deleted != 0) "已删除" else "已停用"
+                    Text("“${candidate.name}”已存在（$state）。是否恢复原商品？")
+                    Text("保留原商品身份、单位（${candidate.defaultUnit}）和历史记录，不恢复已删除采购单。恢复后按原同步机制上传。")
+                } else {
+                    OutlinedTextField(name, { name = it; error = "" }, label = { Text("商品名称") }, singleLine = true)
+                    Text("默认单位")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("箱", "筐", "件", "袋").forEach { u ->
+                            FilterChip(selected = unit == u, onClick = { unit = u }, label = { Text(u) })
+                        }
+                    }
+                }
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { Button(onClick = { if (name.isNotBlank()) onSave(name, unit) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = {
+            Button(enabled = candidate != null || name.isNotBlank(), onClick = {
+                error = ""
+                if (candidate != null) {
+                    val restored = runCatching { db.restoreFruitForAdd(candidate) }
+                    if (restored.getOrDefault(false)) {
+                        onSaved(candidate.id, candidate.name, candidate.defaultUnit)
+                    } else {
+                        recovery = null
+                        error = if (restored.isFailure) "恢复失败：本机数据库写入异常，请检查同步状态"
+                            else "恢复失败：商品状态已变化或身份异常，请重新核对"
+                    }
+                } else {
+                    val result = runCatching { db.fruitAddMatch(name) }
+                    if (result.isFailure) {
+                        error = "保存失败：无法读取本机商品资料"
+                    } else {
+                        val existing = result.getOrNull()
+                        if (existing != null) {
+                            if (existing.enabled == 1 && existing.deleted == 0) {
+                                error = "保存失败：商品名称已存在"
+                            } else if (existing.name == "总价" || existing.syncId.isBlank()) {
+                                error = "保存失败：原商品身份异常，请检查同步状态"
+                            } else {
+                                recovery = existing
+                            }
+                        } else {
+                            val saved = runCatching { db.addFruit(name, unit) }
+                            val id = saved.getOrDefault(-1L)
+                            if (id > 0) onSaved(id, name.trim(), unit)
+                            else error = "保存失败：本机写入失败或商品状态已变化，请重新核对"
+                        }
+                    }
+                }
+            }) { Text(if (candidate == null) "保存" else "确认恢复") }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (candidate != null) { recovery = null; error = "" } else onDismiss() }) {
+                Text(if (candidate == null) "取消" else "返回")
+            }
+        }
     )
 }
 

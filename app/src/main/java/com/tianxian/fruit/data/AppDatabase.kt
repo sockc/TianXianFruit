@@ -6157,73 +6157,83 @@ class AppDatabase(
         }
     }
 
+    data class FruitAddMatch(
+        val id: Long,
+        val name: String,
+        val defaultUnit: String,
+        val enabled: Int,
+        val deleted: Int,
+        val syncId: String,
+        val rowVersion: Long
+    )
+
+    private fun fruitAddMatch(db: SQLiteDatabase, name: String): FruitAddMatch? =
+        db.rawQuery(
+            "SELECT id,name,default_unit,enabled,deleted,sync_id,row_version FROM fruit WHERE name=? LIMIT 1",
+            arrayOf(name.trim())
+        ).use { c ->
+            if (!c.moveToFirst()) null else FruitAddMatch(
+                c.long("id"), c.str("name"), c.str("default_unit"), c.int("enabled"),
+                c.int("deleted"), c.str("sync_id"), c.long("row_version")
+            )
+        }
+
+    fun fruitAddMatch(name: String): FruitAddMatch? = fruitAddMatch(readableDatabase, name)
+
     fun addFruit(name: String, defaultUnit: String): Long {
         val clean = name.trim()
         if (clean.isBlank()) return -1
-
-        val existing = readableDatabase.rawQuery(
-            "SELECT id,enabled,deleted FROM fruit WHERE name=? ORDER BY deleted DESC,id LIMIT 1",
-            arrayOf(clean)
-        ).use { c ->
-            if (c.moveToFirst()) Triple(c.long("id"),c.int("enabled"),c.int("deleted")) else null
-        }
-
-        if (existing != null) {
-            // Do not resurrect a deleted identity or silently re-enable a stopped one.
-            if (existing.third != 0 || existing.second != 1) return -1
-            val id = existing.first
-
-            val nextOrder =
-                readableDatabase.rawQuery(
-                    "SELECT COALESCE(MAX(sort_order),0)+1 AS n " +
-                        "FROM fruit WHERE enabled=1 AND deleted=0",
-                    null
-                ).use {
-                    c ->
-                    if (c.moveToFirst()) {
-                        c.long("n")
-                    } else {
-                        1L
-                    }
-                }
-
-            writableDatabase.update(
-                "fruit",
-                ContentValues().apply {
-                    put("enabled", 1)
-                    put("default_unit", defaultUnit)
-                    put(
-                        "sort_order",
-                        nextOrder
-                    )
-                    put("sync_status", 2)
-                    put("updated_at", System.currentTimeMillis())
-                },
-                "id=? AND deleted=0",
-                arrayOf(id.toString())
-            )
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // A same-name row owns the name even if it is hidden. Never overwrite it here.
+            if (fruitAddMatch(db, clean) != null) return -1
+            val nextOrder = db.rawQuery(
+                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit", null
+            ).use { c -> if (c.moveToFirst()) c.long("n") else 1L }
+            val id = insertNewMasterRow(db, "fruit", baseSyncValues().apply {
+                put("name", clean)
+                put("default_unit", defaultUnit)
+                put("enabled", 1)
+                put("sort_order", nextOrder)
+            })
+            if (id <= 0) return -1
+            db.setTransactionSuccessful()
             return id
+        } finally {
+            db.endTransaction()
         }
+    }
 
-        val nextOrder =
-            readableDatabase.rawQuery(
-                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit",
+    // Only called after explicit confirmation. Preserve UUID, numeric ID, unit and history.
+    // Recheck the exact snapshot in the write transaction; never overwrite a newer cloud row.
+    fun restoreFruitForAdd(expected: FruitAddMatch): Boolean {
+        if (expected.name == "总价" || expected.syncId.isBlank() ||
+            (expected.deleted == 0 && expected.enabled == 1)) return false
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = fruitAddMatch(db, expected.name)
+            if (current != expected) return false
+            val nextOrder = db.rawQuery(
+                "SELECT COALESCE(MAX(sort_order),0)+1 AS n FROM fruit WHERE enabled=1 AND deleted=0",
                 null
-            ).use {
-                c ->
-                if (c.moveToFirst()) {
-                    c.long("n")
-                } else {
-                    1L
-                }
-            }
-
-        return insertNewMasterRow(writableDatabase, "fruit", baseSyncValues().apply {
-            put("name", clean)
-            put("default_unit", defaultUnit)
-            put("enabled", 1)
-            put("sort_order", nextOrder)
-        })
+            ).use { c -> if (c.moveToFirst()) c.long("n") else 1L }
+            val changed = db.update("fruit", ContentValues().apply {
+                put("enabled", 1)
+                put("deleted", 0)
+                put("sort_order", nextOrder)
+                put("sync_status", 2)
+                put("updated_at", System.currentTimeMillis())
+            }, "id=? AND sync_id=? AND row_version=? AND name=? AND enabled=? AND deleted=?",
+                arrayOf(expected.id.toString(), expected.syncId, expected.rowVersion.toString(),
+                    expected.name, expected.enabled.toString(), expected.deleted.toString()))
+            if (changed != 1) return false
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun getAllFruits(includeDisabled: Boolean = false): List<FruitOption> =
@@ -6350,7 +6360,9 @@ class AppDatabase(
                 put("sync_status", 2)
                 put("updated_at", System.currentTimeMillis())
             },
-            "id=? AND deleted=0",
+            "id=? AND deleted=0 AND NOT EXISTS (" +
+                "SELECT 1 FROM purchase_plan_item i JOIN purchase_plan p ON p.id=i.plan_id " +
+                "WHERE i.fruit_id=fruit.id AND i.status=0 AND i.deleted=0 AND p.deleted=0)",
             arrayOf(id.toString())
         ) > 0
     }

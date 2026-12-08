@@ -12,7 +12,7 @@ def section(source, start, end):
 class MasterValidityV417(unittest.TestCase):
     def test_live_selection_and_same_name_guard(self):
         self.assertIn("WHERE enabled=1 AND deleted=0", section(DB,"fun getFruits()","fun addFruit("))
-        self.assertIn("existing.third != 0 || existing.second != 1",section(DB,"fun addFruit(","fun getAllFruits("))
+        self.assertIn("if (fruitAddMatch(db, clean) != null) return -1",section(DB,"fun addFruit(","fun restoreFruitForAdd("))
         self.assertIn("WHERE deleted=0",section(DB,"fun getFruitAdminRecords()","fun reorderFruits("))
         self.assertIn("enabled=1 AND deleted=0",section(DB,"fun activePurchaseFruit(","fun purchaseFruitProblem("))
     def test_new_writes_guarded_inside_transaction(self):
