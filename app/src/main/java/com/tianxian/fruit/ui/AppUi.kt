@@ -7857,6 +7857,9 @@ private fun PurchaseScreen(
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
+    var remoteAction by remember(buyerKey, date, sharedSession?.token) {
+        mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
+    }
     var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -8793,7 +8796,7 @@ private fun PurchaseScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "正在编辑采购单 #$editingOrderId",
+                            "正在编辑：${historicalBuyerName.ifBlank { editBuyerDisplayName }}的采购单",
                             Modifier.weight(1f),
                             fontWeight = FontWeight.Bold
                         )
@@ -8979,23 +8982,60 @@ private fun PurchaseScreen(
             ownRows.map { it to null } + remotePending.filter { it.item.mine }.map { null to it } +
                 otherRows.map { it to null } + remotePending.filterNot { it.item.mine }.map { null to it }
         } else visiblePurchaseRows.map { it to null }
-        val groupedPendingItems =
-            collaborationPlan?.items.orEmpty().filter { it.status == 0 }
-                .groupBy { it.buyerId to it.buyerName.ifBlank { "未指定采购人" } }
-        val pendingGroupFirstItemIds = combined.mapNotNull { entry ->
-            entry.first?.let { collaborationItemFor(it) }?.takeIf { it.status == 0 }
-        }.groupBy { it.buyerId to it.buyerName.ifBlank { "未指定采购人" } }
-            .values.mapNotNull { it.firstOrNull()?.id }.toSet()
-
+        // The visible pending list and its totals use the same source-scoped keys.
+        // Never match a remote buyer to a local partner by display name alone.
+        fun localKey(id: Long, name: String) = PurchaseProgressKey(currentBook.id, id.toString(), name.ifBlank { "未指定采购人" })
+        fun remoteKey(remote: com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow) =
+            PurchaseProgressKey(remote.sourceBookId, "", remote.item.buyerName.ifBlank { "未指定采购人" })
+        fun entryKey(entry: Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>): PurchaseProgressKey? =
+            entry.second?.let { remoteKey(it) } ?: entry.first?.let { draft ->
+                collaborationItemFor(draft)?.takeIf { it.status == 0 }?.let { localKey(it.buyerId, it.buyerName) }
+            }
+        val pendingGroups = combined.filter { entryKey(it) != null }.groupBy { entryKey(it)!! }
+        val orderedCombined = if (editingOrderId == null)
+            pendingGroups.values.flatten() + combined.filter { entryKey(it) == null }
+        else combined
+        val localCompleted = dayPurchaseOrders.groupBy { localKey(it.order.buyerId, it.order.buyerName) }
+        val remoteCompleted = if (dailyShared.enabled) dailyShared.rows.filter {
+            it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id }
+        }.distinctBy { it.sourceBookId to it.item.syncId }.groupBy { remoteKey(it) } else emptyMap()
+        val progressKeys = (pendingGroups.keys + localCompleted.keys + remoteCompleted.keys).distinct()
+        if (editingOrderId == null && progressKeys.isNotEmpty()) {
+            item(key = "purchase_buyer_progress") {
+                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    progressKeys.forEach { key ->
+                        val local = localCompleted[key].orEmpty()
+                        val remote = remoteCompleted[key].orEmpty()
+                        val pending = pendingGroups[key].orEmpty()
+                        val pendingAmount = purchaseProgressAmount(pending.map { entry ->
+                            entry.second?.item?.estimatedAmount ?: entry.first?.let { collaborationItemFor(it)?.estimatedAmount?.toString() }
+                        })
+                        val actual = purchaseProgressAmount(local.map { it.order.totalCost.toString() } + remote.map { it.item.actualAmount })
+                        val source = if (key.source == currentBook.id) null else
+                            dailyShared.rows.firstOrNull { it.sourceBookId == key.source }?.sourceBookName
+                        PurchaseBuyerProgressLine(key.name, source, pending.size,
+                            local.sumOf { it.items.size } + remote.size, actual,
+                            pendingAmount, stale = key.source != currentBook.id && dailyShared.stale)
+                    }
+                }
+            }
+        }
         items(
-            combined,
+            orderedCombined,
             key = { entry -> entry.first?.let { "purchase_draft_${it.rowId}" } ?:
                 "shared_pending_${entry.second!!.sourceBookId}_${entry.second!!.item.syncId}" }
         ) { entry ->
             val remote = entry.second
+            val group = entryKey(entry)
+            val groupEntries = group?.let { pendingGroups[it] }.orEmpty()
+            val showGroup = group != null && groupEntries.firstOrNull() == entry
             if (remote != null) {
-                DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems, dailyShared.stale) {
-                    remoteCompletion = remote
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (showGroup && group != null) PurchaseBuyerGroupHeader(group.name, remote.sourceBookName,
+                        groupEntries.size, purchaseProgressAmount(groupEntries.map { it.second?.item?.estimatedAmount }))
+                    DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems, dailyShared.stale) {
+                        remoteAction = remote
+                    }
                 }
                 return@items
             }
@@ -9011,28 +9051,11 @@ private fun PurchaseScreen(
             when {
                 savedPending && !editingSavedPending -> {
                     val planItem = collaborationItem!!
-                    val groupKey = planItem.buyerId to planItem.buyerName.ifBlank { "未指定采购人" }
-                    val groupItems = groupedPendingItems[groupKey].orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (planItem.id in pendingGroupFirstItemIds) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 3.dp, start = 2.dp, end = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    planItem.buyerName.ifBlank { "未指定采购人" },
-                                    modifier = Modifier.weight(1f),
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF4B5563)
-                                )
-                                Text(
-                                    "${groupItems.size}项  ·  ${money(groupItems.sumOf { it.estimatedAmount })}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = BrandGreen,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
+                        if (showGroup && group != null) PurchaseBuyerGroupHeader(group.name, null, groupEntries.size,
+                            purchaseProgressAmount(groupEntries.map { pair ->
+                                pair.first?.let { collaborationItemFor(it)?.estimatedAmount?.toString() }
+                            }))
                         PurchasePlanStatusCard(
                             item = planItem,
                             completed = false,
@@ -9121,6 +9144,8 @@ private fun PurchaseScreen(
                     )
 
                     if (editingSavedPending) {
+                        Text("正在编辑：${collaborationItem?.buyerName?.ifBlank { "未指定采购人" } ?: "未指定采购人"}的采购单",
+                            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End,
@@ -9605,6 +9630,12 @@ private fun PurchaseScreen(
         )
     }
 
+    remoteAction?.let { row ->
+        DailySharedActionDialog(row, dailyShared, onDismiss = { remoteAction = null }, onComplete = {
+            remoteAction = null
+            remoteCompletion = row
+        })
+    }
     val batchRemote = remoteCompletion == null && batchCompleteItems.isEmpty() && remoteBatchItems.isNotEmpty()
     val selectedRemote = remoteCompletion ?: if (batchRemote) remoteBatchItems.firstOrNull() else null
     if (sharedSession != null && selectedRemote != null) {
@@ -9760,90 +9791,40 @@ private fun PurchaseScreen(
         val quantity = if (completed && item.actualQuantity > 0) item.actualQuantity else item.quantity
         val amount = if (completed) item.actualAmount else item.estimatedAmount
 
-        AlertDialog(
-            onDismissRequest = { planActionItem = null },
-            title = { Text(item.fruitName) },
-            text = {
-                Text(
-                    if (completed) {
-                        "已完成采购\n数量 ${fmt(quantity)}${item.unit} · 总价 ${money(amount)}" +
-                            if (item.buyerName.isNotBlank()) " · ${item.buyerName}" else ""
-                    } else {
-                        val referencePrice =
-                            if (quantity > 0 && amount > 0) amount / quantity else 0.0
-                        "待采购\n数量 ${fmt(quantity)}${item.unit} · " +
-                            "参考单价 ${money(referencePrice)}/${item.unit} · 计划总价 ${money(amount)}" +
-                            if (item.buyerName.isNotBlank()) " · ${item.buyerName}" else ""
-                    }
-                )
-            },
-            confirmButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            onRequestLeave {
-                                protectHistoricalAction(
-                                    date,
-                                    "修改 ${item.fruitName} 的历史采购记录"
-                                ) {
-                                    planActionItem = null
-                                    if (completed) {
-                                        completeDialogItem = item
-                                        completeDialogEditing = true
-                                    } else {
-                                        editingPlanItemId = item.id
-                                        purchaseFormExpanded = true
-                                        message = "正在修改 ${item.fruitName}"
-                                    }
-                                }
-                            }
+        PurchaseItemActionDialog(
+            name = item.fruitName, buyer = item.buyerName, source = null, completed = completed,
+            quantity = fmt(quantity), unit = item.unit, amount = money(amount),
+            unitPrice = money(if (quantity > 0) amount / quantity else 0.0),
+            onDismiss = { planActionItem = null },
+            onModify = {
+                onRequestLeave {
+                    protectHistoricalAction(date, "修改 ${item.fruitName} 的历史采购记录") {
+                        planActionItem = null
+                        if (completed) {
+                            completeDialogItem = item
+                            completeDialogEditing = true
+                        } else {
+                            editingPlanItemId = item.id
+                            purchaseFormExpanded = true
+                            message = "正在编辑：${item.buyerName.ifBlank { "未指定采购人" }}的采购单"
                         }
-                    ) { Text("修改") }
-
-                    if (completed) {
-                        TextButton(
-                            onClick = {
-                                protectHistoricalAction(
-                                    date,
-                                    "把 ${item.fruitName} 的历史采购恢复为未完成"
-                                ) {
-                                    planActionItem = null
-                                    restoreCompletedItem = item
-                                }
-                            }
-                        ) { Text("恢复未完成") }
-                    } else {
-                        TextButton(
-                            onClick = {
-                                protectHistoricalAction(
-                                    date,
-                                    "完成 ${item.fruitName} 的历史采购"
-                                ) {
-                                    planActionItem = null
-                                    completeDialogItem = item
-                                    completeDialogEditing = false
-                                }
-                            }
-                        ) { Text("完成采购") }
-                    }
-
-                    TextButton(
-                        onClick = {
-                            protectHistoricalAction(
-                                date,
-                                "删除 ${item.fruitName} 的历史采购记录"
-                            ) {
-                                planActionItem = null
-                                deleteCollaborationItem = item
-                            }
-                        }
-                    ) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
                     }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { planActionItem = null }) { Text("关闭") }
+            onComplete = {
+                protectHistoricalAction(date, if (completed) "把 ${item.fruitName} 的历史采购恢复为未完成" else "完成 ${item.fruitName} 的历史采购") {
+                    planActionItem = null
+                    if (completed) restoreCompletedItem = item else {
+                        completeDialogItem = item
+                        completeDialogEditing = false
+                    }
+                }
+            },
+            onDelete = {
+                protectHistoricalAction(date, "删除 ${item.fruitName} 的历史采购记录") {
+                    planActionItem = null
+                    deleteCollaborationItem = item
+                }
             }
         )
     }

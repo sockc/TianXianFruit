@@ -1391,9 +1391,9 @@ internal fun CollaborationCompleteDialog(
         title = {
             Text(
                 if (editingCompleted) {
-                    "修改已完成采购"
+                    "修改已完成采购 · ${item.fruitName}"
                 } else {
-                    "完成采购"
+                    "完成采购 · ${item.fruitName}"
                 }
             )
         },
@@ -1404,12 +1404,7 @@ internal fun CollaborationCompleteDialog(
                         8.dp
                     )
             ) {
-                Text(
-                    item.fruitName,
-                    fontWeight =
-                        FontWeight.Bold,
-                    fontSize = 18.sp
-                )
+                PurchaseEditingHint(item.buyerName, null)
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
