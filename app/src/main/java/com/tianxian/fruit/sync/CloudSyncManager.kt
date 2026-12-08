@@ -3,6 +3,7 @@ package com.tianxian.fruit.sync
 import android.content.Context
 import com.tianxian.fruit.BuildConfig
 import com.tianxian.fruit.data.AppDatabase
+import com.tianxian.fruit.data.MasterRecordIdentity
 import com.tianxian.fruit.data.SyncChangeRecord
 import com.tianxian.fruit.data.SyncConflictRecord
 import com.tianxian.fruit.data.StoreDailyRecoveryPolicy
