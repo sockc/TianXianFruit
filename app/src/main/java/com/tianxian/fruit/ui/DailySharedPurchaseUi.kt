@@ -40,6 +40,8 @@ internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$source
 
 internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
+    var pendingDeleteSupported by mutableStateOf(false)
+    var deletingItems by mutableStateOf<Set<String>>(emptySet())
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     var pendingItems by mutableStateOf<Set<String>>(emptySet())
@@ -202,6 +204,7 @@ internal fun rememberDailySharedPurchaseState(
                 processedRefresh = requestedRefresh
                 state.invitations = result.invitations
                 state.enabled = result.enabled
+                state.pendingDeleteSupported = lastCapability?.pendingDelete == true
                 state.rows = result.rows
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
@@ -219,6 +222,7 @@ internal fun rememberDailySharedPurchaseState(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 state.stale = true
+                state.pendingDeleteSupported = false
                 // A failed board read must not hide a durable delivery error.
                 state.deliveryWarning = withContext(Dispatchers.IO) {
                     stateForDelivery(journal.forCurrentAccount(session), journal, session)
@@ -442,7 +446,7 @@ internal fun DailySharedPurchaseOnlyScreen(
             val completed = state.rows.filter { it.item.status == "COMPLETED" }
             item { Text("待采购 · ${pending.size} 项", fontWeight = FontWeight.SemiBold) }
             items(pending, key = { "p_${it.sourceBookId}_${it.item.syncId}" }) {
-                DailySharedPurchaseRow(it, it.pendingKey() in state.pendingItems, state.stale) { action = it }
+                DailySharedPurchaseRow(it, it.pendingKey() in state.pendingItems || it.pendingKey() in state.deletingItems, state.stale) { action = it }
             }
             item { Text("已采购 · ${completed.size} 项", fontWeight = FontWeight.SemiBold) }
             items(completed, key = { "c_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) {
@@ -450,6 +454,6 @@ internal fun DailySharedPurchaseOnlyScreen(
             }
         }
     }
-    action?.let { row -> DailySharedActionDialog(row, state, onDismiss = { action = null }, onComplete = { action = null; selected = row }) }
+    action?.let { row -> DailySharedActionDialog(row, state, session, cloudSyncManager, onDismiss = { action = null }, onComplete = { action = null; selected = row }) }
     selected?.let { DailySharedCompleteDialog(it, session, cloudSyncManager, state, onDismiss = { selected = null }) }
 }

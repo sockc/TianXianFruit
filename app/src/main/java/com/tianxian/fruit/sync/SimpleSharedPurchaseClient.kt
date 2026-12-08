@@ -184,7 +184,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     data class Capabilities(val enabled: Boolean, val daily: Boolean,
         val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false,
         val productMappings: Boolean = false, val importPreview: Boolean = false,
-        val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false)
+        val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false,
+        val pendingDelete: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -197,7 +198,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_product_mapping") && !caps.optBoolean("automatic_product_resolution"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_source_seal_v84"),
-            enabled && caps.optBoolean("automatic_product_resolution"))
+            enabled && caps.optBoolean("automatic_product_resolution"),
+            enabled && caps.optBoolean("shared_pending_delete_v87"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -327,6 +329,31 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             }
         }
     ))
+
+    /** Retry the exact same immutable request after an unknown response. The
+     * deterministic UUID is scoped to the signed-in actor and exact row versions. */
+    fun deletePending(row: DailyRow, date: String, viewerBookId: String?, device: String): JSONObject {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        require(row.item.status == "PENDING" && row.canComplete && row.grantRevision != null)
+        require(row.item.itemVersion > 0 && row.item.collaborationVersion > 0 && row.planVersion > 0)
+        val invitation = id(row.invitationId)
+        val source = id(row.sourceBookId)
+        val body = JSONObject().put("source_book_id", source)
+            .put("viewer_book_id", viewerBookId?.let { id(it) } ?: JSONObject.NULL)
+            .put("purchase_date", date).put("expected_grant_revision", row.grantRevision)
+            .put("item_sync_id", row.item.syncId).put("expected_item_version", row.item.itemVersion)
+            .put("expected_plan_version", row.planVersion)
+            .put("expected_collaboration_version", row.item.collaborationVersion).put("device_id", device)
+        val operation = java.util.UUID.nameUUIDFromBytes(
+            ("shared-delete-v87|$invitation|" + body.toString()).toByteArray(Charsets.UTF_8)).toString()
+        body.put("operation_id", operation)
+        val result = JSONObject(wire.request("POST", "/api/v1/purchase-collab/simple/delete-pending/$invitation", body))
+        require(result.optBoolean("pending_deleted") && result.optString("status") in setOf("deleted", "already_applied") &&
+            result.optString("operation_id") == operation && result.optString("source_book_id") == source &&
+            result.optString("invitation_id") == invitation && result.optString("purchase_date") == date &&
+            result.optString("item_sync_id") == row.item.syncId) { "删除回执待核对" }
+        return result
+    }
 
     data class ImportPreference(val enabled: Boolean, val revision: Long, val automaticAvailable: Boolean)
     private fun parseImportPreference(raw: String, bookId: String): ImportPreference {

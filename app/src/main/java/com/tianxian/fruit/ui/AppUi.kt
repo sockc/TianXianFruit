@@ -9035,7 +9035,7 @@ private fun PurchaseScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (showGroup && group != null) PurchaseBuyerGroupHeader(group.name, remote.sourceBookName,
                         groupEntries.size, purchaseProgressAmount(groupEntries.map { it.second?.item?.estimatedAmount }))
-                    DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems, dailyShared.stale) {
+                    DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems || remote.pendingKey() in dailyShared.deletingItems, dailyShared.stale) {
                         remoteAction = remote
                     }
                 }
@@ -9633,7 +9633,7 @@ private fun PurchaseScreen(
     }
 
     remoteAction?.let { row ->
-        DailySharedActionDialog(row, dailyShared, onDismiss = { remoteAction = null }, onComplete = {
+        DailySharedActionDialog(row, dailyShared, sharedSession, cloudSyncManager, onDismiss = { remoteAction = null }, onComplete = {
             remoteAction = null
             remoteCompletion = row
         })
