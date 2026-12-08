@@ -25,7 +25,7 @@ class CustomerV22CapabilityContractTest(unittest.TestCase):
         match = re.search(r"versionCode\s+(\d+)", build)
         self.assertIsNotNone(match)
         self.assertGreaterEqual(int(match.group(1)), 147)
-        self.assertRegex(build, r'versionName "1\.4\.(?:7\.\d+|(?:8|9|10|11|12|13|14)(?:\.\d+)?)"')
+        self.assertRegex(build, r'versionName "1\.4\.(?:7\.\d+|(?:8|9|10|11|12|13|14|15)(?:\.\d+)?)"')
 
 if __name__=="__main__":
     unittest.main()
