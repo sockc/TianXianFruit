@@ -1139,7 +1139,7 @@ fun TianXianApp(
             authSession.systemRole
         )
 
-    fun notifyDataChanged() {
+    fun notifyDataChanged(purchasePriority: Boolean = false) {
         dataVersion++
 
         if (
@@ -1148,7 +1148,7 @@ fun TianXianApp(
         ) {
             cloudSyncManager
                 .scheduleAutoSync(
-                    liveCurrentBook
+                    liveCurrentBook, purchasePriority = purchasePriority
                 )
         }
     }
@@ -1449,7 +1449,7 @@ fun TianXianApp(
                             workDate = workDate,
                             onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
                             onChanged = {
-                                notifyDataChanged()
+                                notifyDataChanged(purchasePriority = true)
                             },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
                             onRequestLeave = { action -> requestLeave(action) },
@@ -7855,7 +7855,6 @@ private fun PurchaseScreen(
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
-    var ownBuyerMenu by remember(buyerKey) { mutableStateOf(false) }
     var remoteCompletion by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -7992,16 +7991,20 @@ private fun PurchaseScreen(
         mutableStateOf(false)
     }
     var historicalPurchaseBaseline by remember(date) { mutableStateOf("") }
-    var batchCompleteItems by remember(date) {
+    var batchCompleteItems by remember(date, buyerKey, sharedSession?.token) {
         mutableStateOf<List<PurchasePlanItemRecord>>(emptyList())
     }
-    var batchCompleteIndex by remember(date) {
+    var remoteBatchItems by remember(date, buyerKey, sharedSession?.token) {
+        mutableStateOf<List<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow>>(emptyList())
+    }
+    var remoteBatchSaved by remember(date, buyerKey, sharedSession?.token) { mutableIntStateOf(0) }
+    var batchCompleteIndex by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
-    var batchCompletedCount by remember(date) {
+    var batchCompletedCount by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
-    var batchSkippedCount by remember(date) {
+    var batchSkippedCount by remember(date, buyerKey, sharedSession?.token) {
         mutableIntStateOf(0)
     }
 
@@ -8241,18 +8244,32 @@ private fun PurchaseScreen(
     }
 
     fun startBatchComplete() {
-        val pending =
-            db.getPurchasePlan(date)
-                ?.items
-                .orEmpty()
-                .filter { it.status == 0 }
-
-        if (pending.isEmpty()) {
-            message = "当前没有待采购商品"
+        val pending = db.getPurchasePlan(date)?.items.orEmpty().filter { it.status == 0 }
+        val sharing = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
+            dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
+        if (sharing && pending.isNotEmpty() && partners.none { it.id == ownBuyerId }) {
+            message = "请先在共享采购管理中选择本人采购人，再一键完成本人负责的商品"
             return
         }
-
-        batchCompleteItems = pending
+        if (sharing && dailyShared.stale && dailyShared.rows.any { it.item.mine && it.item.status == "PENDING" }) {
+            message = "共享清单正在刷新，请同步后再一键完成"
+            dailyShared.refresh()
+            return
+        }
+        val local = if (sharing) pending.filter { it.buyerId == ownBuyerId } else pending
+        val remote = if (sharing && !dailyShared.stale) dailyShared.rows.filter {
+            it.item.status == "PENDING" && it.item.mine && it.canComplete &&
+                it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } &&
+                it.pendingKey() !in dailyShared.pendingItems && it.expiresAtMillis > System.currentTimeMillis()
+        } else emptyList()
+        if (local.isEmpty() && remote.isEmpty()) {
+            message = if (sharing) "当前没有本人可完成的待采购商品" else "当前没有待采购商品"
+            return
+        }
+        remoteCompletion = null
+        batchCompleteItems = local
+        remoteBatchItems = remote
+        remoteBatchSaved = 0
         batchCompleteIndex = 0
         batchCompletedCount = 0
         batchSkippedCount = 0
@@ -8726,8 +8743,26 @@ private fun PurchaseScreen(
             }
     }
 
+    // A successful pull can change the plan while the purchase page remains open.
+    // Never rebuild over an in-progress edit; apply the new plan once editing ends.
     LaunchedEffect(date, editingOrderId) {
         if (editingOrderId == null) loadRowsFromCollaborationPlan()
+    }
+    LaunchedEffect(dataVersion, date, purchaseDirtyNow, editingOrderId, editingPlanItemId) {
+        if (!purchaseDirtyNow && editingOrderId == null && editingPlanItemId == null) {
+            val currentIds = db.getPurchasePlan(date)?.items.orEmpty()
+                .filter { it.status != 2 }.map { it.id }.toSet()
+            val displayedIds = rows.mapNotNull { it.planItemId }.toSet()
+            // Also refresh existing changed quantities, buyers and completed states.
+            if (currentIds != displayedIds || currentIds.isNotEmpty()) {
+                loadRowsFromCollaborationPlan()
+            }
+        }
+    }
+    // Refresh the shared projection even while a local draft is being edited;
+    // never rebuild the draft merely because a remote board changed.
+    LaunchedEffect(dailyShared, dataVersion) {
+        dailyShared.refresh(forceInvitations = false)
     }
 
     LazyColumn(
@@ -8844,28 +8879,12 @@ private fun PurchaseScreen(
         if (editingOrderId == null && sharedSession != null) {
             item(key = "inline_shared_purchase") {
                 SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
-                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() })
-            }
-            if (dailyShared.enabled && partners.isNotEmpty()) {
-                item(key = "shared_own_buyer") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("待采购 · 本人优先", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Box {
-                            TextButton(onClick = { ownBuyerMenu = true }) {
-                                Text(partners.firstOrNull { it.id == ownBuyerId }?.let { "本人：${it.name}" } ?: "选择本人采购人")
-                            }
-                            DropdownMenu(expanded = ownBuyerMenu, onDismissRequest = { ownBuyerMenu = false }) {
-                                partners.forEach { partner ->
-                                    DropdownMenuItem(text = { Text(partner.name) }, onClick = {
-                                        ownBuyerId = partner.id
-                                        sharedBuyerPrefs.edit().putLong(buyerKey, partner.id).apply()
-                                        ownBuyerMenu = false
-                                    })
-                                }
-                            }
-                        }
-                    }
-                }
+                    cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() },
+                    sharedState = dailyShared, ownBuyerId = ownBuyerId,
+                    onOwnBuyerChange = { selected ->
+                        ownBuyerId = selected
+                        sharedBuyerPrefs.edit().putLong(buyerKey, selected).apply()
+                    })
             }
             if (dailyShared.warning.isNotBlank()) item(key = "shared_warning") {
                 Text(dailyShared.warning, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
@@ -8946,7 +8965,7 @@ private fun PurchaseScreen(
         }
         // Stable identity includes the source ledger. Remote rows never become local drafts.
         val remotePending = if (editingOrderId == null && dailyShared.enabled)
-            dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.id }
+            dailyShared.rows.filter { it.item.status == "PENDING" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } }
         else emptyList()
         val combined: List<Pair<PurchaseDraftRow?, com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>> =
             if (editingOrderId == null && dailyShared.enabled) {
@@ -8971,7 +8990,7 @@ private fun PurchaseScreen(
         ) { entry ->
             val remote = entry.second
             if (remote != null) {
-                DailySharedPurchaseRow(remote, remote.sessionId in dailyShared.pendingSessions, dailyShared.stale) {
+                DailySharedPurchaseRow(remote, remote.pendingKey() in dailyShared.pendingItems, dailyShared.stale) {
                     remoteCompletion = remote
                 }
                 return@items
@@ -9139,7 +9158,7 @@ private fun PurchaseScreen(
             editingOrderId == null &&
                 editingPlanItemId == null &&
                 !purchaseFormExpanded &&
-                pendingPlanItems.isNotEmpty()
+                (pendingPlanItems.isNotEmpty() || remotePending.any { it.item.mine && it.canComplete })
         ) {
             item {
                 Row(
@@ -9303,7 +9322,10 @@ private fun PurchaseScreen(
                     .orEmpty()
                     .filter { it.status == 1 }
 
-            if (completedItems.isNotEmpty()) {
+            val sharedCompletedCount = if (dailyShared.enabled) dailyShared.rows.count {
+                it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id }
+            } else 0
+            if (completedItems.isNotEmpty() || sharedCompletedCount > 0) {
                 item {
                     HorizontalDivider()
                     Row(
@@ -9317,7 +9339,7 @@ private fun PurchaseScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            "${completedItems.size} 项",
+                            "${completedItems.size + sharedCompletedCount} 项",
                             style = MaterialTheme.typography.bodySmall,
                             color = BrandGreen
                         )
@@ -9358,12 +9380,12 @@ private fun PurchaseScreen(
             }
         }
 
-        if (editingOrderId == null && dailyShared.enabled) {
-            val remoteCompleted = dailyShared.rows.filter { it.item.status == "COMPLETED" && it.sourceBookId != currentBook.id }
+        if (editingOrderId == null && dailyShared.enabled && completedPurchasesExpanded) {
+            val remoteCompleted = dailyShared.rows.filter { it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } }
             if (remoteCompleted.isNotEmpty()) {
                 item(key = "remote_completed_title") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("共享已采购", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("其他账本", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                         Text("${remoteCompleted.size} 项 · 不计入本账本", color = Color.Gray,
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -9574,10 +9596,31 @@ private fun PurchaseScreen(
         )
     }
 
-    val selectedRemote = remoteCompletion
+    val batchRemote = remoteCompletion == null && batchCompleteItems.isEmpty() && remoteBatchItems.isNotEmpty()
+    val selectedRemote = remoteCompletion ?: if (batchRemote) remoteBatchItems.firstOrNull() else null
     if (sharedSession != null && selectedRemote != null) {
+        fun finishRemote(saved: Boolean) {
+            if (!batchRemote) {
+                remoteCompletion = null
+                if (saved) message = "共享采购已保存本机，等待后台同步"
+                return
+            }
+            if (saved) remoteBatchSaved++ else batchSkippedCount++
+            remoteBatchItems = remoteBatchItems.drop(1)
+            if (remoteBatchItems.isEmpty()) {
+                message = "一键完成：本账本完成 $batchCompletedCount 项 · 共享已保存待同步 $remoteBatchSaved 项 · 跳过 $batchSkippedCount 项"
+            }
+        }
         DailySharedCompleteDialog(selectedRemote, sharedSession, cloudSyncManager, dailyShared,
-            onDismiss = { remoteCompletion = null })
+            onDismiss = {
+                remoteCompletion = null
+                if (batchRemote) {
+                    remoteBatchItems = emptyList()
+                    message = "已结束一键完成：本账本完成 $batchCompletedCount 项 · 共享已保存待同步 $remoteBatchSaved 项"
+                }
+            },
+            onSaved = { finishRemote(true) },
+            onSkip = if (batchRemote) ({ finishRemote(false) }) else null)
     }
 
     if (addFruitDialog) {
@@ -9848,7 +9891,8 @@ private fun PurchaseScreen(
                         completedNow > 0
                     purchaseFormExpanded = false
                     message =
-                        "一键完成结束：完成 $completedNow 项" +
+                        if (remoteBatchItems.isNotEmpty()) "本账本已完成 $completedNow 项，继续确认共享采购"
+                        else "一键完成结束：完成 $completedNow 项" +
                             if (skippedNow > 0) " · 跳过 $skippedNow 项" else ""
                 } else {
                     batchCompleteIndex = nextIndex
@@ -9863,6 +9907,7 @@ private fun PurchaseScreen(
                 recorderDisplayName = "",
                 onDismiss = {
                     batchCompleteItems = emptyList()
+                    remoteBatchItems = emptyList()
                     batchCompleteIndex = 0
                     message =
                         "已结束一键完成：完成 $batchCompletedCount 项" +
@@ -10699,73 +10744,17 @@ private fun PurchasePlanStatusCard(
         }
     val buyer = item.buyerName.ifBlank { "未指定采购人" }
 
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors =
-            CardDefaults.cardColors(
-                containerColor =
-                    if (completed) Color(0xFFE7F7ED)
-                    else Color(0xFFF7F5F8)
-            )
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (completed) "✓" else "○",
-                    color = if (completed) BrandGreen else Color(0xFF8A6D00),
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    item.fruitName,
-                    fontWeight = FontWeight.Bold
-                )
-                if (!completed) {
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "剩余库存 " +
-                            (inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—"),
-                        color = Color(0xFFD32F2F),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (completed) "已完成采购" else "待采购  ›",
-                    color = if (completed) BrandGreen else Color(0xFF8A6D00),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            val detailText =
-                if (completed) {
-                    "数量 ${fmt(quantity)}${item.unit}   " +
-                        "单价 ${money(unitPrice)}/${item.unit}   " +
-                        "总价 ${money(amount)}" + if (showBuyer) "   $buyer" else ""
-                } else {
-                    "计划数量 ${fmt(quantity)}${item.unit}   " +
-                        "单价 ${money(unitPrice)}/${item.unit}   " +
-                        "计划总额 ${money(amount)}" + if (showBuyer) "   $buyer" else ""
-                }
-
-            Text(
-                detailText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (completed) Color(0xFF35624A) else Color.DarkGray
-            )
-        }
-    }
+    CompactPurchaseStatusCard(
+        name = item.fruitName,
+        completed = completed,
+        quantity = fmt(quantity),
+        unit = item.unit,
+        amount = money(amount),
+        unitPrice = money(unitPrice),
+        buyer = buyer.takeIf { showBuyer },
+        stock = if (!completed) inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—" else null,
+        onClick = onClick
+    )
 }
 
 @Composable

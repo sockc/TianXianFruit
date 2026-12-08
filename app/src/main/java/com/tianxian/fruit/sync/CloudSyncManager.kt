@@ -1350,13 +1350,14 @@ class CloudSyncManager(
         role == "SUPERADMIN" ||
             role == "OWNER"
 
-    fun scheduleAutoSync(book: LedgerBook) {
+    fun scheduleAutoSync(book: LedgerBook, purchasePriority: Boolean = false) {
         if (V69ReadOnlyPolicy.isDedicated(book.name)) return
         val current = session() ?: return
         val key = AutoSyncBookKey(current.baseUrl, current.username, book.id)
         synchronized(autoQueueLock) {
             if (closed) return
-            autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() + AUTO_SYNC_DEBOUNCE_MS)
+            autoQueue.offer(key, book, android.os.SystemClock.elapsedRealtime() +
+                (if (purchasePriority) 0L else AUTO_SYNC_DEBOUNCE_MS), purchasePriority = purchasePriority)
             startAutoWorkerLocked()
         }
     }
@@ -1396,7 +1397,8 @@ class CloudSyncManager(
                             seedDefaults = false
                         )
                         localDb = opened
-                        changedTables = syncCurrentBook(db = opened, book = liveBook, expectedAutoKey = next.key).changedTables
+                        changedTables = syncCurrentBook(db = opened, book = liveBook, expectedAutoKey = next.key,
+                            purchasePriority = next.purchasePriority).changedTables
                     } catch (error: Throwable) {
                         retryDelay = AutoSyncRetryPolicy.delayMillis(error, next.retryAttempt)
                         runCatching {
@@ -2370,6 +2372,39 @@ class CloudSyncManager(
         return "已按原利润比例重新生成，云端及本机财务记录核对一致"
     }
 
+    // A bounded upload lane for uncompleted purchase plans only. Keep the
+    // existing session, finance guard, conflict handling and push receipts.
+    private fun isPendingPurchaseSnapshot(snapshot: AppDatabase.SyncUploadSnapshot): Boolean {
+        val p = snapshot.payload
+        return PendingPurchasePriorityPolicy.eligible(snapshot.change.tableName, snapshot.change.operation,
+            p.optInt("deleted", -1), p.optInt("status", -1),
+            p.optString("plan_item_sync_id"), p.optString("purchase_order_sync_id"),
+            p.optLong("completed_at", -1L), p.optDouble("actual_quantity", -1.0),
+            p.optDouble("actual_amount", -1.0))
+    }
+
+    private fun pendingPurchasePriorityBatch(
+        db: AppDatabase,
+        blockedTables: Set<String>,
+        allowedOperations: Set<Pair<String, String>>
+    ): List<SyncChangeRecord> {
+        val tables = PendingPurchasePriorityPolicy.tables.toSet()
+        if (db.getPendingSyncChangeCount(tables) == 0 ||
+            !PendingPurchasePriorityPolicy.canStart(allowedOperations, blockedTables,
+                db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies),
+                db.getSyncConflicts().map { it.tableName }.toSet())
+        ) return emptyList()
+        // Inspect DELETE as well as UPSERT, even when the regular queue would
+        // filter an operation by permission. Never split a mixed lifecycle.
+        val operations = tables.flatMap { listOf(it to "UPSERT", it to "DELETE") }.toSet()
+        val candidates = db.getPendingSyncChangesExcludingTables(emptySet(), 101, operations)
+        if (candidates.isEmpty() || candidates.size > 100) return emptyList()
+        val snapshots = candidates.map { db.getSyncUploadSnapshot(it) ?: return emptyList() }
+        if (snapshots.any { !isPendingPurchaseSnapshot(it) }) return emptyList()
+        val table = PendingPurchasePriorityPolicy.nextTable(candidates.map { it.tableName }) ?: return emptyList()
+        return candidates.filter { it.tableName == table }.take(50)
+    }
+
     @Synchronized
     fun syncCurrentBook(db: AppDatabase, book: LedgerBook): CloudSyncResult =
         syncCurrentBook(db, book, null)
@@ -2378,7 +2413,8 @@ class CloudSyncManager(
     private fun syncCurrentBook(
         db: AppDatabase,
         book: LedgerBook,
-        expectedAutoKey: AutoSyncBookKey?
+        expectedAutoKey: AutoSyncBookKey?,
+        purchasePriority: Boolean = false
     ): CloudSyncResult {
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
@@ -2480,11 +2516,18 @@ class CloudSyncManager(
         }.toSet()
 
         if (canEdit && conflictCount == 0) {
+            var priorityRounds = if (purchasePriority) 6 else 0
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
+                val priorityBatch = if (priorityRounds > 0) {
+                    priorityRounds--
+                    pendingPurchasePriorityBatch(db, blockedTables, allowedOperations)
+                } else emptyList()
+                val isPriorityBatch = priorityBatch.isNotEmpty()
+                if (!isPriorityBatch) priorityRounds = 0
                 val pending =
-                    db.getPendingSyncChangesExcludingTables(
+                    if (isPriorityBatch) priorityBatch else db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
                         limit = 100,
@@ -2530,7 +2573,8 @@ class CloudSyncManager(
                             db,
                             book,
                             tableBatch,
-                            cloudBook
+                            cloudBook,
+                            pendingPlanOnly = isPriorityBatch
                         ).also {
                             clearTableSyncError(
                                 book.id,
@@ -2581,6 +2625,8 @@ class CloudSyncManager(
                         pushResult
                             .acceptedLocalIds
                             .size
+                    if (tableName in PendingPurchasePriorityPolicy.tables)
+                        SharedPurchaseRefreshBus.publish(current, cloudBook.id)
                 }
 
                 pushResult.conflicts
@@ -2636,6 +2682,10 @@ class CloudSyncManager(
                     pushResult.conflicts
                         .isEmpty() && !pushResult.selectionChanged
                 ) {
+                    if (isPriorityBatch) {
+                        priorityRounds = 0
+                        continue
+                    }
                     break
                 }
             }
@@ -3503,7 +3553,8 @@ class CloudSyncManager(
         db: AppDatabase,
         book: LedgerBook,
         pending: List<SyncChangeRecord>,
-        cloudBook: CloudBookInfo
+        cloudBook: CloudBookInfo,
+        pendingPlanOnly: Boolean = false
     ): PushBatchResult {
         val changes = JSONArray()
         val snapshots = pending.map { change ->
@@ -3511,6 +3562,13 @@ class CloudSyncManager(
                 ?: throw IllegalStateException("待同步记录不存在：${change.tableName}")
         }.filter { canPushChange(cloudBook, it.change) }
         if (snapshots.isEmpty()) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
+        // The UI can edit a plan between queue selection and snapshot creation.
+        // Fall back to the original queue rather than priority-send a completion.
+        if (pendingPlanOnly && (snapshots.size != pending.size ||
+            snapshots.any { !isPendingPurchaseSnapshot(it) } ||
+            db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies) > 0 ||
+            db.getManualSyncConflictCount() > 0)
+        ) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
 
         snapshots.forEach { snapshot ->
             val change = snapshot.change

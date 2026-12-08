@@ -35,7 +35,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val completedBy: String,
         val mine: Boolean,
         val itemVersion: Long,
-        val collaborationVersion: Long
+        val collaborationVersion: Long,
+        val estimatedAmount: String = ""
     )
 
     data class Board(
@@ -58,6 +59,15 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         if (ownBookId != null) body.put("recipient_book_id", id(ownBookId))
         if (ownBookId != null && inviterBuyerId != null && inviterBuyerId > 0L) body.put("inviter_buyer_id", inviterBuyerId)
         wire.request("POST", "/api/v1/purchase-collab/simple/accept-day/${id(invitation.invitationId)}", body)
+        val observed = try {
+            wire.listInvitations()
+        } catch (e: Exception) {
+            // The POST may already be committed. Do not send it again here.
+            throw IllegalStateException("邀请已提交，但未能读取绑定结果，请刷新核对", e)
+        }
+        check(SharedPurchaseBindingPolicy.verifiedAcceptance(invitation, ownBookId?.let(::id), observed)) {
+            "邀请已提交，但尚未核对到选定账本的绑定结果，请刷新共享管理"
+        }
     }
 
     fun dayRaw(date: String, bookId: String?): String {
@@ -93,7 +103,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                         row.optString("buyer_name").take(100), status,
                         if (status == "COMPLETED") row.optString("quantity") else "",
                         row.optString("amount"), row.optString("completed_by").take(100), row.optBoolean("mine"),
-                        row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"))
+                        row.optLong("expected_item_version"), row.optLong("expected_collaboration_version"),
+                        row.optString("estimated_amount"))
                     val version = row.optLong("expected_plan_version")
                     result.add(DailyRow(bid, name, iid, sid, item, version, order,
                         allowed && status == "PENDING" && version > 0 && item.itemVersion > 0 && item.collaborationVersion > 0, expiry))
@@ -117,7 +128,10 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val amount: String,
         val weight: String,
         val invitationId: String? = null,
-        val sourceBookId: String? = null
+        val sourceBookId: String? = null,
+        // Journal-only routing metadata; never sent as part of the server operation body.
+        val purchaseDate: String? = null,
+        val viewerBookId: String? = null
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("item_sync_id", itemSyncId)
@@ -133,6 +147,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         fun journalJson(): JSONObject = toJson().apply {
             if (invitationId != null) put("invitation_id_v82", invitationId)
             if (sourceBookId != null) put("source_book_id", sourceBookId)
+            if (purchaseDate != null) put("purchase_date_local", purchaseDate)
+            if (viewerBookId != null) put("viewer_book_id_local", viewerBookId)
         }
 
         companion object {
@@ -148,26 +164,23 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 json.getString("actual_amount"),
                 json.optString("unit_weight_jin", "0"),
                 json.optString("invitation_id_v82").takeIf { it.isNotBlank() },
-                json.optString("source_book_id").takeIf { it.isNotBlank() }
+                json.optString("source_book_id").takeIf { it.isNotBlank() },
+                json.optString("purchase_date_local").takeIf { it.isNotBlank() },
+                json.optString("viewer_book_id_local").takeIf { it.isNotBlank() }
             )
         }
     }
 
-    fun dailyEnabled(): Boolean {
+    data class Capabilities(val enabled: Boolean, val daily: Boolean)
+    fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
-        return caps.optInt("version") >= 2 && caps.optBoolean("enabled") &&
-            caps.optBoolean("daily_shared_purchase")
+        val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
+            caps.optBoolean("uses_existing_purchase_plan", false) && !caps.optBoolean("claim_required", true)
+        return Capabilities(enabled, enabled && caps.optInt("version") >= 2 && caps.optBoolean("daily_shared_purchase"))
     }
 
-    /** False for an older production server; no UI or write fallback. */
-    fun enabled(): Boolean {
-        val caps = JSONObject(wire.request(
-            "GET", "/api/v1/purchase-collab/simple/capabilities"
-        ))
-        return caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
-            caps.optBoolean("uses_existing_purchase_plan", false) &&
-            !caps.optBoolean("claim_required", true)
-    }
+    fun dailyEnabled(): Boolean = capabilities().daily
+    fun enabled(): Boolean = capabilities().enabled
 
     data class InviteAccount(val username: String, val displayName: String)
 
@@ -252,6 +265,17 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                     .thenBy { !it.mine }.thenBy { it.name }
             )
         )
+    }
+
+    // First-send preparation only. An already-dispatched UUID must always
+    // use its exact immutable body (including expected plan revision).
+    fun prepareFirstSend(body: Completion): Completion {
+        val date = body.purchaseDate ?: return body
+        require(body.invitationId != null && body.sourceBookId != null)
+        val rows = parseDay(dayRaw(date, body.viewerBookId), date)
+        val item = rows.singleOrNull { SharedPurchaseDispatchPolicy.matches(body, it) }
+            ?: throw CloudApiException(409, "共享采购的原商品、采购人或状态已变化，请核对")
+        return body.copy(planVersion = item.planVersion)
     }
 
     fun receipt(body: Completion): JSONObject? {
