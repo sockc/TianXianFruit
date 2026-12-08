@@ -186,7 +186,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val productMappings: Boolean = false, val importPreview: Boolean = false,
         val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false,
         val pendingDelete: Boolean = false, val deltaDiscovery: Boolean = false,
-        val orderCandidatePage: Boolean = false)
+        val orderCandidatePage: Boolean = false, val pendingEdit: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -202,7 +202,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optBoolean("automatic_product_resolution"),
             enabled && caps.optBoolean("shared_pending_delete_v87"),
             enabled && caps.optBoolean("shared_import_delta_v89"),
-            enabled && caps.optBoolean("shared_import_order_page_v90"))
+            enabled && caps.optBoolean("shared_import_order_page_v90"),
+            enabled && caps.optBoolean("shared_pending_edit_v91"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -355,6 +356,38 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             result.optString("operation_id") == operation && result.optString("source_book_id") == source &&
             result.optString("invitation_id") == invitation && result.optString("purchase_date") == date &&
             result.optString("item_sync_id") == row.item.syncId) { "删除回执待核对" }
+        return result
+    }
+
+    fun editPending(row: DailyRow, date: String, viewerBookId: String?, device: String,
+        quantity: String, estimatedAmount: String, remark: String): JSONObject {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        require(row.item.status == "PENDING" && row.canComplete && row.grantRevision != null)
+        require(row.item.itemVersion in 1 until Long.MAX_VALUE && row.item.collaborationVersion in 1 until Long.MAX_VALUE &&
+            row.planVersion in 1 until Long.MAX_VALUE)
+        val q = SharedPendingEditPolicy.quantity(quantity) ?: error("数量格式不正确")
+        val total = SharedPendingEditPolicy.amount(estimatedAmount) ?: error("计划总价格式不正确")
+        require(remark.codePointCount(0,remark.length) <= 1000)
+        val invitation = id(row.invitationId)
+        val source = id(row.sourceBookId)
+        val body = JSONObject().put("source_book_id", source)
+            .put("viewer_book_id", viewerBookId?.let { id(it) } ?: JSONObject.NULL)
+            .put("purchase_date", date).put("expected_grant_revision", row.grantRevision)
+            .put("item_sync_id", row.item.syncId).put("expected_item_version", row.item.itemVersion)
+            .put("expected_plan_version", row.planVersion)
+            .put("expected_collaboration_version", row.item.collaborationVersion).put("device_id", device)
+            .put("quantity",q).put("estimated_amount",total).put("remark",remark)
+        val operation = java.util.UUID.nameUUIDFromBytes(
+            ("shared-edit-v91|${session.username}|$invitation|" + body.toString()).toByteArray(Charsets.UTF_8)).toString()
+        body.put("operation_id", operation)
+        val result = JSONObject(wire.request("POST", "/api/v1/purchase-collab/simple/edit-pending/$invitation", body))
+        require(result.optBoolean("pending_edited") && result.optString("status") in setOf("edited", "already_applied") &&
+            result.optString("operation_id") == operation && result.optString("source_book_id") == source &&
+            result.optString("invitation_id") == invitation && result.optString("purchase_date") == date &&
+            result.optString("item_sync_id") == row.item.syncId &&
+            result.optLong("item_version") == row.item.itemVersion + 1L &&
+            result.optLong("collaboration_version") == row.item.collaborationVersion + 1L &&
+            result.optLong("plan_version") == row.planVersion + 1L) { "修改回执待核对" }
         return result
     }
 

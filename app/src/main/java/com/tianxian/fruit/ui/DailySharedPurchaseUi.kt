@@ -41,6 +41,7 @@ internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$source
 internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
     var pendingDeleteSupported by mutableStateOf(false)
+    var pendingEditSupported by mutableStateOf(false)
     var deletingItems by mutableStateOf<Set<String>>(emptySet())
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
@@ -205,6 +206,7 @@ internal fun rememberDailySharedPurchaseState(
                 state.invitations = result.invitations
                 state.enabled = result.enabled
                 state.pendingDeleteSupported = lastCapability?.pendingDelete == true
+                state.pendingEditSupported = lastCapability?.pendingEdit == true
                 state.rows = result.rows
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
@@ -223,6 +225,7 @@ internal fun rememberDailySharedPurchaseState(
             catch (e: Exception) {
                 state.stale = true
                 state.pendingDeleteSupported = false
+                state.pendingEditSupported = false
                 // A failed board read must not hide a durable delivery error.
                 state.deliveryWarning = withContext(Dispatchers.IO) {
                     stateForDelivery(journal.forCurrentAccount(session), journal, session)
