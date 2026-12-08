@@ -4965,6 +4965,57 @@ class AppDatabase(
         }
     }
 
+    // V94 receipt acknowledges only the selected fruit, never the pull cursor.
+    // Preserve any local business edits made before/during the request by rebasing
+    // them onto the acknowledged server version instead of overwriting local data.
+    internal fun completeFruitRestore(
+        conflict: SyncConflictRecord,
+        acceptedVersion: Long,
+        serverPayload: JSONObject,
+        snapshot: SyncUploadSnapshot
+    ) {
+        require(conflict.tableName == "fruit" && acceptedVersion == conflict.serverVersion + 1)
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = getSyncPayload("fruit", conflict.recordSyncId)
+                ?: error("商品已不存在，恢复回执需重新核对")
+            check(MasterRecordIdentity.exactWireId(current.opt("id")) ==
+                MasterRecordIdentity.exactWireId(serverPayload.opt("id"))) { "商品恢复回执身份不一致" }
+            val metadata = setOf("row_version", "updated_at", "modified_by", "sync_status")
+            val localKeys = current.keys().asSequence().toSet() - metadata
+            val serverKeys = serverPayload.keys().asSequence().toSet() - metadata
+            val changed = (localKeys + serverKeys).any {
+                current.opt(it)?.toString() != serverPayload.opt(it)?.toString()
+            } || current.optLong("row_version") != snapshot.change.rowVersion
+            val nextVersion = if (changed) acceptedVersion + 1 else acceptedVersion
+            val now = maxOf(System.currentTimeMillis(), serverPayload.optLong("updated_at"))
+            setRemoteApply(db, true)
+            check(db.update("fruit", ContentValues().apply {
+                put("row_version", nextVersion)
+                put("modified_by", if (changed) deviceId else serverPayload.optString("modified_by"))
+                put("updated_at", if (changed) now else serverPayload.optLong("updated_at"))
+                put("sync_status", if (changed) 2 else 0)
+            }, "sync_id=?", arrayOf(conflict.recordSyncId)) == 1)
+            snapshot.localChangeIds.forEach { id ->
+                db.execSQL("UPDATE sync_change_log SET uploaded=1 WHERE id=?", arrayOf(id))
+            }
+            if (changed) {
+                val operation = if (current.optInt("deleted") == 1) "DELETE" else "UPSERT"
+                db.execSQL("UPDATE sync_change_log SET row_version=?,operation=? WHERE table_name='fruit' AND record_sync_id=? AND uploaded=0",
+                    arrayOf<Any>(nextVersion,operation,conflict.recordSyncId))
+                db.execSQL("INSERT INTO sync_change_log(table_name,record_sync_id,operation,row_version,device_id,changed_at,uploaded) VALUES('fruit',?,?,?,?,?,0)",
+                    arrayOf<Any>(conflict.recordSyncId,operation,nextVersion,deviceId,now))
+            }
+            db.delete("sync_conflict", "table_name='fruit' AND record_sync_id=?", arrayOf(conflict.recordSyncId))
+            setRemoteApply(db, false)
+            db.setTransactionSuccessful()
+        } finally {
+            runCatching { setRemoteApply(db, false) }
+            db.endTransaction()
+        }
+    }
+
     private fun markRecordChangesUploaded(
         tableName: String,
         syncId: String

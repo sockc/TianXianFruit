@@ -1532,7 +1532,8 @@ class CloudSyncManager(
             db = db,
             book = book,
             cloudBook = cloudBook,
-            conflict = conflict
+            conflict = conflict,
+            explicitFruitRestore = true
         )
 
         return syncCurrentBook(
@@ -1566,7 +1567,8 @@ class CloudSyncManager(
                 db = db,
                 book = book,
                 cloudBook = cloudBook,
-                conflict = conflict
+                conflict = conflict,
+                explicitFruitRestore = conflicts.size == 1
             )
         }
 
@@ -1581,7 +1583,8 @@ class CloudSyncManager(
         db: AppDatabase,
         book: LedgerBook,
         cloudBook: CloudBookInfo,
-        conflict: SyncConflictRecord
+        conflict: SyncConflictRecord,
+        explicitFruitRestore: Boolean = false
     ) {
         val conflictChange =
             SyncChangeRecord(
@@ -1617,6 +1620,47 @@ class CloudSyncManager(
         val operation = snapshot.change.operation
         if (!canPushChange(cloudBook, snapshot.change)) {
             throw CloudApiException(403, "当前账号没有修改该业务数据的权限")
+        }
+        val cloudPayload = conflictPayload(conflict.serverPayload)
+        if (conflict.tableName == "fruit" && operation == "UPSERT" &&
+            localPayload.optInt("deleted", -1) == 0 && localPayload.optInt("enabled", -1) == 1 &&
+            (conflict.serverDeleted || cloudPayload.optInt("enabled", -1) == 0)) {
+            check(explicitFruitRestore && conflict.manualRequired) { "商品恢复需单独确认" }
+            val pk = MasterRecordIdentity.exactWireId(localPayload.opt("id"))
+            val name = localPayload.optString("name")
+            check(pk != null && pk > 0 && pk == MasterRecordIdentity.exactWireId(cloudPayload.opt("id")) &&
+                name.isNotBlank() && name == cloudPayload.optString("name") &&
+                name != "总价" && conflict.recordSyncId == localPayload.optString("sync_id") &&
+                conflict.recordSyncId == cloudPayload.optString("sync_id")) { "商品恢复身份不一致，请核对" }
+            val device = serverDeviceId(current)
+            val operationId = java.util.UUID.nameUUIDFromBytes(
+                ("fruit-restore-v94|" + book.id + "|" + device + "|" + conflict.recordSyncId +
+                    "|" + conflict.serverVersion).toByteArray(Charsets.UTF_8)).toString()
+            val result = try {
+                requestJson(current.baseUrl, "POST", "/api/v1/sync/fruit-restore-v94",
+                    JSONObject().apply {
+                        put("book_id",book.id); put("device_id",device); put("operation_id",operationId)
+                        put("sync_id",conflict.recordSyncId); put("fruit_id",pk); put("name",name)
+                        put("expected_row_version",conflict.serverVersion)
+                    }, current.token) as JSONObject
+            } catch (error: CloudApiException) {
+                if (error.statusCode == 404 || error.statusCode == 405)
+                    throw CloudApiException(error.statusCode, "服务器尚不支持商品恢复 V94；本机资料及队列已保留")
+                throw error
+            }
+            val accepted = result.getJSONObject("payload")
+            check(result.optString("status") in setOf("committed","already_committed") &&
+                result.optString("feature") == "fruit_restore_v94" &&
+                result.optString("operation_id") == operationId && result.optString("book_id") == book.id &&
+                result.optString("sync_id") == conflict.recordSyncId &&
+                result.optLong("row_version") == nextVersion && accepted.optLong("row_version") == nextVersion &&
+                accepted.optString("sync_id") == conflict.recordSyncId &&
+                MasterRecordIdentity.exactWireId(accepted.opt("id")) == pk && accepted.optString("name") == name &&
+                accepted.optInt("enabled",-1) == 1 && accepted.optInt("deleted",-1) == 0) {
+                "云端恢复回执不完整，本机资料及队列保留"
+            }
+            db.completeFruitRestore(conflict,nextVersion,accepted,snapshot)
+            return
         }
         // The envelope and payload must represent the same server version.
         localPayload.put("row_version", nextVersion)

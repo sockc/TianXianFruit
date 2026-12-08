@@ -21151,113 +21151,54 @@ private fun SyncConflictDialog(
     onUseCloud: (List<SyncConflictRecord>) -> Unit,
     onUseLocal: (List<SyncConflictRecord>) -> Unit
 ) {
-    if (conflicts.isEmpty()) {
-        return
-    }
-
-    val preview =
-        conflicts.take(6)
-
+    if (conflicts.isEmpty()) return
+    // Master conflicts are never included in an unrelated business bulk action.
+    val masters = conflicts.filter { it.tableName in setOf("fruit","store","partner") }
+    val business = conflicts.filterNot { it.tableName in setOf("fruit","store","partner") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text("批量删除同步保护")
-        },
+        title = { Text(if (business.isEmpty()) "基础资料同步确认" else "同步冲突确认") },
         text = {
-            Column(
-                Modifier
-                    .heightIn(
-                        max = 500.dp
-                    )
-                    .verticalScroll(
-                        rememberScrollState()
-                    ),
-                verticalArrangement =
-                    Arrangement.spacedBy(
-                        8.dp
-                    )
-            ) {
-                Text(
-                    "云端将删除 ${conflicts.size} 条本机业务数据",
-                    color =
-                        MaterialTheme
-                            .colorScheme
-                            .error,
-                    fontWeight =
-                        FontWeight.Bold
-                )
-
-                Text(
-                    "普通新增、修改和单条删除均按最新记录自动同步；只有一次涉及多条删除时才需要人工确认。",
-                    style =
-                        MaterialTheme
-                            .typography
-                            .bodySmall,
-                    color = Color.Gray
-                )
-
-                preview.forEach { conflict ->
-                    Text(
-                        "• ${syncTableLabel(conflict.tableName)} · ${conflict.recordSyncId.take(12)}",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall
-                    )
+            Column(Modifier.heightIn(max = 500.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                masters.forEach { conflict ->
+                    val local = runCatching { JSONObject(conflict.localPayload) }.getOrDefault(JSONObject())
+                    val cloud = runCatching { JSONObject(conflict.serverPayload) }.getOrDefault(JSONObject())
+                    val name = local.optString("name").ifBlank { cloud.optString("name").ifBlank { conflict.recordSyncId.take(12) } }
+                    val restore = conflict.tableName == "fruit" && local.optInt("deleted",-1) == 0 &&
+                        local.optInt("enabled",-1) == 1 && (conflict.serverDeleted || cloud.optInt("enabled",-1) == 0)
+                    Text("${syncTableLabel(conflict.tableName)} · $name", fontWeight = FontWeight.Bold)
+                    Text(if (restore) "本机已恢复；云端仍为已删除或停用。请单独恢复云端商品。"
+                        else "基础资料状态不一致，请单独核对。", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { onUseLocal(listOf(conflict)) }, enabled = !busy) {
+                            Text(if (restore) "恢复云端商品" else "保留本机")
+                        }
+                        if (!restore) TextButton(onClick = { onUseCloud(listOf(conflict)) }, enabled = !busy) {
+                            Text("采用云端状态")
+                        }
+                    }
                 }
-
-                if (conflicts.size > preview.size) {
-                    Text(
-                        "另有 ${conflicts.size - preview.size} 条…",
-                        style =
-                            MaterialTheme
-                                .typography
-                                .bodySmall,
-                        color = Color.Gray
-                    )
+                if (business.isNotEmpty()) {
+                    Text("云端业务删除待确认 ${business.size} 条",
+                        color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    business.take(6).forEach { conflict ->
+                        Text("• ${syncTableLabel(conflict.tableName)} · ${conflict.recordSyncId.take(12)}",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (business.size > 6) Text("另有 ${business.size - 6} 条…")
+                    Text("以下批量操作只处理业务记录，不会处理上方基础资料。", style = MaterialTheme.typography.bodySmall)
                 }
-
-                Text(
-                    "确认删除：接受云端这批删除。\n全部保留本机：把当前本机数据重新作为最新版本同步到云端。",
-                    style =
-                        MaterialTheme
-                            .typography
-                            .bodySmall,
-                    color = Color.Gray
-                )
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    onUseLocal(
-                        conflicts
-                    )
-                },
-                enabled = !busy
-            ) {
-                Text("全部保留本机")
-            }
+            if (business.isNotEmpty()) Button(onClick = { onUseLocal(business) }, enabled = !busy) { Text("保留业务本机") }
+            else TextButton(onClick = onDismiss) { Text("关闭") }
         },
         dismissButton = {
-            Row {
-                TextButton(
-                    onClick = {
-                        onUseCloud(
-                            conflicts
-                        )
-                    },
-                    enabled = !busy
-                ) {
-                    Text("确认删除全部")
-                }
-
-                TextButton(
-                    onClick = onDismiss,
-                    enabled = !busy
-                ) {
-                    Text("稍后处理")
-                }
+            if (business.isNotEmpty()) Row {
+                TextButton(onClick = { onUseCloud(business) }, enabled = !busy) { Text("确认删除业务") }
+                TextButton(onClick = onDismiss, enabled = !busy) { Text("稍后处理") }
             }
         }
     )
