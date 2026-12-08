@@ -175,7 +175,7 @@ internal fun SimpleSharedPurchaseCard(
                         DailyInviteSnapshot(true, caps.daily, owner,
                             invites.listInvitations().filter {
                                 it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings)
+                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -308,6 +308,17 @@ internal fun SimpleSharedPurchaseCard(
                     }
                     if (settingError.isNotBlank()) Text(settingError, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
+                    if (snapshot.payerMappingSupported && importEnabled && sharedState != null) {
+                        val sources = sharedState.rows.filter { it.item.status == "COMPLETED" }
+                            .distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
+                        if (sources.isEmpty()) Text("暂无可核对的对方已采购付款人",
+                            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        sources.forEach { row ->
+                            key(preferenceKey, session.token, date, row.sourceBookId, row.invitationId) {
+                                SharedPayerMappingSection(api, settingBook, date, row)
+                            }
+                        }
+                    }
                 }
                 TextButton(
                     onClick = { expanded = !expanded },
@@ -746,5 +757,71 @@ private fun SimpleSharedPurchaseRow(
                 color = Color.Gray, style = MaterialTheme.typography.bodySmall)
         }
         TextButton(enabled = enabled, onClick = onComplete) { Text("完成") }
+    }
+}
+
+@Composable
+private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: String,
+    date: String, source: SimpleSharedPurchaseClient.DailyRow) {
+    var data by remember { mutableStateOf<SimpleSharedPurchaseClient.PayerMappings?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var serial by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(serial) {
+        busy = true
+        try {
+            data = withContext(Dispatchers.IO) { api.payerMappings(source.invitationId, book, source.sourceBookId, date) }
+            error = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { data = null; error = e.message ?: "付款人对应关系读取失败" }
+        finally { busy = false }
+    }
+    fun save(mapping: SimpleSharedPurchaseClient.PayerMapping, target: String?) {
+        if (busy) return
+        menu = null
+        busy = true
+        scope.launch {
+            try {
+                data = withContext(Dispatchers.IO) {
+                    api.setPayerMapping(source.invitationId, book, source.sourceBookId, date, mapping, target)
+                }
+                error = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { data = null; error = e.message ?: "对应关系待核对，请刷新" }
+            finally { busy = false }
+        }
+    }
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("付款人对应 · ${source.sourceBookName}", modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        TextButton(onClick = { serial++ }, enabled = !busy) { Text("刷新") }
+    }
+    Text("按对方正式采购单实际付款人设置，记住对应关系；未匹配不入账。",
+        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+    if (busy && data == null) Text("读取中", style = MaterialTheme.typography.bodySmall)
+    if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error)
+    data?.let { current ->
+        if (current.unresolved > 0) Text("${current.unresolved}笔来源付款人尚未核对，请对方修正原采购单。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        current.payers.forEach { payer ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(payer.sourceName, modifier = Modifier.weight(1f))
+                Box {
+                    TextButton(onClick = { menu = payer.sourceId }, enabled = !busy) {
+                        Text(if (payer.valid) payer.targetName ?: "未设置" else "待匹配")
+                    }
+                    DropdownMenu(expanded = menu == payer.sourceId, onDismissRequest = { menu = null }) {
+                        DropdownMenuItem(text = { Text("未设置") }, onClick = { save(payer, null) })
+                        current.targets.forEach { target ->
+                            DropdownMenuItem(text = { Text(target.name) }, onClick = { save(payer, target.syncId) })
+                        }
+                    }
+                }
+            }
+        }
     }
 }

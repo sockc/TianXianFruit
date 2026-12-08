@@ -182,7 +182,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     }
 
     data class Capabilities(val enabled: Boolean, val daily: Boolean,
-        val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false)
+        val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -190,7 +190,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         return Capabilities(enabled, enabled && caps.optInt("version") >= 2 && caps.optBoolean("daily_shared_purchase"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("persistent_shared_purchase"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_settings"),
-            enabled && caps.optInt("version") >= 3 && caps.optBoolean("automatic_purchase_import"))
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("automatic_purchase_import"),
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_payer_mapping"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -333,4 +334,44 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     fun setImportPreference(bookId: String, enabled: Boolean, revision: Long): ImportPreference =
         parseImportPreference(wire.request("POST", "/api/v1/purchase-collab/simple/import-setting/${id(bookId)}",
             JSONObject().put("enabled", enabled).put("expected_revision", revision)), bookId)
+
+    data class PayerMapping(val sourceId: String, val sourceName: String, val targetId: String?,
+        val targetName: String?, val valid: Boolean, val revision: Long)
+    data class PayerTarget(val syncId: String, val name: String)
+    data class PayerMappings(val sourceBookId: String, val sourceBookName: String,
+        val payers: List<PayerMapping>, val targets: List<PayerTarget>, val unresolved: Int)
+
+    private fun parsePayerMappings(raw: String, book: String, source: String, date: String): PayerMappings {
+        val json = JSONObject(raw)
+        require(id(json.getString("book_id")) == id(book) &&
+            id(json.getString("source_book_id")) == id(source) && json.getString("purchase_date") == date)
+        val p = json.getJSONArray("payers")
+        val t = json.getJSONArray("targets")
+        return PayerMappings(source, json.getString("source_book_name"),
+            (0 until p.length()).map { i ->
+                val row = p.getJSONObject(i)
+                PayerMapping(row.getString("source_partner_sync_id"), row.getString("source_partner_name"),
+                    row.optString("target_partner_sync_id").takeIf { it.isNotBlank() && it != "null" },
+                    row.optString("target_partner_name").takeIf { it.isNotBlank() && it != "null" },
+                    row.getBoolean("mapping_valid"), row.getLong("revision"))
+            }, (0 until t.length()).map { i ->
+                val row = t.getJSONObject(i)
+                PayerTarget(row.getString("sync_id"), row.getString("name"))
+            }, json.getInt("unresolved_order_count"))
+    }
+
+    fun payerMappings(invitation: String, book: String, source: String, date: String): PayerMappings {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        return parsePayerMappings(wire.request("GET",
+            "/api/v1/purchase-collab/simple/payer-mappings/${id(invitation)}?book_id=${id(book)}&purchase_date=$date"),
+            book, source, date)
+    }
+
+    fun setPayerMapping(invitation: String, book: String, source: String, date: String,
+        mapping: PayerMapping, target: String?): PayerMappings =
+        parsePayerMappings(wire.request("POST", "/api/v1/purchase-collab/simple/payer-mappings/${id(invitation)}",
+            JSONObject().put("book_id", id(book)).put("purchase_date", date)
+                .put("source_partner_sync_id", mapping.sourceId)
+                .put("target_partner_sync_id", target ?: JSONObject.NULL)
+                .put("expected_revision", mapping.revision)), book, source, date)
 }
