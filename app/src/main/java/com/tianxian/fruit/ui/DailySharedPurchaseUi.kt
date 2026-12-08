@@ -101,13 +101,15 @@ internal fun DailyDeliveryWarning(state: DailySharedPurchaseState) {
 
 @Composable
 internal fun rememberDailySharedPurchaseState(
-    session: CloudSession?, book: LedgerBook, date: String
+    session: CloudSession?, book: LedgerBook, date: String,
+    onImportCheck: (() -> Unit)? = null
 ): DailySharedPurchaseState {
     val context = LocalContext.current
     val state = remember(session?.baseUrl, session?.username, session?.token, book.id, book.cloudBookId, book.cloudEnabled, date) {
         DailySharedPurchaseState(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
     }
     val journal = remember(context) { SimplePurchaseJournal(context) }
+    val importHint by rememberUpdatedState(onImportCheck)
     LaunchedEffect(session?.baseUrl, session?.username, session?.token) {
         if (session != null && withContext(Dispatchers.IO) { journal.forCurrentAccount(session).isNotEmpty() }) {
             runCatching { SimplePurchaseSyncWorker.enqueue(context) }
@@ -149,6 +151,7 @@ internal fun rememberDailySharedPurchaseState(
         var lastInviteCheck = 0L
         var latestInvites = state.invitations
         var processedRefresh = -1
+        var lastImportHint = 0L
         while (true) {
             val requestedRefresh = state.refreshVersion
             val explicit = requestedRefresh != processedRefresh
@@ -203,6 +206,15 @@ internal fun rememberDailySharedPurchaseState(
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
                 state.stale = false
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                if (lastCapability?.automaticImport == true && state.invitations.ownerAllowed &&
+                    state.rows.any { it.item.status == "COMPLETED" } &&
+                    (lastImportHint == 0L || elapsed - lastImportHint >= 60_000L)) {
+                    lastImportHint = elapsed
+                    // Only a hint; the normal sync worker and server preference
+                    // recheck authority and local pending changes before writes.
+                    importHint?.invoke()
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 state.stale = true

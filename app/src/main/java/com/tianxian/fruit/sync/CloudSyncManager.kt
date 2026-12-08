@@ -2891,6 +2891,23 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
+        // V84 auxiliary import must follow the existing normal push/pull and
+        // conflict checks. No change to generic accounting calculation.
+        if (cloudBook.role == "OWNER" && conflictCount == 0 && blockedTables.isEmpty() &&
+            storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0) {
+            val importCount = runCatching {
+                SharedPurchaseImportBridge.run(appContext, db, current, cloudBook.id, serverDeviceId(current)) {
+                    val live = session()
+                    live?.baseUrl == current.baseUrl && live.username == current.username && live.token == current.token
+                }
+            }.onFailure {
+                android.util.Log.w("TianXianSync", "Shared purchase auxiliary sync deferred", it)
+            }.getOrDefault(0)
+            if (importCount > 0) {
+                // Pull through original ledger sync; never copy projections into SQLite.
+                scheduleAutoSync(book, purchasePriority = true)
+            }
+        }
         return CloudSyncResult(
             uploaded =
                 uploadedCount,

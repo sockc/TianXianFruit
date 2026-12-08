@@ -924,6 +924,7 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
         "PAYER_UNVERIFIED", "PAYER_MAPPING_REQUIRED" -> "付款人待核对"
         "PRODUCT_UNVERIFIED", "PRODUCT_MAPPING_REQUIRED" -> "商品待核对"
         "ORDER_TOTAL_MISMATCH", "ORDER_NOT_FULLY_SYNCED" -> "采购明细待同步核对"
+        "SOURCE_NOT_FINALIZED" -> "等待来源设备整单同步确认"
         "SOURCE_CHANGED_REVIEW", "SOURCE_MISSING_REVIEW" -> "来源采购已变化 · 待核对"
         "TARGET_CHANGED_REVIEW", "TARGET_ID_REVIEW" -> "本账本采购已变化 · 待核对"
         "POSSIBLE_EXISTING_PURCHASE_REVIEW" -> "可能已手工入账 · 待核对"

@@ -7849,7 +7849,9 @@ private fun PurchaseScreen(
     val fruits = remember(dataVersion) { db.getFruits() }
     val partners = remember(dataVersion) { db.getPartners() }
     val sharedSession = cloudSyncManager.session()
-    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date)
+    val dailyShared = rememberDailySharedPurchaseState(sharedSession, currentBook, date) {
+        cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
+    }
     val buyerKey = "${sharedSession?.baseUrl.orEmpty()}|${sharedSession?.username.orEmpty()}|${currentBook.id}"
     val sharedBuyerPrefs = remember(buyerKey) {
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)

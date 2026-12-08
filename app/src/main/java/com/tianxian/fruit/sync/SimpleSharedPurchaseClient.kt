@@ -183,7 +183,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
 
     data class Capabilities(val enabled: Boolean, val daily: Boolean,
         val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false,
-        val productMappings: Boolean = false, val importPreview: Boolean = false)
+        val productMappings: Boolean = false, val importPreview: Boolean = false,
+        val sourceSeal: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -194,7 +195,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("automatic_purchase_import"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_payer_mapping"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_product_mapping"),
-            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"))
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"),
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_source_seal_v84"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -418,7 +420,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 .put("source_fruit_sync_id", mapping.sourceId).put("source_unit", mapping.unit)
                 .put("target_fruit_sync_id", target ?: JSONObject.NULL)
                 .put("expected_revision", mapping.revision)), book, source, date)
-    data class ImportCandidate(val orderId: String, val total: String, val status: String)
+    data class ImportCandidate(val orderId: String, val total: String, val status: String,
+        val admissionDigest: String? = null)
     fun importCandidates(invitation: String, book: String, source: String, date: String): List<ImportCandidate> {
         require(java.time.LocalDate.parse(date).toString() == date)
         val json = checkedImportScope(wire.request("GET",
@@ -427,7 +430,50 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val orders = json.getJSONArray("orders")
         return (0 until orders.length()).map {
             val row = orders.getJSONObject(it)
-            ImportCandidate(row.getString("order_sync_id"), row.optString("total_cost"), row.getString("status"))
+            ImportCandidate(row.getString("order_sync_id"), row.optString("total_cost"), row.getString("status"),
+                row.optString("admission_digest").takeIf { it.matches(Regex("[0-9a-f]{64}")) })
         }
+    }
+
+    data class ImportScope(val invitationId: String, val sourceBookId: String, val date: String)
+    data class ImportCursor(val date: String, val invitationId: String)
+    data class ImportWork(val scopes: List<ImportScope>, val next: ImportCursor?)
+
+    fun sealSource(book: String, device: String, seal: JSONObject): Boolean {
+        val body = JSONObject(seal.toString()).put("book_id", id(book)).put("device_id", device)
+        val result = JSONObject(wire.request("POST", "/api/v1/purchase-collab/simple/seal-source-order", body))
+        return result.optString("book_id") == id(book) &&
+            result.optString("order_sync_id") == seal.getJSONObject("order").getString("sync_id") &&
+            result.optString("status") == "SEALED"
+    }
+
+    fun importWork(book: String, cursor: ImportCursor?): ImportWork {
+        val query = cursor?.let {
+            require(java.time.LocalDate.parse(it.date).toString() == it.date)
+            "?after_date=${it.date}&after_invitation=${id(it.invitationId)}"
+        }.orEmpty()
+        val json = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/import-work/${id(book)}$query"))
+        require(json.getString("book_id") == id(book))
+        val scopes = json.getJSONArray("scopes")
+        require(scopes.length() <= 20)
+        return ImportWork((0 until scopes.length()).map {
+            val row = scopes.getJSONObject(it)
+            ImportScope(id(row.getString("invitation_id")), id(row.getString("source_book_id")),
+                java.time.LocalDate.parse(row.getString("purchase_date")).toString())
+        }, json.optJSONObject("next_cursor")?.let {
+            ImportCursor(java.time.LocalDate.parse(it.getString("purchase_date")).toString(),
+                id(it.getString("invitation_id")))
+        })
+    }
+
+    fun importOrder(book: String, device: String, scope: ImportScope, candidate: ImportCandidate): Boolean {
+        require(candidate.status == "READY_FOR_IMPORT" && candidate.admissionDigest != null)
+        val result = JSONObject(wire.request("POST", "/api/v1/purchase-collab/simple/import-order/${id(scope.invitationId)}",
+            JSONObject().put("book_id", id(book)).put("purchase_date", scope.date)
+                .put("source_order_sync_id", candidate.orderId).put("expected_admission_digest", candidate.admissionDigest)
+                .put("device_id", device)))
+        return result.optString("source_order_sync_id") == candidate.orderId &&
+            result.optString("target_order_sync_id").startsWith("shared-import-v84-") &&
+            result.optString("status") in setOf("IMPORTED", "ALREADY_IMPORTED")
     }
 }
