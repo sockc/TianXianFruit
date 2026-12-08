@@ -4361,6 +4361,61 @@ class AppDatabase(
         } finally { db.endTransaction() }
     }
 
+    /** Read the complete new temporary order in ONE SQLite transaction.
+     * Including tombstones and previously acknowledged history is deliberate:
+     * neither a partially sent legacy group nor an edited order may enter V92.
+     * This is only a snapshot; no queue entries are acknowledged here.
+     */
+    internal fun standaloneAtomicPurchaseSnapshot(
+        orderSyncId: String, username: String
+    ): List<SyncUploadSnapshot>? {
+        val policy = com.tianxian.fruit.sync.AtomicPurchaseV92Policy
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            if (getManualSyncConflictCount() != 0 ||
+                getPendingSyncChangeCount(setOf("fruit","partner","store")) != 0) return null
+            val order = getSyncPayload("purchase_order",orderSyncId) ?: return null
+            val pk = policy.integer(order.opt("id"))?.takeIf { it > 0 } ?: return null
+            if (sql.rawQuery("SELECT 1 FROM purchase_collaboration WHERE purchase_order_sync_id=? LIMIT 1",
+                    arrayOf(orderSyncId)).use { it.moveToFirst() }) return null
+            fun ids(query: String, arg: String): List<String> =
+                sql.rawQuery(query,arrayOf(arg)).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0)) }
+                }
+            val items = ids("SELECT sync_id FROM purchase_item WHERE order_id=? ORDER BY sync_id LIMIT 31",pk.toString())
+            val activities = ids("SELECT sync_id FROM purchase_activity WHERE order_sync_id=? LIMIT 2",orderSyncId)
+            if (items.size !in 1..policy.maxItems || activities.size != 1) return null
+            val members = listOf("purchase_order" to orderSyncId) +
+                items.map { "purchase_item" to it } + ("purchase_activity" to activities.single())
+            val snapshots = members.map { (table,sid) ->
+                val change = sql.rawQuery(
+                    "SELECT * FROM sync_change_log WHERE table_name=? AND record_sync_id=? ORDER BY id LIMIT 2",
+                    arrayOf(table,sid)
+                ).use { c ->
+                    if (!c.moveToFirst() || c.int("uploaded") != 0) return null
+                    val row = SyncChangeRecord(c.long("id"),table,sid,c.str("operation"),
+                        c.long("row_version"),c.str("device_id"),c.long("changed_at"))
+                    if (c.moveToNext()) return null
+                    row
+                }
+                if (change.deviceId != deviceId || change.rowVersion != 1L ||
+                    change.operation != "UPSERT") return null
+                val payload = getSyncPayload(table,sid) ?: return null
+                if (payload.optString("modified_by") != deviceId) return null
+                SyncUploadSnapshot(change,payload,listOf(change.id))
+            }
+            val rows = snapshots.map { s ->
+                val c = s.change
+                com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Row(com.tianxian.fruit.sync.AtomicPurchaseV92Policy.Key(c.tableName,c.recordSyncId,c.rowVersion),c.operation,
+                    s.payload.keys().asSequence().associateWith { s.payload.get(it) })
+            }
+            if (!policy.validGroup(rows,username)) return null
+            sql.setTransactionSuccessful()
+            return snapshots
+        } finally { sql.endTransaction() }
+    }
+
     internal fun getDeleteBusinessKey(table: String, syncId: String, payload: JSONObject): String? {
         val local = getSyncPayload(table, syncId) ?: payload
         val parent = when (table) {
@@ -6764,7 +6819,7 @@ class AppDatabase(
                 }
 
             val orderId =
-                db.insert(
+                db.insertOrThrow(
                     "purchase_order",
                     null,
                     baseSyncValues().apply {
@@ -6820,7 +6875,7 @@ class AppDatabase(
                         0.0
                     }
 
-                db.insert(
+                db.insertOrThrow(
                     "purchase_item",
                     null,
                     baseSyncValues().apply {
@@ -6862,6 +6917,13 @@ class AppDatabase(
                         )
                     }
                 )
+            }
+
+            // A new temporary purchase must have its activity in the same local transaction.
+            // Preserve the actual recorder; never synthesize a username during sync.
+            if (purchaseType == PurchaseTypes.TEMPORARY) {
+                check(getPurchaseOrderSyncId(db, orderId).isNotBlank())
+                upsertPurchaseActivity(db, orderId, purchaseType, recorderUsername, recorderDisplayName)
             }
 
             // Purchase changes affect both profit allocation and the daily cash/fund settlement.
@@ -10016,7 +10078,7 @@ class AppDatabase(
             }
 
         if (existing == null) {
-            db.insert(
+            db.insertOrThrow(
                 "purchase_activity",
                 null,
                 baseSyncValues().apply {
