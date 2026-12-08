@@ -184,7 +184,7 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     data class Capabilities(val enabled: Boolean, val daily: Boolean,
         val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false,
         val productMappings: Boolean = false, val importPreview: Boolean = false,
-        val sourceSeal: Boolean = false)
+        val sourceSeal: Boolean = false, val autoProductResolution: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -194,9 +194,10 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_settings"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("automatic_purchase_import"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_payer_mapping"),
-            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_product_mapping"),
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_product_mapping") && !caps.optBoolean("automatic_product_resolution"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"),
-            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_source_seal_v84"))
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_source_seal_v84"),
+            enabled && caps.optBoolean("automatic_product_resolution"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily

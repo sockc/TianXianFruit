@@ -175,7 +175,7 @@ internal fun SimpleSharedPurchaseCard(
                         DailyInviteSnapshot(true, caps.daily, owner,
                             invites.listInvitations().filter {
                                 it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview)
+                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview, caps.autoProductResolution)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -308,6 +308,9 @@ internal fun SimpleSharedPurchaseCard(
                     }
                     if (settingError.isNotBlank()) Text(settingError, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
+                    if (snapshot.autoProductResolution && importEnabled)
+                        Text("商品同名自动识别，缺失自动新增，无需对应商品。",
+                            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     if (snapshot.payerMappingSupported && importEnabled && sharedState != null) {
                         val sources = sharedState.rows.filter { it.item.status == "COMPLETED" }
                             .distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
@@ -317,7 +320,7 @@ internal fun SimpleSharedPurchaseCard(
                             key(preferenceKey, session.token, date, row.sourceBookId, row.invitationId) {
                                 var previewVersion by remember { mutableIntStateOf(0) }
                                 SharedPayerMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
-                                if (snapshot.productMappingSupported)
+                                if (snapshot.productMappingSupported && !snapshot.autoProductResolution)
                                     SharedProductMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
                                 if (snapshot.importPreviewSupported)
                                     SharedImportPreviewSection(api, settingBook, date, row, previewVersion)
@@ -924,6 +927,7 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
         "HISTORICAL_OR_UNVERIFIED" -> "历史采购或时间待核对"
         "PAYER_UNVERIFIED", "PAYER_MAPPING_REQUIRED" -> "付款人待核对"
         "PRODUCT_UNVERIFIED", "PRODUCT_MAPPING_REQUIRED" -> "商品待核对"
+        "PRODUCT_IDENTITY_REVIEW" -> "商品名称或编号异常 · 待核对"
         "ORDER_TOTAL_MISMATCH", "ORDER_NOT_FULLY_SYNCED" -> "采购明细待同步核对"
         "SOURCE_NOT_FINALIZED" -> "等待来源设备整单同步确认"
         "SOURCE_CHANGED_REVIEW", "SOURCE_MISSING_REVIEW" -> "来源采购已变化或删除 · 待核对"
