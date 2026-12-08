@@ -31,6 +31,7 @@ internal object SharedPurchaseImportBridge {
         var scopes = 0
         var seals = 0
         var attempts = 0
+        var ordersInspected = 0
     }
 
     fun run(context: Context, db: AppDatabase, session: CloudSession, book: String,
@@ -44,7 +45,7 @@ internal object SharedPurchaseImportBridge {
         } finally {
             android.util.Log.i("TianXianSync", "sharedImportMs=${SystemClock.elapsedRealtime() - started} " +
                 "sharedRequests=${metrics.requests} scopes=${metrics.scopes} seals=${metrics.seals} " +
-                "importAttempts=${metrics.attempts} outcome=${outcome?.name ?: "FAILED"}")
+                "ordersInspected=${metrics.ordersInspected} importAttempts=${metrics.attempts} outcome=${outcome?.name ?: "FAILED"}")
         }
     }
 
@@ -155,7 +156,7 @@ internal object SharedPurchaseImportBridge {
             prefs.edit().apply {
                 if (after == null) remove("work:date").remove("work:invitation")
                 else putString("work:date",after.date).putString("work:invitation",after.invitationId)
-                remove("scan:scope").remove("scan:order")
+                remove("scan:scope").remove("scan:order").remove("scan:mode")
             }.apply()
         }
         fun clean(): Boolean = active() && db.getPendingSyncChangeCount() == 0 &&
@@ -167,15 +168,51 @@ internal object SharedPurchaseImportBridge {
             metrics.scopes++
             metrics.requests++
             val scopeKey = "${s.date}|${s.invitationId}|${s.sourceBookId}"
-            val candidates = try { api.importCandidates(s.invitationId,book,s.sourceBookId,s.date) }
-                catch (e: CloudApiException) {
-                    if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return Outcome.NONE
-                    skippedScope = true
-                    delta.forget(capKey)
-                    // Explicit revoked/forbidden scope: skip for this sweep, not forever.
-                    savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
-                    continue
-                } catch (_: Exception) { return Outcome.NONE }
+            val storedAfter = prefs.getString("scan:order",null).takeIf { prefs.getString("scan:scope",null)==scopeKey }
+            val storedMode = prefs.getString("scan:mode",null)
+            var paged = caps.orderCandidatePage
+            var nextOrder: String? = null
+            // Cursors from the legacy UTF-16 sort and the new server keyset
+            // must not be interchanged. When mode changes, restart this scope.
+            var after = storedAfter.takeIf {
+                !filtered && (if (paged) storedMode == SharedImportOrderPagePolicy.mode else storedMode == null)
+            }
+            val candidates = try {
+                if (paged) {
+                    val page = try {
+                        api.importCandidatePage(s.invitationId,book,s.sourceBookId,s.date,after)
+                    } catch (e: CloudApiException) {
+                        if (e.statusCode !in setOf(404,405,409,422)) throw e
+                        // Server rollback or unusable page: full scope read,
+                        // never reuse a cursor from another ordering mode.
+                        paged = false
+                        after = null
+                        delta.forget(capKey)
+                        discoveryState = null
+                        metrics.requests++
+                        null
+                    }
+                    if (page != null) {
+                        nextOrder = page.next
+                        page.orders
+                    } else api.importCandidates(s.invitationId,book,s.sourceBookId,s.date)
+                } else api.importCandidates(s.invitationId,book,s.sourceBookId,s.date)
+            } catch (e: CloudApiException) {
+                if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return Outcome.NONE
+                skippedScope = true
+                delta.forget(capKey)
+                // Explicit revoked/forbidden scope: skip for this sweep, not forever.
+                savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
+                continue
+            } catch (_: Exception) { return Outcome.NONE }
+            if (!clean()) return Outcome.NONE
+            if (filtered && nextOrder != null) {
+                // A large filtered scope must enter the ordinary resumable
+                // sweep. Filtered discovery never advances persisted cursors.
+                delta.forget(capKey)
+                return Outcome.NONE
+            }
+            metrics.ordersInspected += candidates.size
             val ready = candidates.filter { it.status in setOf("READY_FOR_IMPORT","READY_FOR_CORRECTION","READY_FOR_RETRACTION") &&
                 it.admissionDigest != null }
             if (ready.isNotEmpty()) {
@@ -183,15 +220,18 @@ internal object SharedPurchaseImportBridge {
                 delta.forget(capKey)
             }
             if (ready.map { it.orderId }.distinct().size != ready.size) return Outcome.NONE
-            val after = prefs.getString("scan:order",null).takeIf { prefs.getString("scan:scope",null)==scopeKey }
-            val remaining = SharedImportScanPolicy.remaining(ready.map { it.orderId },after)
+            val remaining = if (paged) ready.map { it.orderId }
+                else SharedImportScanPolicy.remaining(ready.map { it.orderId },after)
             for (id in remaining) {
                 if (!clean() || attempted >= SharedImportScanPolicy.maxAttempts) return Outcome.NONE
                 val candidate = ready.single { it.orderId == id }
                 attempted++
                 fun markAttempt() {
                     if (!active() || filtered) return
-                    prefs.edit().putString("scan:scope",scopeKey).putString("scan:order",id).apply()
+                    prefs.edit().putString("scan:scope",scopeKey).putString("scan:order",id).apply {
+                        if (paged) putString("scan:mode",SharedImportOrderPagePolicy.mode)
+                        else remove("scan:mode")
+                    }.apply()
                 }
                 var dispatched = false
                 try {
@@ -231,8 +271,16 @@ internal object SharedPurchaseImportBridge {
                     return if (dispatched) Outcome.NEEDS_READBACK else Outcome.NONE
                 }
             }
-            // Advance only after every candidate in this scope was evaluated,
-            // not after an interrupted page or exhausted request budget.
+            if (!clean()) return Outcome.NONE
+            if (paged && nextOrder != null) {
+                // Every order on this page was examined, including those not
+                // ready. Only now may we move the exact order cursor forward.
+                prefs.edit().putString("scan:scope",scopeKey)
+                    .putString("scan:order",nextOrder)
+                    .putString("scan:mode",SharedImportOrderPagePolicy.mode).apply()
+                return Outcome.NONE
+            }
+            // Only the final page may advance the outer date/invitation cursor.
             savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
         }
         savePage(work.next)

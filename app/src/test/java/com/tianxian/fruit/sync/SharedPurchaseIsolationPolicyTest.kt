@@ -40,6 +40,20 @@ class SharedPurchaseIsolationPolicyTest {
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)
         assertTrue(SharedPurchaseIsolationPolicy.select((1..101).map { row("purchase_plan_item",it.toString(),tomorrow) },setOf(today),false,false).isEmpty())
     }
+    @Test fun pagedOrderCursorIsBoundedAndStrictlyMonotonic() {
+        val p = SharedImportOrderPagePolicy
+        val ids = (1..8).map { "o$it" }
+        assertTrue(p.validPage(ids,null,"o8"))
+        assertFalse(p.validPage(ids,"o1","o8"))
+        assertFalse(p.validPage(ids,"o0","o7"))
+        assertFalse(p.validPage(ids.take(2),null,"o2"))
+        assertFalse(p.validPage(ids.reversed(),null,null))
+        assertFalse(p.validPage(ids+listOf("o9"),null,null))
+        assertFalse(p.validPage(listOf("a","a"),null,null))
+        assertTrue(p.validPage(listOf("\uE000","\uD83D\uDE00"),null,null))
+        assertTrue(p.validPage(emptyList(),"o8",null))
+        assertFalse(p.validPage(emptyList(),null,"o8"))
+    }
     @Test fun singletonRecoveryRequiresSameExactOrderLinkDateAndVersions() {
         val p = SharedRecoveryOrderPolicy
         val proof = SharedRecoveryOrderPolicy.Identity("link", 2,

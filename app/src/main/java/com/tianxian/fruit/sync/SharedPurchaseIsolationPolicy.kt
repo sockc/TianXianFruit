@@ -104,3 +104,26 @@ internal class SharedImportDeltaPolicy(private val fullIntervalMs: Long = 300_00
     }
     @Synchronized fun forget(scope: String) { recent.remove(scope) }
 }
+
+/** Server keyset order is PostgreSQL UTF-8/C collation, not UTF-16 order.
+ * A page is a traversal hint only, never a financial checkpoint. */
+internal object SharedImportOrderPagePolicy {
+    const val pageSize = 8
+    const val mode = "v90"
+    fun validId(id: String): Boolean = id.isNotEmpty() && id.codePointCount(0,id.length) <= 80 &&
+        !id.contains('\u0000')
+    private fun compare(a: String, b: String): Int {
+        val x = a.toByteArray(Charsets.UTF_8)
+        val y = b.toByteArray(Charsets.UTF_8)
+        for (i in 0 until minOf(x.size,y.size)) {
+            val cmp = (x[i].toInt() and 255).compareTo(y[i].toInt() and 255)
+            if (cmp != 0) return cmp
+        }
+        return x.size.compareTo(y.size)
+    }
+    fun validPage(ids: List<String>, after: String?, next: String?): Boolean =
+        ids.size <= pageSize && ids.all(::validId) &&
+            (after == null || validId(after) && ids.all { compare(it,after)>0 }) &&
+            ids.zipWithNext().all { (a,b) -> compare(a,b)<0 } &&
+            (next == null || ids.size == pageSize && next == ids.last())
+}
