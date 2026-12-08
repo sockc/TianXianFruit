@@ -182,7 +182,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     }
 
     data class Capabilities(val enabled: Boolean, val daily: Boolean,
-        val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false)
+        val period: Boolean = false, val importSettings: Boolean = false, val automaticImport: Boolean = false, val payerMappings: Boolean = false,
+        val productMappings: Boolean = false, val importPreview: Boolean = false)
     fun capabilities(): Capabilities {
         val caps = JSONObject(wire.request("GET", "/api/v1/purchase-collab/simple/capabilities"))
         val enabled = caps.optInt("version") >= 1 && caps.optBoolean("enabled", false) &&
@@ -191,7 +192,9 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("persistent_shared_purchase"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_settings"),
             enabled && caps.optInt("version") >= 3 && caps.optBoolean("automatic_purchase_import"),
-            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_payer_mapping"))
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_payer_mapping"),
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_product_mapping"),
+            enabled && caps.optInt("version") >= 3 && caps.optBoolean("purchase_import_preview_v84"))
     }
 
     fun dailyEnabled(): Boolean = capabilities().daily
@@ -374,4 +377,57 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 .put("source_partner_sync_id", mapping.sourceId)
                 .put("target_partner_sync_id", target ?: JSONObject.NULL)
                 .put("expected_revision", mapping.revision)), book, source, date)
+
+    data class ProductMapping(val sourceId: String, val sourceName: String, val unit: String,
+        val targetId: String?, val targetName: String?, val valid: Boolean, val revision: Long)
+    data class ProductMappings(val products: List<ProductMapping>, val targets: List<PayerTarget>,
+        val unresolved: Int)
+    private fun checkedImportScope(raw: String, book: String, source: String, date: String): JSONObject {
+        val json = JSONObject(raw)
+        require(id(json.getString("book_id")) == id(book) &&
+            id(json.getString("source_book_id")) == id(source) && json.getString("purchase_date") == date)
+        return json
+    }
+    private fun parseProducts(raw: String, book: String, source: String, date: String): ProductMappings {
+        val json = checkedImportScope(raw, book, source, date)
+        val p = json.getJSONArray("products")
+        val t = json.getJSONArray("targets")
+        return ProductMappings((0 until p.length()).map { i ->
+            val row = p.getJSONObject(i)
+            ProductMapping(row.getString("source_fruit_sync_id"), row.getString("source_fruit_name"),
+                row.getString("source_unit"),
+                row.optString("target_fruit_sync_id").takeIf { it.isNotBlank() && it != "null" },
+                row.optString("target_fruit_name").takeIf { it.isNotBlank() && it != "null" },
+                row.getBoolean("mapping_valid"), row.getLong("revision"))
+        }, (0 until t.length()).map { i ->
+            val row = t.getJSONObject(i)
+            PayerTarget(row.getString("sync_id"), row.getString("name"))
+        }, json.getInt("unresolved_item_count"))
+    }
+
+    fun productMappings(invitation: String, book: String, source: String, date: String): ProductMappings {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        return parseProducts(wire.request("GET",
+            "/api/v1/purchase-collab/simple/product-mappings/${id(invitation)}?book_id=${id(book)}&purchase_date=$date"),
+            book, source, date)
+    }
+    fun setProductMapping(invitation: String, book: String, source: String, date: String,
+        mapping: ProductMapping, target: String?): ProductMappings =
+        parseProducts(wire.request("POST", "/api/v1/purchase-collab/simple/product-mappings/${id(invitation)}",
+            JSONObject().put("book_id", id(book)).put("purchase_date", date)
+                .put("source_fruit_sync_id", mapping.sourceId).put("source_unit", mapping.unit)
+                .put("target_fruit_sync_id", target ?: JSONObject.NULL)
+                .put("expected_revision", mapping.revision)), book, source, date)
+    data class ImportCandidate(val orderId: String, val total: String, val status: String)
+    fun importCandidates(invitation: String, book: String, source: String, date: String): List<ImportCandidate> {
+        require(java.time.LocalDate.parse(date).toString() == date)
+        val json = checkedImportScope(wire.request("GET",
+            "/api/v1/purchase-collab/simple/import-candidates/${id(invitation)}?book_id=${id(book)}&purchase_date=$date"),
+            book, source, date)
+        val orders = json.getJSONArray("orders")
+        return (0 until orders.length()).map {
+            val row = orders.getJSONObject(it)
+            ImportCandidate(row.getString("order_sync_id"), row.optString("total_cost"), row.getString("status"))
+        }
+    }
 }
