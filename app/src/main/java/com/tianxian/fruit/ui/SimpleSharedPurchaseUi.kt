@@ -320,7 +320,7 @@ internal fun SimpleSharedPurchaseCard(
                     if (snapshot.autoProductResolution && importEnabled)
                         Text("商品同名自动识别，缺失自动新增，无需对应商品。",
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                    if (snapshot.payerMappingSupported && importEnabled && sharedState != null) {
+                    if (snapshot.payerMappingSupported && sharedState != null) {
                         val sources = sharedState.sources
                         if (sources.isEmpty()) Text(if (sharedState.stale) "共享授权待刷新" else "暂无有效的双向共享账本",
                             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
@@ -330,9 +330,9 @@ internal fun SimpleSharedPurchaseCard(
                                 val sourceRows = sharedState.rows.filter { it.sourceBookId == source.sourceBookId }
                                 SharedPayerMappingSection(api, settingBook, date, source, sourceRows,
                                     onSaved = { previewVersion++; wakeImport() })
-                                if (snapshot.productMappingSupported && !snapshot.autoProductResolution)
+                                if (importEnabled && snapshot.productMappingSupported && !snapshot.autoProductResolution)
                                     SharedProductMappingSection(api, settingBook, date, source, onSaved = { previewVersion++; wakeImport() })
-                                if (snapshot.importPreviewSupported && sourceRows.any { it.item.status == "COMPLETED" })
+                                if (importEnabled && snapshot.importPreviewSupported && sourceRows.any { it.item.status == "COMPLETED" })
                                     SharedImportPreviewSection(api, settingBook, date, source, previewVersion)
                             }
                         }
