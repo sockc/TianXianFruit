@@ -24,7 +24,8 @@ internal object SharedPurchaseImportBridge {
             .joinToString("") { "%02x".format(it) }
 
     fun run(context: Context, db: AppDatabase, session: CloudSession, book: String,
-        device: String, active: () -> Boolean): Int {
+        device: String, active: () -> Boolean,
+        write: (() -> Boolean?) -> Boolean?): Int {
         if (!active()) return 0
         val api = SimpleSharedPurchaseClient(session)
         val key = scope(session, book)
@@ -48,7 +49,8 @@ internal object SharedPurchaseImportBridge {
                 if (!active()) return 0
                 val sid = sealKey(seal)
                 try {
-                    if (api.sealSource(book, device, seal)) prefs.edit().putLong("seal-v2:$sid", Long.MAX_VALUE).apply()
+                    val sealed = write { if (active()) api.sealSource(book, device, seal) else null } ?: return 0
+                    if (sealed) prefs.edit().putLong("seal-v2:$sid", Long.MAX_VALUE).apply()
                     else prefs.edit().putLong("seal-v2:$sid", wall).apply()
                 } catch (e: CloudApiException) {
                     if (e.statusCode == 401) return 0
@@ -67,10 +69,13 @@ internal object SharedPurchaseImportBridge {
         val cursor = prefs.getString("work:date", null)?.let { date ->
             prefs.getString("work:invitation", null)?.let { SimpleSharedPurchaseClient.ImportCursor(date, it) }
         }
+        if (!active()) return 0
         val work = api.importWork(book, cursor)
+        if (!active()) return 0
         var attempted = 0
         var scopesRead = 0
         fun savePage(after: SimpleSharedPurchaseClient.ImportCursor?) {
+            if (!active()) return
             prefs.edit().apply {
                 if (after == null) remove("work:date").remove("work:invitation")
                 else putString("work:date",after.date).putString("work:invitation",after.invitationId)
@@ -101,6 +106,7 @@ internal object SharedPurchaseImportBridge {
                 val candidate = ready.single { it.orderId == id }
                 attempted++
                 fun markAttempt() {
+                    if (!active()) return
                     prefs.edit().putString("scan:scope",scopeKey).putString("scan:order",id).apply()
                 }
                 try {
@@ -110,8 +116,11 @@ internal object SharedPurchaseImportBridge {
                         continue
                     }
                     val targetCursor = db.getServerCursor()
-                    if (!clean() || !db.sharedImportTargetReady(s.date)) return 0
-                    if (api.importOrder(book,device,s,candidate,targetCursor)) {
+                    val imported = write {
+                        if (!clean() || db.getServerCursor() != targetCursor || !db.sharedImportTargetReady(s.date)) null
+                        else api.importOrder(book,device,s,candidate,targetCursor)
+                    } ?: return 0
+                    if (imported) {
                         // Only the normal pull may establish successful readback.
                         // Leave the current marker unchanged so this scope is revisited.
                         SharedPurchaseRefreshBus.publish(session,book)

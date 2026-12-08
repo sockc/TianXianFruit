@@ -152,6 +152,12 @@ class CloudSyncManager(
     // the new token; explicit logout/account switching clears these aliases.
     private val replacedAccessTokens = linkedSetOf<String>()
 
+    // Read-only shared import scans run outside the ordinary sync monitor.
+    // Financial POSTs still use that monitor and a fresh ordinary-sync ticket.
+    private val sharedImportExecutor = Executors.newSingleThreadExecutor()
+    private val sharedImportQueue = SharedImportDispatchQueue<() -> Unit>()
+    private var sharedImportRunning = false // guarded by sharedImportQueue
+
     private val autoRunning =
         AtomicBoolean(false)
 
@@ -368,6 +374,7 @@ class CloudSyncManager(
         registerDevice(result)
 
         synchronized(autoQueueLock) { autoQueue.clear() }
+        sharedImportQueue.clear()
         // Never let a newly logged-in account inherit cached
         // OWNER/EDITOR permissions from the previously used account.
         // listCloudBooks() below restores only books this account can access.
@@ -478,6 +485,7 @@ class CloudSyncManager(
 
     fun logout() {
         synchronized(autoQueueLock) { autoQueue.clear() }
+        sharedImportQueue.clear()
         synchronized(renewalLock) {
             replacedAccessTokens.clear()
             refreshTokenStore.clear()
@@ -1435,6 +1443,10 @@ class CloudSyncManager(
             closed = true
             autoQueue.clear()
             autoExecutor.shutdownNow()
+        }
+        synchronized(sharedImportQueue) {
+            sharedImportQueue.clear()
+            sharedImportExecutor.shutdownNow()
         }
     }
 
@@ -2490,6 +2502,8 @@ class CloudSyncManager(
         expectedAutoKey: AutoSyncBookKey?,
         purchasePriority: Boolean = false
     ): CloudSyncResult {
+        // Even an unsuccessful newer ordinary sync invalidates older admission.
+        sharedImportQueue.invalidate(book.id)
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
         val changedTables = linkedSetOf<String>()
@@ -3019,22 +3033,12 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
-        // V84 auxiliary import must follow the existing normal push/pull and
-        // conflict checks. No change to generic accounting calculation.
+        // Only a successful normal push/pull can admit auxiliary work. The
+        // scan opens its own DB and does not hold the ordinary sync monitor.
         if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
-            storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0) {
-            val importCount = runCatching {
-                SharedPurchaseImportBridge.run(appContext, db, current, cloudBook.id, serverDeviceId(current)) {
-                    val live = session()
-                    live?.baseUrl == current.baseUrl && live.username == current.username && live.token == current.token
-                }
-            }.onFailure {
-                android.util.Log.w("TianXianSync", "Shared purchase auxiliary sync deferred", it)
-            }.getOrDefault(0)
-            if (importCount > 0) {
-                // Pull through original ledger sync; never copy projections into SQLite.
-                scheduleAutoSync(book, purchasePriority = true)
-            }
+            storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0 &&
+            db.getManualSyncConflictCount() == 0) {
+            enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor())
         }
         return CloudSyncResult(
             uploaded =
@@ -3051,6 +3055,81 @@ class CloudSyncManager(
                 sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
+    }
+
+    private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
+        admittedCursor: Long) {
+        synchronized(sharedImportQueue) {
+            if (closed) return
+            sharedImportQueue.offer(book.id) { generation ->
+                {
+                    fun active(): Boolean {
+                        val live = session()
+                        return !closed && !Thread.currentThread().isInterrupted &&
+                            sharedImportQueue.isCurrent(generation) &&
+                            live?.baseUrl == current.baseUrl && live.username == current.username &&
+                            live.token == current.token
+                    }
+                    if (active()) {
+                        var opened: AppDatabase? = null
+                        try {
+                            val liveBook = ledgerManager.getBook(book.id)
+                            if (liveBook != null && liveBook.permission == "OWNER" &&
+                                liveBook.cloudBookId == cloudBookId && !V69ReadOnlyPolicy.isDedicated(liveBook.name)) {
+                                val local = AppDatabase(appContext, dbFileName = liveBook.databaseName,
+                                    ledgerId = liveBook.id, ledgerName = liveBook.name,
+                                    deviceId = ledgerManager.deviceId, deviceName = ledgerManager.deviceName,
+                                    seedDefaults = false)
+                                opened = local
+                                fun clean(): Boolean = active() && local.getServerCursor() == admittedCursor &&
+                                    local.getPendingSyncChangeCount() == 0 && local.getManualSyncConflictCount() == 0
+                                if (clean()) {
+                                    val count = SharedPurchaseImportBridge.run(appContext, local, current,
+                                        cloudBookId, serverDeviceId(current), active = { clean() },
+                                        write = { operation ->
+                                            // Only a single admitted POST holds the original monitor.
+                                            // A newer ordinary sync, account change or dirty DB vetoes it.
+                                            synchronized(this@CloudSyncManager) {
+                                                val latest = ledgerManager.getBook(book.id)
+                                                if (!clean() || latest?.permission != "OWNER" ||
+                                                    latest.cloudBookId != cloudBookId) null
+                                                else operation()
+                                            }
+                                        })
+                                    if (count > 0 && active()) {
+                                        scheduleAutoSync(liveBook, purchasePriority = true)
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            android.util.Log.w("TianXianSync", "Shared purchase background import deferred", e)
+                        } finally {
+                            runCatching { opened?.close() }
+                        }
+                    }
+                }
+            }
+            startSharedImportWorkerLocked()
+        }
+    }
+
+    private fun startSharedImportWorkerLocked() {
+        if (closed || sharedImportRunning || !sharedImportQueue.hasPending()) return
+        sharedImportRunning = true
+        sharedImportExecutor.execute {
+            try {
+                while (!closed) {
+                    val next = sharedImportQueue.poll() ?: break
+                    try { next.value.invoke() }
+                    finally { sharedImportQueue.finish(next) }
+                }
+            } finally {
+                synchronized(sharedImportQueue) {
+                    sharedImportRunning = false
+                    startSharedImportWorkerLocked()
+                }
+            }
+        }
     }
 
     private fun resolveCloudBook(
