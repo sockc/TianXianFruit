@@ -315,6 +315,7 @@ internal fun DailySharedPurchaseRow(
     row: SimpleSharedPurchaseClient.DailyRow,
     busy: Boolean,
     stale: Boolean,
+    alreadyAccounted: Boolean = false,
     onComplete: () -> Unit
 ) {
     val item = row.item
@@ -332,7 +333,7 @@ internal fun DailySharedPurchaseRow(
     CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
         amount = if (amount.isBlank()) "金额待核对" else "¥$amount", unitPrice = unitPrice?.let { "¥$it" }, buyer = item.buyerName.ifBlank { "未指定采购人" },
         source = row.sourceBookName, remark = item.remark,
-        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else null,
+        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else if (!pending && alreadyAccounted) "本机已入账" else null,
         clickable = true, onClick = onComplete)
 }
 

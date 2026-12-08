@@ -7930,6 +7930,10 @@ private fun PurchaseScreen(
         remember(dataVersion, date) {
             db.getPurchaseOrdersForDate(date)
         }
+    val activeMirrorLines = remember(db,dataVersion,date) { db.activeSharedMirrorLines(date) }
+    fun alreadyAccounted(row: com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow): Boolean =
+        com.tianxian.fruit.sync.SharedPurchaseProgressDedup.isAccounted(
+            currentBook.cloudBookId.ifBlank { currentBook.id },row.sourceBookId,row.orderSyncId,row.item.syncId,activeMirrorLines)
     val previousPurchaseHistory =
         remember(
             dataVersion,
@@ -9000,7 +9004,8 @@ private fun PurchaseScreen(
         val localCompleted = dayPurchaseOrders.groupBy { localKey(it.order.buyerId, it.order.buyerName) }
         val remoteCompleted = if (dailyShared.enabled) dailyShared.rows.filter {
             it.item.status == "COMPLETED" && it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id }
-        }.distinctBy { it.sourceBookId to it.item.syncId }.groupBy { remoteKey(it) } else emptyMap()
+        }.distinctBy { it.sourceBookId to it.item.syncId }
+            .filterNot { alreadyAccounted(it) }.groupBy { remoteKey(it) } else emptyMap()
         val progressKeys = (pendingGroups.keys + localCompleted.keys + remoteCompleted.keys).distinct()
         if (editingOrderId == null && progressKeys.isNotEmpty()) {
             item(key = "purchase_buyer_progress") {
@@ -9417,13 +9422,15 @@ private fun PurchaseScreen(
                 item(key = "remote_completed_title") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("其他账本", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        Text("${remoteCompleted.size} 项 · 不计入本账本", color = Color.Gray,
+                        val accounted = remoteCompleted.count { alreadyAccounted(it) }
+                        Text(if (accounted == 0) "${remoteCompleted.size} 项 · 共享展示"
+                            else "${remoteCompleted.size} 项 · $accounted 项本机已入账", color = Color.Gray,
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
                     DailySharedPurchaseRow(row, busy = row.pendingKey() in dailyShared.deletingItems,
-                        stale = dailyShared.stale, onComplete = { remoteAction = row })
+                        stale = dailyShared.stale, alreadyAccounted = alreadyAccounted(row), onComplete = { remoteAction = row })
                 }
             }
         }

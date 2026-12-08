@@ -6971,6 +6971,20 @@ class AppDatabase(
         }
     }
 
+    /** Display-only identity snapshot; each line must belong to its live mirror
+     * header. A stale or deleted mirror never suppresses a shared projection.
+     */
+    internal fun activeSharedMirrorLines(date: String): Map<String,Set<String>> =
+        readableDatabase.rawQuery(
+            "SELECT o.sync_id,i.sync_id FROM purchase_order o JOIN purchase_item i ON i.order_id=o.id " +
+                "WHERE o.date=? AND o.deleted=0 AND i.deleted=0 AND o.sync_id LIKE 'shared-import-v84-%'",
+            arrayOf(date)
+        ).use { c ->
+            val result=linkedMapOf<String,MutableSet<String>>()
+            while (c.moveToNext()) result.getOrPut(c.getString(0)) { linkedSetOf() }.add(c.getString(1))
+            result.mapValues { it.value.toSet() }
+        }
+
     fun isSharedImportedPurchase(id: Long): Boolean =
         com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(readableDatabase, id))
 

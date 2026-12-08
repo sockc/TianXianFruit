@@ -11,7 +11,7 @@ import org.json.JSONObject
  */
 internal class AtomicPurchaseV92Journal(context: Context) {
     private val prefs = context.getSharedPreferences("atomic_purchase_v92_journal", Context.MODE_PRIVATE)
-    data class Entry(val scope: String, val body: String, val localIds: List<Long>, val confirmed: Boolean = false) {
+    data class Entry(val scope: String, val body: String, val localIds: List<Long>, val confirmed: Boolean = false, val rejected: Boolean = false) {
         fun request() = JSONObject(body)
         fun keys(): List<AtomicPurchaseV92Policy.Key> {
             val a = request().getJSONArray("changes")
@@ -34,7 +34,7 @@ internal class AtomicPurchaseV92Journal(context: Context) {
             val e = Entry(o.getString("scope"),o.getString("body"),
                 (0 until ids.length()).map { n ->
                     AtomicPurchaseV92Policy.integer(ids.get(n)) ?: error("采购日志编号异常")
-                },o.getBoolean("confirmed"))
+                },o.getBoolean("confirmed"),o.optBoolean("rejected",false))
             val keys = e.keys()
             require(e.scope.isNotBlank() && keys.size in 3..32 && keys.size == e.localIds.size &&
                 e.localIds.all { it > 0 } && e.localIds.toSet().size == e.localIds.size &&
@@ -52,7 +52,7 @@ internal class AtomicPurchaseV92Journal(context: Context) {
         if (entries.isEmpty()) edit.remove(book)
         else edit.putString(book,JSONArray(entries.map { e ->
             JSONObject().put("scope",e.scope).put("body",e.body)
-                .put("local_ids",JSONArray(e.localIds)).put("confirmed",e.confirmed)
+                .put("local_ids",JSONArray(e.localIds)).put("confirmed",e.confirmed).put("rejected",e.rejected)
         }).toString())
         check(edit.commit()) { "原子采购恢复日志未可靠保存，本次停止同步" }
     }

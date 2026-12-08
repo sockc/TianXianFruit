@@ -10,6 +10,16 @@ import java.util.UUID
  */
 internal object AtomicPurchaseV92Policy {
     const val maxItems = 30
+    const val maxDispatches = 8
+    const val maxOldRejectedRetries = 4
+    /** Unknown outcomes precede known rejections. Old rejected requests are
+     * rotated durably by the caller so they cannot consume every fresh slot. */
+    fun retryIds(unknown: List<String>, rejected: List<String>, budget: Int): List<String> {
+        val remaining = budget.coerceIn(0,maxDispatches)
+        val first = unknown.distinct().take(remaining)
+        return first + rejected.distinct().filterNot { it in first }
+            .take(minOf(maxOldRejectedRetries,remaining-first.size))
+    }
     val tables = setOf("purchase_order", "purchase_item", "purchase_activity")
     data class Key(val table: String, val syncId: String, val version: Long)
     data class Row(val key: Key, val operation: String, val payload: Map<String, Any?>)

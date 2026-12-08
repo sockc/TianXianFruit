@@ -2602,7 +2602,14 @@ class CloudSyncManager(
             } catch (e: CloudApiException) {
                 // Only this exact rollback code is isolatable. In particular,
                 // permission, other 409, or lost response may be ambiguous.
-                if (e.statusCode == 409 && e.message == "V92_ATOMIC_ORDER_REJECTED") return
+                if (e.statusCode == 409 && e.message == "V92_ATOMIC_ORDER_REJECTED") {
+                    // Keep every original request, including a prior unknown outcome.
+                    // Rotate exact refusals to the tail for fair subsequent retries.
+                    entries.removeAll { it.orderId == entry.orderId }
+                    entries += entry.copy(rejected=true)
+                    atomicPurchaseJournal.write(book.id,entries)
+                    return
+                }
                 throw e
             }
             val accepted = response.getJSONArray("accepted")
@@ -2616,18 +2623,21 @@ class CloudSyncManager(
             check(policy.exactReceipt(entry.keys(),receipts,response.getJSONArray("conflicts").length())) {
                 "原子采购整单回执未核对，保留原请求"
             }
-            val confirmed = entry.copy(confirmed=true)
+            val confirmed = entry.copy(confirmed=true,rejected=false)
             val index = entries.indexOfFirst { it.orderId == entry.orderId }
             check(index >= 0)
             entries[index] = confirmed
             atomicPurchaseJournal.write(book.id,entries)
             finish(confirmed)
         }
-        // Even a previously confirmed entry is scoped and validated before acknowledgement.
-        for (e in entries.toList()) {
-            if (e.confirmed) { finish(e); continue }
-            if (attempted.size >= 8) break
-            if (attempted.add(e.orderId)) send(e)
+        // Finish durable confirmations first without a network slot.
+        for (e in entries.filter { it.confirmed }) finish(e)
+        val existing = entries.filterNot { it.orderId in attempted }
+        val retries = policy.retryIds(existing.filterNot { it.rejected }.map { it.orderId },
+            existing.filter { it.rejected }.map { it.orderId }, policy.maxDispatches-attempted.size)
+        for (id in retries) {
+            val e = entries.single { it.orderId == id }
+            if (attempted.add(id)) send(e)
         }
         val heads = db.getPendingSyncChangesExcludingTables(emptySet(),101,setOf("purchase_order" to "UPSERT"))
         val candidates = (preferred.mapNotNull { db.atomicPurchaseParentSyncId(it.tableName,it.recordSyncId) } +
@@ -2637,7 +2647,7 @@ class CloudSyncManager(
             if (sid in attempted || entries.any { it.orderId == sid }) continue
             val group = db.standaloneAtomicPurchaseSnapshot(sid,current.username) ?: continue
             if (group.any { !canPushChange(cloudBook,it.change) }) continue
-            if (attempted.size >= 8 || entries.size >= 32) { more = true; break }
+            if (attempted.size >= policy.maxDispatches || entries.size >= 32) { more = true; break }
             checkSession()
             val changes = JSONArray(group.map { s ->
                 JSONObject().put("table_name",s.change.tableName).put("sync_id",s.change.recordSyncId)
