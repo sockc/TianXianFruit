@@ -4490,6 +4490,38 @@ class AppDatabase(
 
     /** Resolve business day from the actual local row/parent, including a
      * queued tombstone. Never infer from changed_at or a name. */
+    internal data class PendingPlanMasterReference(val group: String, val date: String, val problem: String?)
+
+    /** Resolve only the original live, uncompleted plan item's identity.
+     * This is read-only and never changes a master, queue row or cloud cursor.
+     */
+    internal fun pendingPlanMasterReference(table: String, sid: String): PendingPlanMasterReference? {
+        val source = when (table) {
+            "purchase_plan_item" -> "purchase_plan_item i JOIN purchase_plan p ON p.id=i.plan_id"
+            "purchase_collaboration" -> "purchase_collaboration c JOIN purchase_plan_item i ON i.sync_id=c.plan_item_sync_id JOIN purchase_plan p ON p.id=i.plan_id"
+            else -> return null
+        }
+        val predicate = if (table == "purchase_plan_item") "i.sync_id=?" else
+            "c.sync_id=? AND c.deleted=0 AND COALESCE(c.purchase_order_sync_id,'')='' AND c.completed_at=0 AND c.actual_quantity=0 AND c.actual_amount=0"
+        return readableDatabase.rawQuery(
+            "SELECT i.sync_id,p.plan_date,i.fruit_name,f.id,f.enabled,f.deleted FROM $source " +
+                "LEFT JOIN fruit f ON f.id=i.fruit_id WHERE $predicate AND i.status=0 AND i.deleted=0 AND p.deleted=0 LIMIT 2",
+            arrayOf(sid)
+        ).use { c ->
+            if (!c.moveToFirst()) null else {
+                val name = c.getString(2)
+                val issue = when {
+                    c.isNull(3) -> "$name 商品资料不存在"
+                    c.isNull(5) || c.getInt(5) != 0 -> "$name 已删除"
+                    c.isNull(4) || c.getInt(4) != 1 -> "$name 已停用"
+                    else -> null
+                }
+                val row = PendingPlanMasterReference(c.getString(0),c.getString(1),issue)
+                if (c.moveToNext()) null else row
+            }
+        }
+    }
+
     internal fun sharedIsolationDate(table: String, syncId: String): String? {
         val query = when (table) {
             "purchase_plan" -> "SELECT plan_date FROM purchase_plan WHERE sync_id=?"
