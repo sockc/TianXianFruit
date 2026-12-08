@@ -156,6 +156,7 @@ class CloudSyncManager(
     // Financial POSTs still use that monitor and a fresh ordinary-sync ticket.
     private val sharedImportExecutor = Executors.newSingleThreadExecutor()
     private val sharedImportQueue = SharedImportDispatchQueue<() -> Unit>()
+    private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     private var sharedImportRunning = false // guarded by sharedImportQueue
 
     private val autoRunning =
@@ -375,6 +376,7 @@ class CloudSyncManager(
 
         synchronized(autoQueueLock) { autoQueue.clear() }
         sharedImportQueue.clear()
+        sharedImportReadbackLimiter.clear()
         // Never let a newly logged-in account inherit cached
         // OWNER/EDITOR permissions from the previously used account.
         // listCloudBooks() below restores only books this account can access.
@@ -486,6 +488,7 @@ class CloudSyncManager(
     fun logout() {
         synchronized(autoQueueLock) { autoQueue.clear() }
         sharedImportQueue.clear()
+        sharedImportReadbackLimiter.clear()
         synchronized(renewalLock) {
             replacedAccessTokens.clear()
             refreshTokenStore.clear()
@@ -1446,6 +1449,7 @@ class CloudSyncManager(
         }
         synchronized(sharedImportQueue) {
             sharedImportQueue.clear()
+            sharedImportReadbackLimiter.clear()
             sharedImportExecutor.shutdownNow()
         }
     }
@@ -2977,6 +2981,8 @@ class CloudSyncManager(
             }
 
         val ledgerElapsedMs = android.os.SystemClock.elapsedRealtime() - syncStartedMs
+        android.util.Log.i("TianXianSync", "ledgerMs=$ledgerElapsedMs uploads=$uploadedCount downloads=$downloadedCount " +
+            "conflicts=$conflictCount sharedDeferred=$sharedCollisionDeferred")
         // Customer receipts use an isolated, server-versioned API. Errors do
         // not masquerade as full success and never roll back ledger accounting.
         var customerSyncNote = ""
@@ -3084,7 +3090,7 @@ class CloudSyncManager(
                                 fun clean(): Boolean = active() && local.getServerCursor() == admittedCursor &&
                                     local.getPendingSyncChangeCount() == 0 && local.getManualSyncConflictCount() == 0
                                 if (clean()) {
-                                    val count = SharedPurchaseImportBridge.run(appContext, local, current,
+                                    val outcome = SharedPurchaseImportBridge.run(appContext, local, current,
                                         cloudBookId, serverDeviceId(current), active = { clean() },
                                         write = { operation ->
                                             // Only a single admitted POST holds the original monitor.
@@ -3096,8 +3102,17 @@ class CloudSyncManager(
                                                 else operation()
                                             }
                                         })
-                                    if (count > 0 && active()) {
-                                        scheduleAutoSync(liveBook, purchasePriority = true)
+                                    if (active()) {
+                                        val readback = when (outcome) {
+                                            SharedPurchaseImportBridge.Outcome.IMPORTED -> true
+                                            SharedPurchaseImportBridge.Outcome.NEEDS_READBACK ->
+                                                sharedImportReadbackLimiter.allow(book.id, android.os.SystemClock.elapsedRealtime())
+                                            SharedPurchaseImportBridge.Outcome.NONE -> false
+                                        }
+                                        if (readback) {
+                                            SharedPurchaseRefreshBus.publish(current, cloudBookId)
+                                            scheduleAutoSync(liveBook, purchasePriority = true)
+                                        }
                                     }
                                 }
                             }

@@ -40,6 +40,19 @@ class SharedPurchaseIsolationPolicyTest {
         assertEquals(50,SharedPurchaseIsolationPolicy.select(rows,setOf(today),false,false).size)
         assertTrue(SharedPurchaseIsolationPolicy.select((1..101).map { row("purchase_plan_item",it.toString(),tomorrow) },setOf(today),false,false).isEmpty())
     }
+    @Test fun uncertainReadbackIsBoundedAndIndependentByBook() {
+        val limiter = SharedImportReadbackLimiter()
+        assertTrue(limiter.allow("a", 1000))
+        assertFalse(limiter.allow("a", 30999))
+        assertTrue(limiter.allow("b", 2000))
+        assertTrue(limiter.allow("a", 31000))
+        limiter.clear()
+        assertTrue(limiter.allow("a", 31001))
+    }
+    @Test fun transientImportErrorsRequireReadbackOnlyAfterDispatch() {
+        for (status in listOf(408,429,500,502,503,599)) assertTrue(SharedImportScanPolicy.transientStatus(status))
+        for (status in listOf(401,403,409,410,422)) assertFalse(SharedImportScanPolicy.transientStatus(status))
+    }
     @Test fun scanResumesRemainingExactIdsAndDoesNotSkipNetworkFailures() {
         assertEquals(listOf("b","c"),SharedImportScanPolicy.remaining(listOf("c","a","b","b"),"a"))
         assertEquals(emptyList<String>(),SharedImportScanPolicy.remaining(listOf("a","b"),"z"))

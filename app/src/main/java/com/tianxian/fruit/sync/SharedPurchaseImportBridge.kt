@@ -23,10 +23,33 @@ internal object SharedPurchaseImportBridge {
         MessageDigest.getInstance("SHA-256").digest(seal.toString().toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
+    enum class Outcome { NONE, IMPORTED, NEEDS_READBACK }
+    private class Metrics {
+        var requests = 0
+        var scopes = 0
+        var seals = 0
+        var attempts = 0
+    }
+
     fun run(context: Context, db: AppDatabase, session: CloudSession, book: String,
         device: String, active: () -> Boolean,
-        write: (() -> Boolean?) -> Boolean?): Int {
-        if (!active()) return 0
+        write: (() -> Boolean?) -> Boolean?): Outcome {
+        val started = SystemClock.elapsedRealtime()
+        val metrics = Metrics()
+        var outcome: Outcome? = null
+        try {
+            return scan(context, db, session, book, device, active, write, metrics).also { outcome = it }
+        } finally {
+            android.util.Log.i("TianXianSync", "sharedImportMs=${SystemClock.elapsedRealtime() - started} " +
+                "sharedRequests=${metrics.requests} scopes=${metrics.scopes} seals=${metrics.seals} " +
+                "importAttempts=${metrics.attempts} outcome=${outcome?.name ?: "FAILED"}")
+        }
+    }
+
+    private fun scan(context: Context, db: AppDatabase, session: CloudSession, book: String,
+        device: String, active: () -> Boolean,
+        write: (() -> Boolean?) -> Boolean?, metrics: Metrics): Outcome {
+        if (!active()) return Outcome.NONE
         val api = SimpleSharedPurchaseClient(session)
         val key = scope(session, book)
         // Token stays in process memory only; never saved in preference keys.
@@ -34,9 +57,10 @@ internal object SharedPurchaseImportBridge {
         val now = SystemClock.elapsedRealtime()
         val caps = cache[capKey]?.takeIf { now - it.at < 120_000L }?.capabilities ?: run {
             if (cache.size > 20) cache.clear()
+            metrics.requests++
             api.capabilities().also { cache[capKey] = Cached(now, it) }
         }
-        if (!caps.enabled || !active()) return 0
+        if (!caps.enabled || !active()) return Outcome.NONE
         val prefs = context.getSharedPreferences("shared_purchase_import_v84_$key", Context.MODE_PRIVATE)
         if (caps.sourceSeal) {
             val wall = System.currentTimeMillis()
@@ -46,32 +70,41 @@ internal object SharedPurchaseImportBridge {
                 else null
             }.toSet()
             for (seal in db.sharedPurchaseSourceSeals(skip, SharedImportScanPolicy.maxAttempts)) {
-                if (!active()) return 0
+                if (!active()) return Outcome.NONE
                 val sid = sealKey(seal)
                 try {
-                    val sealed = write { if (active()) api.sealSource(book, device, seal) else null } ?: return 0
+                    val sealed = write {
+                        if (!active()) null else {
+                            metrics.requests++
+                            metrics.seals++
+                            api.sealSource(book, device, seal)
+                        }
+                    } ?: return Outcome.NONE
                     if (sealed) prefs.edit().putLong("seal-v2:$sid", Long.MAX_VALUE).apply()
                     else prefs.edit().putLong("seal-v2:$sid", wall).apply()
                 } catch (e: CloudApiException) {
-                    if (e.statusCode == 401) return 0
+                    if (e.statusCode == 401) return Outcome.NONE
                     prefs.edit().putLong("seal-v2:$sid", wall).apply()
+                    if (SharedImportScanPolicy.transientStatus(e.statusCode)) return Outcome.NONE
                 } catch (e: Exception) {
                     prefs.edit().putLong("seal-v2:$sid", wall).apply()
-                    // Network-wide errors should not turn into 20 blocking calls.
-                    break
+                    // A failing transport should not trigger more import queries.
+                    return Outcome.NONE
                 }
             }
         }
         if (!caps.automaticImport || !active() || db.getPendingSyncChangeCount() != 0 ||
-            db.getManualSyncConflictCount() != 0) return 0
+            db.getManualSyncConflictCount() != 0) return Outcome.NONE
+        metrics.requests++
         val pref = api.importPreference(book)
-        if (!pref.enabled || !pref.automaticAvailable) return 0
+        if (!pref.enabled || !pref.automaticAvailable) return Outcome.NONE
         val cursor = prefs.getString("work:date", null)?.let { date ->
             prefs.getString("work:invitation", null)?.let { SimpleSharedPurchaseClient.ImportCursor(date, it) }
         }
-        if (!active()) return 0
+        if (!active()) return Outcome.NONE
+        metrics.requests++
         val work = api.importWork(book, cursor)
-        if (!active()) return 0
+        if (!active()) return Outcome.NONE
         var attempted = 0
         var scopesRead = 0
         fun savePage(after: SimpleSharedPurchaseClient.ImportCursor?) {
@@ -86,61 +119,67 @@ internal object SharedPurchaseImportBridge {
             db.getManualSyncConflictCount() == 0
         for (s in work.scopes) {
             if (!clean() || scopesRead >= SharedImportScanPolicy.maxScopes ||
-                attempted >= SharedImportScanPolicy.maxAttempts) return 0
+                attempted >= SharedImportScanPolicy.maxAttempts) return Outcome.NONE
             scopesRead++
+            metrics.scopes++
+            metrics.requests++
             val scopeKey = "${s.date}|${s.invitationId}|${s.sourceBookId}"
             val candidates = try { api.importCandidates(s.invitationId,book,s.sourceBookId,s.date) }
                 catch (e: CloudApiException) {
-                    if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return 0
+                    if (!SharedImportScanPolicy.maySkipScope(e.statusCode)) return Outcome.NONE
                     // Explicit revoked/forbidden scope: skip for this sweep, not forever.
                     savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
                     continue
-                } catch (_: Exception) { return 0 }
+                } catch (_: Exception) { return Outcome.NONE }
             val ready = candidates.filter { it.status in setOf("READY_FOR_IMPORT","READY_FOR_CORRECTION","READY_FOR_RETRACTION") &&
                 it.admissionDigest != null }
-            if (ready.map { it.orderId }.distinct().size != ready.size) return 0
+            if (ready.map { it.orderId }.distinct().size != ready.size) return Outcome.NONE
             val after = prefs.getString("scan:order",null).takeIf { prefs.getString("scan:scope",null)==scopeKey }
             val remaining = SharedImportScanPolicy.remaining(ready.map { it.orderId },after)
             for (id in remaining) {
-                if (!clean() || attempted >= SharedImportScanPolicy.maxAttempts) return 0
+                if (!clean() || attempted >= SharedImportScanPolicy.maxAttempts) return Outcome.NONE
                 val candidate = ready.single { it.orderId == id }
                 attempted++
                 fun markAttempt() {
                     if (!active()) return
                     prefs.edit().putString("scan:scope",scopeKey).putString("scan:order",id).apply()
                 }
+                var dispatched = false
                 try {
                     if (!db.sharedImportTargetReady(s.date)) {
-                        if (!clean()) return 0
+                        if (!clean()) return Outcome.NONE
                         markAttempt()
                         continue
                     }
                     val targetCursor = db.getServerCursor()
                     val imported = write {
                         if (!clean() || db.getServerCursor() != targetCursor || !db.sharedImportTargetReady(s.date)) null
-                        else api.importOrder(book,device,s,candidate,targetCursor)
-                    } ?: return 0
+                        else {
+                            dispatched = true
+                            metrics.requests++
+                            metrics.attempts++
+                            api.importOrder(book,device,s,candidate,targetCursor)
+                        }
+                    } ?: return Outcome.NONE
                     if (imported) {
                         // Only the normal pull may establish successful readback.
                         // Leave the current marker unchanged so this scope is revisited.
-                        SharedPurchaseRefreshBus.publish(session,book)
-                        return 1
+                        return Outcome.IMPORTED
                     }
-                    // Unverified response: preserve position, never assume no write.
-                    SharedPurchaseRefreshBus.publish(session,book)
-                    return 0
+                    // Unverified response: preserve position and request authoritative readback.
+                    return Outcome.NEEDS_READBACK
                 } catch (e: CloudApiException) {
-                    if (SharedImportScanPolicy.mustReadBack(e.statusCode,e.message.orEmpty())) {
-                        SharedPurchaseRefreshBus.publish(session,book)
-                        return 0
+                    if (dispatched && (SharedImportScanPolicy.mustReadBack(e.statusCode,e.message.orEmpty()) ||
+                            SharedImportScanPolicy.transientStatus(e.statusCode))) {
+                        return Outcome.NEEDS_READBACK
                     }
-                    if (e.statusCode !in setOf(409,422)) return 0
+                    if (e.statusCode !in setOf(409,422)) return Outcome.NONE
                     // A definite validation rejection may be rotated past for this
                     // sweep; a later sweep reevaluates authoritative candidate state.
                     markAttempt()
                 } catch (_: Exception) {
                     // Unknown POST result, do not advance across this candidate.
-                    return 0
+                    return if (dispatched) Outcome.NEEDS_READBACK else Outcome.NONE
                 }
             }
             // Advance only after every candidate in this scope was evaluated,
@@ -148,6 +187,6 @@ internal object SharedPurchaseImportBridge {
             savePage(SimpleSharedPurchaseClient.ImportCursor(s.date,s.invitationId))
         }
         savePage(work.next)
-        return 0
+        return Outcome.NONE
     }
 }

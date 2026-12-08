@@ -37,9 +37,25 @@ internal object SharedPurchaseIsolationPolicy {
 internal object SharedImportScanPolicy {
     const val maxScopes = 6
     const val maxAttempts = 8
+    fun transientStatus(status: Int): Boolean = status in 500..599 || status in setOf(408, 429)
     fun remaining(ids: List<String>, after: String?): List<String> =
         ids.distinct().sorted().filter { after == null || it > after }
     fun maySkipScope(status: Int): Boolean = status == 403 || status == 410
     fun mustReadBack(status: Int, detail: String): Boolean =
         status == 409 && detail == "本账本云端已有新记录，请先同步后再入账"
+}
+
+/** A lost response must cause a normal ledger readback, but repeated stale
+ * responses must not create an unbounded self-triggering sync loop. */
+internal class SharedImportReadbackLimiter(private val cooldownMs: Long = 30_000L) {
+    private val last = linkedMapOf<String, Long>()
+    @Synchronized fun allow(book: String, now: Long): Boolean {
+        val previous = last[book]
+        if (previous != null && now >= previous && now - previous < cooldownMs) return false
+        last.remove(book)
+        last[book] = now
+        if (last.size > 64) last.remove(last.keys.first())
+        return true
+    }
+    @Synchronized fun clear() = last.clear()
 }
