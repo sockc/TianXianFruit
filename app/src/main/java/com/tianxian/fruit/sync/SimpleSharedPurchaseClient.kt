@@ -467,13 +467,13 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
     }
 
     fun importOrder(book: String, device: String, scope: ImportScope, candidate: ImportCandidate): Boolean {
-        require(candidate.status == "READY_FOR_IMPORT" && candidate.admissionDigest != null)
+        require(candidate.status in setOf("READY_FOR_IMPORT", "READY_FOR_CORRECTION") && candidate.admissionDigest != null)
         val result = JSONObject(wire.request("POST", "/api/v1/purchase-collab/simple/import-order/${id(scope.invitationId)}",
             JSONObject().put("book_id", id(book)).put("purchase_date", scope.date)
                 .put("source_order_sync_id", candidate.orderId).put("expected_admission_digest", candidate.admissionDigest)
                 .put("device_id", device)))
         return result.optString("source_order_sync_id") == candidate.orderId &&
             result.optString("target_order_sync_id").startsWith("shared-import-v84-") &&
-            result.optString("status") in setOf("IMPORTED", "ALREADY_IMPORTED")
+            result.optString("status") in setOf("IMPORTED", "ALREADY_IMPORTED", "CORRECTED")
     }
 }

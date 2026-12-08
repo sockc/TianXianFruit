@@ -917,6 +917,7 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
     }
     fun label(status: String) = when (status) {
         "READY_FOR_IMPORT" -> "满足预检 · 尚未入账"
+        "READY_FOR_CORRECTION" -> "原采购已修改 · 等待更正"
         "ALREADY_IMPORTED" -> "已入账"
         "DISABLED" -> "未开启"
         "SETTLEMENT_PROTECTED" -> "已有结算 · 禁止自动追加"
@@ -925,7 +926,9 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
         "PRODUCT_UNVERIFIED", "PRODUCT_MAPPING_REQUIRED" -> "商品待核对"
         "ORDER_TOTAL_MISMATCH", "ORDER_NOT_FULLY_SYNCED" -> "采购明细待同步核对"
         "SOURCE_NOT_FINALIZED" -> "等待来源设备整单同步确认"
-        "SOURCE_CHANGED_REVIEW", "SOURCE_MISSING_REVIEW" -> "来源采购已变化 · 待核对"
+        "SOURCE_CHANGED_REVIEW", "SOURCE_MISSING_REVIEW" -> "来源采购已变化或删除 · 待核对"
+        "SOURCE_CHANGED_PROTECTED_REVIEW" -> "来源已变化 · 结算或开关保护"
+        "SOURCE_MEMBERSHIP_CHANGED_REVIEW" -> "采购明细身份异常 · 待核对"
         "TARGET_CHANGED_REVIEW", "TARGET_ID_REVIEW" -> "本账本采购已变化 · 待核对"
         "POSSIBLE_EXISTING_PURCHASE_REVIEW" -> "可能已手工入账 · 待核对"
         else -> "待核对"

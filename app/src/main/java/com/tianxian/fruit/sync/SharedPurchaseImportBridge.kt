@@ -17,6 +17,12 @@ internal object SharedPurchaseImportBridge {
             "${session.baseUrl.trimEnd('/')}|${session.username}|$book".toByteArray(Charsets.UTF_8)
         ).joinToString("") { "%02x".format(it) }
 
+    // Each distinct exact member/version set gets its own cache key. The
+    // old per-order permanent cache cannot suppress a later source edit.
+    internal fun sealKey(seal: org.json.JSONObject): String =
+        MessageDigest.getInstance("SHA-256").digest(seal.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     fun run(context: Context, db: AppDatabase, session: CloudSession, book: String,
         device: String, active: () -> Boolean): Int {
         if (!active()) return 0
@@ -34,21 +40,21 @@ internal object SharedPurchaseImportBridge {
         if (caps.sourceSeal) {
             val wall = System.currentTimeMillis()
             val skip = prefs.all.mapNotNull { (name, value) ->
-                if (!name.startsWith("seal:")) null
-                else if (value is Long && (value == Long.MAX_VALUE || (wall >= value && wall - value < 60_000L))) name.removePrefix("seal:")
+                if (!name.startsWith("seal-v2:")) null
+                else if (value is Long && (value == Long.MAX_VALUE || (wall >= value && wall - value < 60_000L))) name.removePrefix("seal-v2:")
                 else null
             }.toSet()
             for (seal in db.sharedPurchaseSourceSeals(skip, 20)) {
                 if (!active()) return 0
-                val sid = seal.getJSONObject("order").getString("sync_id")
+                val sid = sealKey(seal)
                 try {
-                    if (api.sealSource(book, device, seal)) prefs.edit().putLong("seal:$sid", Long.MAX_VALUE).apply()
-                    else prefs.edit().putLong("seal:$sid", wall).apply()
+                    if (api.sealSource(book, device, seal)) prefs.edit().putLong("seal-v2:$sid", Long.MAX_VALUE).apply()
+                    else prefs.edit().putLong("seal-v2:$sid", wall).apply()
                 } catch (e: CloudApiException) {
                     if (e.statusCode == 401) return 0
-                    prefs.edit().putLong("seal:$sid", wall).apply()
+                    prefs.edit().putLong("seal-v2:$sid", wall).apply()
                 } catch (e: Exception) {
-                    prefs.edit().putLong("seal:$sid", wall).apply()
+                    prefs.edit().putLong("seal-v2:$sid", wall).apply()
                     // Network-wide errors should not turn into 20 blocking calls.
                     break
                 }
@@ -71,7 +77,7 @@ internal object SharedPurchaseImportBridge {
                     if (e.statusCode == 401) return imported
                     continue
                 } catch (_: Exception) { break }
-            for (candidate in candidates.filter { it.status == "READY_FOR_IMPORT" && it.admissionDigest != null }) {
+            for (candidate in candidates.filter { it.status in setOf("READY_FOR_IMPORT", "READY_FOR_CORRECTION") && it.admissionDigest != null }) {
                 if (attempted >= 20 || !active() || db.getPendingSyncChangeCount() != 0 ||
                     db.getManualSyncConflictCount() != 0) break
                 attempted++

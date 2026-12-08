@@ -4261,7 +4261,7 @@ class AppDatabase(
                 while (out.size < limit.coerceIn(1,20) && orders.moveToNext()) {
                     val sid = orders.getString(1)
                     val version = orders.getLong(2)
-                    if (sid in skip || sid.isBlank() || !evidence("purchase_order", sid, version)) continue
+                    if (sid.isBlank() || !evidence("purchase_order", sid, version)) continue
                     val items = mutableListOf<JSONObject>()
                     var exact = true
                     sql.rawQuery("SELECT sync_id,row_version FROM purchase_item WHERE order_id=? AND deleted=0 ORDER BY sync_id",
@@ -4287,8 +4287,10 @@ class AppDatabase(
                         }
                     }
                     if (!exact || activities.size != 1) continue
-                    out += JSONObject().put("order", member(sid, version))
+                    val seal = JSONObject().put("order", member(sid, version))
                         .put("items", org.json.JSONArray(items)).put("activity", activities.single())
+                    if (com.tianxian.fruit.sync.SharedPurchaseImportBridge.sealKey(seal) !in skip)
+                        out += seal
                 }
             }
             sql.setTransactionSuccessful()
