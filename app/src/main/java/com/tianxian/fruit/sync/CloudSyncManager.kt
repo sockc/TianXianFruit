@@ -185,11 +185,18 @@ class CloudSyncManager(
         ((String, Set<String>?) -> Unit)? =
         null
 
+    private val listenerLock = Any()
     fun setAutoSyncListener(
         listener:
             ((String, Set<String>?) -> Unit)?
     ) {
-        autoSyncListener = listener
+        synchronized(listenerLock) { autoSyncListener = listener }
+    }
+
+    fun clearAutoSyncListener(listener: (String, Set<String>?) -> Unit) {
+        synchronized(listenerLock) {
+            if (autoSyncListener === listener) autoSyncListener = null
+        }
     }
 
     fun isSyncRunning(): Boolean =
@@ -386,42 +393,44 @@ class CloudSyncManager(
         // If registration fails, do not overwrite the old local login.
         registerDevice(result)
 
-        synchronized(autoQueueLock) { autoQueue.clear() }
-        clearSharedImportAdmissions()
-        // Never let a newly logged-in account inherit cached
-        // OWNER/EDITOR permissions from the previously used account.
-        // listCloudBooks() below restores only books this account can access.
-        ledgerManager
-            .revokeCloudBooksForAccountSwitch()
+        synchronized(this) {
+            synchronized(autoQueueLock) { autoQueue.clear() }
+            clearSharedImportAdmissions()
+            // Never let a newly logged-in account inherit cached
+            // OWNER/EDITOR permissions from the previously used account.
+            // listCloudBooks() below restores only books this account can access.
+            ledgerManager
+                .revokeCloudBooksForAccountSwitch()
 
-        synchronized(renewalLock) {
-            replacedAccessTokens.clear()
-            runCatching { refreshTokenStore.put(loginJson.optString("refresh_token")) }
-                .onFailure { refreshTokenStore.clear() }
+            synchronized(renewalLock) {
+                replacedAccessTokens.clear()
+                runCatching { refreshTokenStore.put(loginJson.optString("refresh_token")) }
+                    .onFailure { refreshTokenStore.clear() }
+            }
+            prefs.edit()
+                .putString(
+                    KEY_BASE_URL,
+                    cleanBase
+                )
+                .putString(
+                    KEY_TOKEN,
+                    result.token
+                )
+                .putString(
+                    KEY_USERNAME,
+                    result.username
+                )
+                .putString(
+                    KEY_DISPLAY_NAME,
+                    result.displayName
+                )
+                .putString(
+                    KEY_SYSTEM_ROLE,
+                    result.systemRole
+                )
+                .putString("shared_import_login_epoch_v212", java.util.UUID.randomUUID().toString())
+                .apply()
         }
-        prefs.edit()
-            .putString(
-                KEY_BASE_URL,
-                cleanBase
-            )
-            .putString(
-                KEY_TOKEN,
-                result.token
-            )
-            .putString(
-                KEY_USERNAME,
-                result.username
-            )
-            .putString(
-                KEY_DISPLAY_NAME,
-                result.displayName
-            )
-            .putString(
-                KEY_SYSTEM_ROLE,
-                result.systemRole
-            )
-            .putString("shared_import_login_epoch_v212", java.util.UUID.randomUUID().toString())
-            .apply()
 
         // Refresh local permissions immediately. V1.4.7.58 also materializes
         // every cloud book the account is explicitly allowed to access, because
@@ -497,6 +506,7 @@ class CloudSyncManager(
         return renewed
     }
 
+    @Synchronized
     fun logout() {
         synchronized(autoQueueLock) { autoQueue.clear() }
         clearSharedImportAdmissions()
