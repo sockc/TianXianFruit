@@ -10964,6 +10964,13 @@ private fun PurchaseDraftRowEditor(
                             DropdownMenuItem(
                                 text = { Text(fruit.name) },
                                 onClick = {
+                                    val repair = row.planItemId != null && row.fruitId != null && selectedFruit == null
+                                    if (repair) {
+                                        // Preserve the original quantity, unit, total and buyer.
+                                        onChange(row.copy(fruitId = fruit.id, fruitNameSnapshot = fruit.name,
+                                            unitWeight = purchaseNumber(lookupUnitWeight(fruit.id,row.unit) ?: 0.0),
+                                            priceSource = PurchasePriceSource.TOTAL))
+                                    } else {
                                     val targetUnit =
                                         fruit.defaultUnit.ifBlank { "件" }
                                     val remembered =
@@ -10986,6 +10993,7 @@ private fun PurchaseDraftRowEditor(
                                             priceSource = PurchasePriceSource.UNIT
                                         )
                                     )
+                                    }
                                     fruitMenu = false
                                 }
                             )

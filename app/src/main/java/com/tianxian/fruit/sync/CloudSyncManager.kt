@@ -2514,6 +2514,52 @@ class CloudSyncManager(
         }?.change })
     }
 
+    /** Exact reference rejection only; read-only bounded scan, no partial apply. */
+    private fun cloudPendingMasterProblem(current: CloudSession,db: AppDatabase,book: LedgerBook,
+                                         error: CloudApiException,batch: List<SyncChangeRecord>): String? {
+        if (error.statusCode != 409 ||
+            !error.message.orEmpty().contains("新增业务不能引用已删除或停用的资料，请核对商品或营业位置") ||
+            batch.isEmpty() || batch.any { it.tableName != "purchase_plan_item" || it.operation != "UPSERT" })
+            return null
+        return runCatching {
+            val refs = batch.mapNotNull { db.pendingPlanMasterReference(it.tableName,it.recordSyncId) }
+                .filter { it.fruitId > 0 && it.fruitSyncId.isNotBlank() && it.fruitVersion > 0 }
+            if (refs.isEmpty()) return@runCatching null
+            val ids = refs.map { it.fruitSyncId }.toSet()
+            val latest = mutableMapOf<String,PullEvent>()
+            var cursor = db.getServerCursor()
+            var complete = false
+            for (page in 0 until 4) {
+                if (session() != current) return@runCatching null
+                val pull = pullBatch(current,book,cursor)
+                for (event in pull.events) {
+                    if (event.tableName != "fruit" || event.syncId !in ids) continue
+                    val prior = latest[event.syncId]
+                    if (prior == null || prior.rowVersion < event.rowVersion) latest[event.syncId] = event
+                }
+                if (!pull.hasMore) { complete = true; break }
+                if (pull.nextCursor <= cursor) return@runCatching null
+                cursor = pull.nextCursor
+            }
+            if (!complete || session() != current) return@runCatching null
+            val problems = refs.mapNotNull { ref ->
+                val event = latest[ref.fruitSyncId] ?: return@mapNotNull null
+                if (event.rowVersion <= ref.fruitVersion || event.payload.optLong("id",-1L) != ref.fruitId)
+                    return@mapNotNull null
+                val status = when {
+                    event.operation == "DELETE" -> "已删除"
+                    event.operation == "UPSERT" && event.payload.optInt("deleted",-1) == 1 -> "已删除"
+                    event.operation == "UPSERT" && event.payload.optInt("deleted",-1) == 0 &&
+                        event.payload.optInt("enabled",-1) == 0 -> "已停用"
+                    else -> null
+                } ?: return@mapNotNull null
+                "${ref.date} ${ref.fruitName} 云端$status"
+            }.distinct()
+            if (problems.isEmpty()) null else "基础资料：" + problems.take(3).joinToString("；") +
+                "，本机状态落后，请更换有效商品或取消待采购；未改动云端资料"
+        }.getOrNull()
+    }
+
     // The rejected link and existing order tombstone are retained as one
     // proof; each recovery is re-read before dispatch, never synthesized.
     private data class SharedDeleteProof(
@@ -2992,6 +3038,17 @@ class CloudSyncManager(
                     } catch (
                         error: Throwable
                     ) {
+                        if (!masterPlanOnly && !isolatedPlanOnly && !isSharedDeleteRecovery &&
+                            error is CloudApiException && tableName == "purchase_plan_item") {
+                            val cloudProblem = cloudPendingMasterProblem(current,db,book,error,tableBatch)
+                            if (cloudProblem != null) {
+                                masterDeferredDetail = cloudProblem
+                                sharedCollisionDeferred = true
+                                setTableSyncError(book.id,"purchase_plan_item",cloudProblem)
+                                setTableSyncError(book.id,"purchase_collaboration",cloudProblem)
+                                break
+                            }
+                        }
                         if (masterPlanOnly && error is CloudApiException && error.statusCode == 409) {
                             // Cloud-only identity differences cannot be safely attributed
                             // to another local group. Do not guess or bypass the server.

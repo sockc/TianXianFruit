@@ -4491,7 +4491,8 @@ class AppDatabase(
 
     /** Resolve business day from the actual local row/parent, including a
      * queued tombstone. Never infer from changed_at or a name. */
-    internal data class PendingPlanMasterReference(val group: String, val date: String, val problem: String?)
+    internal data class PendingPlanMasterReference(val group: String, val date: String, val problem: String?,
+        val fruitId: Long, val fruitSyncId: String, val fruitVersion: Long, val fruitName: String)
 
     /** Resolve only the original live, uncompleted plan item's identity.
      * This is read-only and never changes a master, queue row or cloud cursor.
@@ -4505,7 +4506,7 @@ class AppDatabase(
         val predicate = if (table == "purchase_plan_item") "i.sync_id=?" else
             "c.sync_id=? AND c.deleted=0 AND COALESCE(c.purchase_order_sync_id,'')='' AND c.completed_at=0 AND c.actual_quantity=0 AND c.actual_amount=0"
         return readableDatabase.rawQuery(
-            "SELECT i.sync_id,p.plan_date,i.fruit_name,f.id,f.enabled,f.deleted FROM $source " +
+            "SELECT i.sync_id,p.plan_date,i.fruit_name,f.id,f.enabled,f.deleted,f.sync_id,f.row_version,i.fruit_id FROM $source " +
                 "LEFT JOIN fruit f ON f.id=i.fruit_id WHERE $predicate AND i.status=0 AND i.deleted=0 AND p.deleted=0 LIMIT 2",
             arrayOf(sid)
         ).use { c ->
@@ -4517,7 +4518,8 @@ class AppDatabase(
                     c.isNull(4) || c.getInt(4) != 1 -> "$name 已停用"
                     else -> null
                 }
-                val row = PendingPlanMasterReference(c.getString(0),c.getString(1),issue)
+                val row = PendingPlanMasterReference(c.getString(0),c.getString(1),issue,
+                    c.getLong(8),if (c.isNull(6)) "" else c.getString(6),c.getLong(7),name)
                 if (c.moveToNext()) null else row
             }
         }
@@ -8187,6 +8189,8 @@ class AppDatabase(
         val now =
             System.currentTimeMillis()
 
+        db.beginTransaction()
+        try {
         val item =
             db.rawQuery(
                 "SELECT plan_id,sync_id,status " +
@@ -8217,9 +8221,14 @@ class AppDatabase(
             return false
         }
 
-        db.beginTransaction()
-
-        try {
+            // Recheck under the write lock; never cancel a completed
+            // order through the pending-item path.
+            val linkedCompletion = db.rawQuery(
+                "SELECT 1 FROM purchase_collaboration WHERE plan_item_sync_id=? AND deleted=0 AND " +
+                    "(COALESCE(purchase_order_sync_id,'')<>'' OR completed_at<>0 OR actual_quantity<>0 OR actual_amount<>0) LIMIT 1",
+                arrayOf(item.second)
+            ).use { it.moveToFirst() }
+            if (linkedCompletion) return false
             val changed =
                 db.update(
                     "purchase_plan_item",
@@ -8237,11 +8246,12 @@ class AppDatabase(
                             now
                         )
                     },
-                    "id=?",
+                    "id=? AND deleted=0 AND status=0",
                     arrayOf(
                         itemId.toString()
                     )
                 )
+            if (changed != 1) return false
 
             db.update(
                 "purchase_collaboration",
@@ -8259,7 +8269,7 @@ class AppDatabase(
                         now
                     )
                 },
-                "plan_item_sync_id=?",
+                "plan_item_sync_id=? AND deleted=0",
                 arrayOf(
                     item.second
                 )
