@@ -4402,6 +4402,26 @@ class AppDatabase(
         )
     }
 
+    /** Resolve business day from the actual local row/parent, including a
+     * queued tombstone. Never infer from changed_at or a name. */
+    internal fun sharedIsolationDate(table: String, syncId: String): String? {
+        val query = when (table) {
+            "purchase_plan" -> "SELECT plan_date FROM purchase_plan WHERE sync_id=?"
+            "purchase_plan_item" -> "SELECT p.plan_date FROM purchase_plan_item i JOIN purchase_plan p ON p.id=i.plan_id WHERE i.sync_id=?"
+            "purchase_collaboration" -> "SELECT p.plan_date FROM purchase_collaboration c JOIN purchase_plan_item i ON i.sync_id=c.plan_item_sync_id JOIN purchase_plan p ON p.id=i.plan_id WHERE c.sync_id=?"
+            "purchase_order" -> "SELECT date FROM purchase_order WHERE sync_id=?"
+            "purchase_item" -> "SELECT o.date FROM purchase_item i JOIN purchase_order o ON o.id=i.order_id WHERE i.sync_id=?"
+            "purchase_activity" -> "SELECT o.date FROM purchase_activity a JOIN purchase_order o ON o.sync_id=a.order_sync_id WHERE a.sync_id=?"
+            else -> return null
+        }
+        return readableDatabase.rawQuery("$query LIMIT 2",arrayOf(syncId)).use { c ->
+            if (!c.moveToFirst()) null else {
+                val date = c.getString(0)
+                if (c.moveToNext()) null else date
+            }
+        }
+    }
+
     internal fun sharedPurchaseResetDate(collaborationSyncId: String): String? =
         readableDatabase.rawQuery(
             "SELECT pp.plan_date FROM purchase_collaboration pc " +

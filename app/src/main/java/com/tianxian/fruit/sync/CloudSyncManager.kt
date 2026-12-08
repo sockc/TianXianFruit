@@ -152,6 +152,13 @@ class CloudSyncManager(
     // the new token; explicit logout/account switching clears these aliases.
     private val replacedAccessTokens = linkedSetOf<String>()
 
+    // Read-only shared import scans run outside the ordinary sync monitor.
+    // Financial POSTs still use that monitor and a fresh ordinary-sync ticket.
+    private val sharedImportExecutor = Executors.newSingleThreadExecutor()
+    private val sharedImportQueue = SharedImportDispatchQueue<() -> Unit>()
+    private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
+    private var sharedImportRunning = false // guarded by sharedImportQueue
+
     private val autoRunning =
         AtomicBoolean(false)
 
@@ -368,6 +375,8 @@ class CloudSyncManager(
         registerDevice(result)
 
         synchronized(autoQueueLock) { autoQueue.clear() }
+        sharedImportQueue.clear()
+        sharedImportReadbackLimiter.clear()
         // Never let a newly logged-in account inherit cached
         // OWNER/EDITOR permissions from the previously used account.
         // listCloudBooks() below restores only books this account can access.
@@ -478,6 +487,8 @@ class CloudSyncManager(
 
     fun logout() {
         synchronized(autoQueueLock) { autoQueue.clear() }
+        sharedImportQueue.clear()
+        sharedImportReadbackLimiter.clear()
         synchronized(renewalLock) {
             replacedAccessTokens.clear()
             refreshTokenStore.clear()
@@ -1435,6 +1446,11 @@ class CloudSyncManager(
             closed = true
             autoQueue.clear()
             autoExecutor.shutdownNow()
+        }
+        synchronized(sharedImportQueue) {
+            sharedImportQueue.clear()
+            sharedImportReadbackLimiter.clear()
+            sharedImportExecutor.shutdownNow()
         }
     }
 
@@ -2405,6 +2421,32 @@ class CloudSyncManager(
         return candidates.filter { it.tableName == table }.take(50)
     }
 
+    private fun independentPendingPlanBatch(
+        db: AppDatabase, heldDates: Set<String>, blockedTables: Set<String>,
+        allowedOperations: Set<Pair<String, String>>
+    ): List<SyncChangeRecord> {
+        val policy = SharedPurchaseIsolationPolicy
+        if (heldDates.isEmpty() || blockedTables.any { it in policy.inspectedTables } ||
+            policy.planTables.any { (it to "UPSERT") !in allowedOperations } ||
+            db.getPendingSyncChangeCount(policy.masterTables) != 0 ||
+            db.getManualSyncConflictCount() != 0) return emptyList()
+        val operations = policy.inspectedTables.flatMap { listOf(it to "UPSERT",it to "DELETE") }.toSet()
+        val pending = db.getPendingSyncChangesExcludingTables(emptySet(),101,operations)
+        if (pending.size > 100) return emptyList()
+        val snapshots = pending.map { db.getSyncUploadSnapshot(it) ?: return emptyList() }
+        val rows = snapshots.map { s ->
+            val c = s.change
+            SharedPurchaseIsolationPolicy.Row(c.tableName,c.recordSyncId,
+                db.sharedIsolationDate(c.tableName,c.recordSyncId),
+                (c.tableName to c.operation) in allowedOperations && isPendingPurchaseSnapshot(s))
+        }
+        val safe = policy.select(rows,heldDates,
+            db.getPendingSyncChangeCount(policy.masterTables) != 0,db.getManualSyncConflictCount() != 0)
+        return safe.mapNotNull { r -> snapshots.singleOrNull {
+            it.change.tableName==r.table && it.change.recordSyncId==r.id
+        }?.change }
+    }
+
     private fun sharedDeletePrerequisites(
         current: CloudSession, db: AppDatabase, book: LedgerBook, rejected: List<SyncChangeRecord>,
         blockedTables: Set<String>, allowedOperations: Set<Pair<String, String>>
@@ -2464,6 +2506,8 @@ class CloudSyncManager(
         expectedAutoKey: AutoSyncBookKey?,
         purchasePriority: Boolean = false
     ): CloudSyncResult {
+        // Even an unsuccessful newer ordinary sync invalidates older admission.
+        sharedImportQueue.invalidate(book.id)
         check(!V69ReadOnlyPolicy.isDedicated(book.name)) { "日期规则测试账本不允许旧版同步写入" }
         val syncStartedMs = android.os.SystemClock.elapsedRealtime()
         val changedTables = linkedSetOf<String>()
@@ -2556,6 +2600,9 @@ class CloudSyncManager(
         var conflictCount =
             db.getManualSyncConflictCount()
         val blockedTables = linkedSetOf<String>()
+        var sharedCollisionDeferred = false
+        var isolationDatesKnown = true
+        val heldSharedDates = linkedSetOf<String>()
         val allowedOperations = db.getSyncableTableNames().flatMap { table ->
             listOf("UPSERT", "DELETE").mapNotNull { operation ->
                 val candidate = SyncChangeRecord(0L, table, "", operation, 0L, "", 0L)
@@ -2565,22 +2612,29 @@ class CloudSyncManager(
 
         if (canEdit && conflictCount == 0) {
             var priorityRounds = if (purchasePriority) 6 else 0
-            var sharedDeleteRecoveryAttempted = false
+            val attemptedRecoveryLinks = linkedSetOf<String>()
+            var recoveryRounds = 0
+            var isolationBatches = 0
             var sharedDeleteRecovery = emptyList<SyncChangeRecord>()
             while (true) {
                 // Do not push a partial dependency chain while any manual conflict exists.
                 if (db.getManualSyncConflictCount() > 0) break
-                val isSharedDeleteRecovery = sharedDeleteRecovery.isNotEmpty()
+                val isolatedPlanOnly = sharedCollisionDeferred
+                if (isolatedPlanOnly && isolationBatches++ >= SharedPurchaseIsolationPolicy.maxIsolationBatches) break
+                val isSharedDeleteRecovery = !isolatedPlanOnly && sharedDeleteRecovery.isNotEmpty()
                 val recoveryBatch = sharedDeleteRecovery
                 sharedDeleteRecovery = emptyList()
-                val priorityBatch = if (!isSharedDeleteRecovery && priorityRounds > 0) {
+                val priorityBatch = if (!isolatedPlanOnly && !isSharedDeleteRecovery && priorityRounds > 0) {
                     priorityRounds--
                     pendingPurchasePriorityBatch(db, blockedTables, allowedOperations)
                 } else emptyList()
                 val isPriorityBatch = priorityBatch.isNotEmpty()
                 if (!isPriorityBatch) priorityRounds = 0
                 val pending =
-                    if (isSharedDeleteRecovery) recoveryBatch
+                    if (isolatedPlanOnly) {
+                        if (isolationDatesKnown) independentPendingPlanBatch(db,heldSharedDates,blockedTables,allowedOperations)
+                        else emptyList()
+                    } else if (isSharedDeleteRecovery) recoveryBatch
                     else if (isPriorityBatch) priorityBatch else db.getPendingSyncChangesExcludingTables(
                         excludedTables =
                             blockedTables,
@@ -2629,9 +2683,10 @@ class CloudSyncManager(
                             tableBatch,
                             cloudBook,
                             pendingPlanOnly = isPriorityBatch,
-                            sharedDeleteOnly = isSharedDeleteRecovery
+                            sharedDeleteOnly = isSharedDeleteRecovery,
+                            independentHeldDates = if (isolatedPlanOnly) heldSharedDates.toSet() else null
                         ).also {
-                            clearTableSyncError(
+                            if (!sharedCollisionDeferred) clearTableSyncError(
                                 book.id,
                                 tableName
                             )
@@ -2642,10 +2697,15 @@ class CloudSyncManager(
                         if (error is CloudApiException &&
                             SharedPurchaseCollisionPolicy.matches(error.statusCode, tableName, error.message.orEmpty())
                         ) {
-                            if (!sharedDeleteRecoveryAttempted &&
-                                SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode, tableName, error.message.orEmpty())) {
-                                sharedDeleteRecoveryAttempted = true
-                                sharedDeleteRecovery = sharedDeletePrerequisites(current, db, book, tableBatch, blockedTables, allowedOperations)
+                            if (!isolatedPlanOnly &&
+                                SharedPurchaseCollisionPolicy.canRecoverReset(error.statusCode,tableName,error.message.orEmpty())) {
+                                while (recoveryRounds < 4 && sharedDeleteRecovery.isEmpty()) {
+                                    val newRecoveryLinks = tableBatch.filter { it.recordSyncId !in attemptedRecoveryLinks }.take(8)
+                                    if (newRecoveryLinks.isEmpty()) break
+                                    recoveryRounds++
+                                    attemptedRecoveryLinks += newRecoveryLinks.map { it.recordSyncId }
+                                    sharedDeleteRecovery = sharedDeletePrerequisites(current,db,book,newRecoveryLinks,blockedTables,allowedOperations)
+                                }
                                 if (sharedDeleteRecovery.isNotEmpty()) {
                                     priorityRounds = 0
                                     // The rejected link batch remains pending. Retry only existing
@@ -2653,13 +2713,25 @@ class CloudSyncManager(
                                     continue
                                 }
                             }
-                            // Server rejected the entire batch. Do not acknowledge, overwrite,
-                            // delete or retry a different order identity automatically. A local
-                            // purchase can already be referenced by inventory or settlement.
+                            // Rejected rows are never acknowledged. Allow only clearly
+                            // independent pending plan dates, not formal orders or finance.
+                            val dates = tableBatch.map { db.sharedIsolationDate(it.tableName,it.recordSyncId) }
+                            if (!SharedPurchaseIsolationPolicy.canIsolate(error.statusCode,tableName,error.message.orEmpty()) ||
+                                dates.any { !SharedPurchaseIsolationPolicy.validDate(it) } ||
+                                tableBatch.any { change ->
+                                    val s = db.getSyncUploadSnapshot(change)
+                                    s == null || !SharedPurchaseCollisionPolicy.isReset(s.change.operation,
+                                        s.payload.optInt("deleted",-1),s.payload.optString("purchase_order_sync_id"),
+                                        s.payload.optLong("completed_at",-1L),s.payload.optDouble("actual_quantity",-1.0),
+                                        s.payload.optDouble("actual_amount",-1.0))
+                                }) isolationDatesKnown = false
+                            heldSharedDates += dates.filterNotNull()
+                            sharedCollisionDeferred = true
+                            priorityRounds = 0
                             val detail = SharedPurchaseCollisionPolicy.userMessage
                             setTableSyncError(book.id, tableName, detail)
                             db.setLastCloudSync(db.getLastCloudSyncAt(), detail)
-                            throw CloudApiException(409, detail)
+                            continue
                         }
                         if (
                             isUnsupportedBusinessTableError(
@@ -2711,7 +2783,7 @@ class CloudSyncManager(
                                 conflict.serverDeleted,
                             serverPayload =
                                 conflict.serverPayload,
-                            manualRequired = conflict.manualRequired || isSharedDeleteRecovery
+                            manualRequired = conflict.manualRequired || isSharedDeleteRecovery || isolatedPlanOnly
                         )
                     }
 
@@ -2726,7 +2798,7 @@ class CloudSyncManager(
                         .isNotEmpty()
                 ) {
                     db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
-                    autoResolveStoredConflicts(
+                    if (!isolatedPlanOnly) autoResolveStoredConflicts(
                         current = current,
                         db = db,
                         book = book,
@@ -2737,6 +2809,7 @@ class CloudSyncManager(
                 conflictCount =
                     db.getManualSyncConflictCount()
 
+                if (isolatedPlanOnly && pushResult.selectionChanged) break
                 if (conflictCount > 0) {
                     break
                 }
@@ -2764,7 +2837,9 @@ class CloudSyncManager(
         var storeDailyBackfill =
             StoreDailyBackfillResult()
 
-        if (conflictCount == 0) {
+        // Never advance the ordinary pull cursor across a retained financial
+        // dependency chain. Existing queue and conflict protections stay intact.
+        if (conflictCount == 0 && !sharedCollisionDeferred) {
             val needsStoreDailyBackfill =
                 !isStoreDailyBackfillDone(
                     book.id
@@ -2832,7 +2907,7 @@ class CloudSyncManager(
 
         if (
             conflictCount ==
-            0 &&
+            0 && !sharedCollisionDeferred &&
             storeDailyBackfill.unresolved ==
             0
         ) {
@@ -2849,6 +2924,8 @@ class CloudSyncManager(
                     enabled = true,
                     lastSyncAt = now
                 )
+        } else if (sharedCollisionDeferred) {
+            db.setLastCloudSync(db.getLastCloudSyncAt(), SharedPurchaseCollisionPolicy.userMessage)
         } else if (
             storeDailyBackfill.unresolved >
             0
@@ -2875,6 +2952,9 @@ class CloudSyncManager(
 
         val message =
             when {
+                sharedCollisionDeferred ->
+                    "部分同步：上传 ${uploadedCount} 条；共享采购仍待核对，关联采购、库存、营业及结算写入保留本机。"
+
                 conflictCount > 0 ->
                     "检测到 $conflictCount 条记录待人工确认；常规账本同步暂缓，未上传修改保留在本机"
 
@@ -2901,12 +2981,14 @@ class CloudSyncManager(
             }
 
         val ledgerElapsedMs = android.os.SystemClock.elapsedRealtime() - syncStartedMs
+        android.util.Log.i("TianXianSync", "ledgerMs=$ledgerElapsedMs uploads=$uploadedCount downloads=$downloadedCount " +
+            "conflicts=$conflictCount sharedDeferred=$sharedCollisionDeferred")
         // Customer receipts use an isolated, server-versioned API. Errors do
         // not masquerade as full success and never roll back ledger accounting.
         var customerSyncNote = ""
         val canViewCustomer = cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
             "stats.view" in cloudBook.permissions
-        if (canViewCustomer) {
+        if (canViewCustomer && !sharedCollisionDeferred) {
             // This bridge can reconcile local overnight provenance even on an empty pull.
             // Treat it as a customer/business UI invalidation, not an inventory/plan change.
             changedTables += SyncRefreshPolicy.CUSTOMER_SOURCE
@@ -2957,22 +3039,12 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
-        // V84 auxiliary import must follow the existing normal push/pull and
-        // conflict checks. No change to generic accounting calculation.
-        if (cloudBook.role == "OWNER" && conflictCount == 0 && blockedTables.isEmpty() &&
-            storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0) {
-            val importCount = runCatching {
-                SharedPurchaseImportBridge.run(appContext, db, current, cloudBook.id, serverDeviceId(current)) {
-                    val live = session()
-                    live?.baseUrl == current.baseUrl && live.username == current.username && live.token == current.token
-                }
-            }.onFailure {
-                android.util.Log.w("TianXianSync", "Shared purchase auxiliary sync deferred", it)
-            }.getOrDefault(0)
-            if (importCount > 0) {
-                // Pull through original ledger sync; never copy projections into SQLite.
-                scheduleAutoSync(book, purchasePriority = true)
-            }
+        // Only a successful normal push/pull can admit auxiliary work. The
+        // scan opens its own DB and does not hold the ordinary sync monitor.
+        if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
+            storeDailyBackfill.unresolved == 0 && db.getPendingSyncChangeCount() == 0 &&
+            db.getManualSyncConflictCount() == 0) {
+            enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor())
         }
         return CloudSyncResult(
             uploaded =
@@ -2986,9 +3058,93 @@ class CloudSyncManager(
             message = if (customerSyncNote.isBlank()) message
                 else "$message；$customerSyncNote",
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
-                blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
+                sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
+    }
+
+    private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
+        admittedCursor: Long) {
+        synchronized(sharedImportQueue) {
+            if (closed) return
+            sharedImportQueue.offer(book.id) { generation ->
+                {
+                    fun active(): Boolean {
+                        val live = session()
+                        return !closed && !Thread.currentThread().isInterrupted &&
+                            sharedImportQueue.isCurrent(generation) &&
+                            live?.baseUrl == current.baseUrl && live.username == current.username &&
+                            live.token == current.token
+                    }
+                    if (active()) {
+                        var opened: AppDatabase? = null
+                        try {
+                            val liveBook = ledgerManager.getBook(book.id)
+                            if (liveBook != null && liveBook.permission == "OWNER" &&
+                                liveBook.cloudBookId == cloudBookId && !V69ReadOnlyPolicy.isDedicated(liveBook.name)) {
+                                val local = AppDatabase(appContext, dbFileName = liveBook.databaseName,
+                                    ledgerId = liveBook.id, ledgerName = liveBook.name,
+                                    deviceId = ledgerManager.deviceId, deviceName = ledgerManager.deviceName,
+                                    seedDefaults = false)
+                                opened = local
+                                fun clean(): Boolean = active() && local.getServerCursor() == admittedCursor &&
+                                    local.getPendingSyncChangeCount() == 0 && local.getManualSyncConflictCount() == 0
+                                if (clean()) {
+                                    val outcome = SharedPurchaseImportBridge.run(appContext, local, current,
+                                        cloudBookId, serverDeviceId(current), active = { clean() },
+                                        write = { operation ->
+                                            // Only a single admitted POST holds the original monitor.
+                                            // A newer ordinary sync, account change or dirty DB vetoes it.
+                                            synchronized(this@CloudSyncManager) {
+                                                val latest = ledgerManager.getBook(book.id)
+                                                if (!clean() || latest?.permission != "OWNER" ||
+                                                    latest.cloudBookId != cloudBookId) null
+                                                else operation()
+                                            }
+                                        })
+                                    if (active()) {
+                                        val readback = when (outcome) {
+                                            SharedPurchaseImportBridge.Outcome.IMPORTED -> true
+                                            SharedPurchaseImportBridge.Outcome.NEEDS_READBACK ->
+                                                sharedImportReadbackLimiter.allow(book.id, android.os.SystemClock.elapsedRealtime())
+                                            SharedPurchaseImportBridge.Outcome.NONE -> false
+                                        }
+                                        if (readback) {
+                                            SharedPurchaseRefreshBus.publish(current, cloudBookId)
+                                            scheduleAutoSync(liveBook, purchasePriority = true)
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            android.util.Log.w("TianXianSync", "Shared purchase background import deferred", e)
+                        } finally {
+                            runCatching { opened?.close() }
+                        }
+                    }
+                }
+            }
+            startSharedImportWorkerLocked()
+        }
+    }
+
+    private fun startSharedImportWorkerLocked() {
+        if (closed || sharedImportRunning || !sharedImportQueue.hasPending()) return
+        sharedImportRunning = true
+        sharedImportExecutor.execute {
+            try {
+                while (!closed) {
+                    val next = sharedImportQueue.poll() ?: break
+                    try { next.value.invoke() }
+                    finally { sharedImportQueue.finish(next) }
+                }
+            } finally {
+                synchronized(sharedImportQueue) {
+                    sharedImportRunning = false
+                    startSharedImportWorkerLocked()
+                }
+            }
+        }
     }
 
     private fun resolveCloudBook(
@@ -3638,7 +3794,8 @@ class CloudSyncManager(
         pending: List<SyncChangeRecord>,
         cloudBook: CloudBookInfo,
         pendingPlanOnly: Boolean = false,
-        sharedDeleteOnly: Boolean = false
+        sharedDeleteOnly: Boolean = false,
+        independentHeldDates: Set<String>? = null
     ): PushBatchResult {
         val changes = JSONArray()
         val snapshots = pending.map { change ->
@@ -3653,6 +3810,21 @@ class CloudSyncManager(
             db.getPendingSyncChangeCount(PendingPurchasePriorityPolicy.dependencies) > 0 ||
             db.getManualSyncConflictCount() > 0)
         ) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
+
+        if (independentHeldDates != null) {
+            val allowed = SharedPurchaseIsolationPolicy.planTables.mapNotNull { table ->
+                val candidate = SyncChangeRecord(0L,table,"","UPSERT",0L,"",0L)
+                if (canPushChange(cloudBook,candidate)) table to "UPSERT" else null
+            }.toSet()
+            val rechecked = independentPendingPlanBatch(db,independentHeldDates,emptySet(),allowed)
+            val identities = rechecked.map { Triple(it.tableName,it.recordSyncId,it.rowVersion) }.toSet()
+            if (snapshots.size != pending.size || snapshots.any { s ->
+                val c = s.change
+                !isPendingPurchaseSnapshot(s) ||
+                    Triple(c.tableName,c.recordSyncId,c.rowVersion) !in identities ||
+                    pending.none { it.recordSyncId == c.recordSyncId && it.rowVersion == c.rowVersion }
+            }) return PushBatchResult(emptyList(),emptyList(),selectionChanged = true)
+        }
 
         // Recheck the latest snapshot; a concurrent local undo must never
         // turn this narrowly scoped recovery into an UPSERT or another deletion.

@@ -40,6 +40,8 @@ internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$source
 
 internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
+    var pendingDeleteSupported by mutableStateOf(false)
+    var deletingItems by mutableStateOf<Set<String>>(emptySet())
     var invitations by mutableStateOf(DailyInviteSnapshot())
     var rows by mutableStateOf<List<SimpleSharedPurchaseClient.DailyRow>>(emptyList())
     var pendingItems by mutableStateOf<Set<String>>(emptySet())
@@ -202,6 +204,7 @@ internal fun rememberDailySharedPurchaseState(
                 processedRefresh = requestedRefresh
                 state.invitations = result.invitations
                 state.enabled = result.enabled
+                state.pendingDeleteSupported = lastCapability?.pendingDelete == true
                 state.rows = result.rows
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
@@ -219,6 +222,7 @@ internal fun rememberDailySharedPurchaseState(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 state.stale = true
+                state.pendingDeleteSupported = false
                 // A failed board read must not hide a durable delivery error.
                 state.deliveryWarning = withContext(Dispatchers.IO) {
                     stateForDelivery(journal.forCurrentAccount(session), journal, session)
@@ -313,16 +317,17 @@ internal fun DailySharedPurchaseRow(
     val rawAmount = if (pending) item.estimatedAmount else item.actualAmount
     val amount = runCatching { BigDecimal(rawAmount).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() }
         .getOrDefault(rawAmount)
-    val quantity = runCatching { BigDecimal(item.quantity).stripTrailingZeros().toPlainString() }
-        .getOrDefault(item.quantity)
+    val rawQuantity = if (pending) item.quantity else item.actualQuantity.ifBlank { item.quantity }
+    val quantity = runCatching { BigDecimal(rawQuantity).stripTrailingZeros().toPlainString() }
+        .getOrDefault(rawQuantity)
     val unitPrice = runCatching {
-        BigDecimal(rawAmount).divide(BigDecimal(item.quantity), 2, java.math.RoundingMode.HALF_UP).toPlainString()
+        BigDecimal(rawAmount).divide(BigDecimal(rawQuantity), 2, java.math.RoundingMode.HALF_UP).toPlainString()
     }.getOrNull()
     CompactPurchaseStatusCard(name = item.name, completed = !pending, quantity = quantity, unit = item.unit,
-        amount = amount, unitPrice = unitPrice, buyer = item.buyerName.ifBlank { "未指定采购人" },
+        amount = if (amount.isBlank()) "金额待核对" else "¥$amount", unitPrice = unitPrice?.let { "¥$it" }, buyer = item.buyerName.ifBlank { "未指定采购人" },
         source = row.sourceBookName, remark = item.remark,
-        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else null,
-        clickable = canComplete, onClick = onComplete)
+        statusOverride = if (busy) "待同步" else if (stale && pending) "待刷新" else if (pending && !canComplete) "待采购 · 查看" else null,
+        clickable = pending, onClick = onComplete)
 }
 
 @Composable
@@ -339,8 +344,9 @@ internal fun DailySharedCompleteDialog(
     val journal = remember(context) { SimplePurchaseJournal(context) }
     val item = row.item
     var quantity by remember(row) { mutableStateOf(item.quantity) }
-    var amount by remember(row) { mutableStateOf("") }
+    var amount by remember(row) { mutableStateOf(item.estimatedAmount.takeIf { runCatching { BigDecimal(it) >= BigDecimal.ZERO }.getOrDefault(false) }.orEmpty()) }
     var weight by remember(row) { mutableStateOf("0") }
+    var unitPrice by remember(row) { mutableStateOf(purchaseDerivedUnitPrice(item.quantity, item.estimatedAmount).orEmpty()) }
     var warning by remember(row) { mutableStateOf("") }
     fun valid(value: String, positive: Boolean, scale: Int) = runCatching {
         val number = BigDecimal(value)
@@ -359,13 +365,23 @@ internal fun DailySharedCompleteDialog(
         title = { Text("完成采购 · ${item.name}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("计入 ${row.sourceBookName} · ${item.buyerName}", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(quantity, { quantity = it.take(24) }, label = { Text("实际数量（${item.unit}）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                OutlinedTextField(amount, { amount = it.take(24) }, label = { Text("实购总价") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                OutlinedTextField(weight, { weight = it.take(24) }, label = { Text("每件重量（斤）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                PurchaseEditingHint(item.buyerName, row.sourceBookName)
+                Text("计划总价：${purchaseProgressAmount(listOf(item.estimatedAmount))} · 计入来源账本", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                PurchaseCompletionFields(item.unit, quantity, weight, unitPrice, amount,
+                    onQuantity = { value ->
+                        quantity = value
+                        purchaseDerivedAmount(value, unitPrice)?.let { amount = it }
+                    },
+                    onWeight = { weight = it },
+                    onUnitPrice = { value ->
+                        unitPrice = value
+                        amount = purchaseDerivedAmount(quantity, value).orEmpty()
+                    },
+                    onTotal = { value ->
+                        amount = value
+                        unitPrice = purchaseDerivedUnitPrice(quantity, value).orEmpty()
+                    }, quantityScale = 3, weightScale = 3)
+                Text("请核对实购数量和总价后确认", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 if (!unchanged) Text("商品状态或共享授权已变化，请关闭后刷新", color = MaterialTheme.colorScheme.error)
                 if (warning.isNotBlank()) Text(warning, color = MaterialTheme.colorScheme.error)
             }
@@ -409,6 +425,7 @@ internal fun DailySharedPurchaseOnlyScreen(
     cloudSyncManager: CloudSyncManager, onDate: (String) -> Unit
 ) {
     val state = rememberDailySharedPurchaseState(session, book, date)
+    var action by remember(session.token, book.id, date) { mutableStateOf<SimpleSharedPurchaseClient.DailyRow?>(null) }
     var selected by remember(session.token, book.id, date) {
         mutableStateOf<SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -429,7 +446,7 @@ internal fun DailySharedPurchaseOnlyScreen(
             val completed = state.rows.filter { it.item.status == "COMPLETED" }
             item { Text("待采购 · ${pending.size} 项", fontWeight = FontWeight.SemiBold) }
             items(pending, key = { "p_${it.sourceBookId}_${it.item.syncId}" }) {
-                DailySharedPurchaseRow(it, it.pendingKey() in state.pendingItems, state.stale) { selected = it }
+                DailySharedPurchaseRow(it, it.pendingKey() in state.pendingItems || it.pendingKey() in state.deletingItems, state.stale) { action = it }
             }
             item { Text("已采购 · ${completed.size} 项", fontWeight = FontWeight.SemiBold) }
             items(completed, key = { "c_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) {
@@ -437,5 +454,6 @@ internal fun DailySharedPurchaseOnlyScreen(
             }
         }
     }
+    action?.let { row -> DailySharedActionDialog(row, state, session, cloudSyncManager, onDismiss = { action = null }, onComplete = { action = null; selected = row }) }
     selected?.let { DailySharedCompleteDialog(it, session, cloudSyncManager, state, onDismiss = { selected = null }) }
 }
