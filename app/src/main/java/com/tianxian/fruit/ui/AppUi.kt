@@ -9422,7 +9422,8 @@ private fun PurchaseScreen(
                     }
                 }
                 items(remoteCompleted, key = { "shared_done_${it.sourceBookId}_${it.orderSyncId}_${it.item.syncId}" }) { row ->
-                    DailySharedPurchaseRow(row, busy = false, stale = dailyShared.stale, onComplete = {})
+                    DailySharedPurchaseRow(row, busy = row.pendingKey() in dailyShared.deletingItems,
+                        stale = dailyShared.stale, onComplete = { remoteAction = row })
                 }
             }
         }
@@ -9633,7 +9634,11 @@ private fun PurchaseScreen(
     }
 
     remoteAction?.let { row ->
-        DailySharedActionDialog(row, dailyShared, sharedSession, cloudSyncManager, onDismiss = { remoteAction = null }, onComplete = {
+        if (row.item.status == "COMPLETED") {
+            SharedCompletedActionDialog(row,dailyShared,sharedSession,cloudSyncManager,db,
+                onDismiss = { remoteAction = null },
+                onSaved = { remoteAction = null; message = "共享采购操作已确认，正在后台同步"; onChanged() })
+        } else DailySharedActionDialog(row, dailyShared, sharedSession, cloudSyncManager, onDismiss = { remoteAction = null }, onComplete = {
             remoteAction = null
             remoteCompletion = row
         })

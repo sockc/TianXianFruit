@@ -3985,6 +3985,23 @@ class CloudSyncManager(
             .apply()
     }
 
+    /** Serialize remote cancellation with normal push/pull. Never modify
+     * local financial rows optimistically; the next ordinary pull applies events.
+     */
+    @Synchronized
+    internal fun cancelCompletedSharedPurchase(
+        db: AppDatabase, current: CloudSession, viewer: String,
+        row: SimpleSharedPurchaseClient.DailyRow, date: String,
+        preview: SimpleSharedPurchaseClient.CompletedPreview, action: String
+    ) {
+        check(session()==current && !closed) { "当前登录已变化" }
+        check(!atomicPurchaseJournal.has(db.ledgerId)) { "有原子采购待核对，请先同步" }
+        check(db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0) { "本账本有待同步记录，请先同步" }
+        check(db.getServerCursor()==preview.targetCursor) { "本账本云端数据已变化，请先同步再操作" }
+        check(SimplePurchaseJournal(appContext).forCurrentAccount(current).isEmpty()) { "仍有共享采购待同步，请先核对" }
+        SimpleSharedPurchaseClient(current).cancelCompleted(row,date,viewer,serverDeviceId(current),preview,action)
+    }
+
     /** Reuse this account's registered cloud device identity for scoped buys. */
     internal fun simplePurchaseDeviceId(): String? =
         session()?.let { serverDeviceId(it) }
