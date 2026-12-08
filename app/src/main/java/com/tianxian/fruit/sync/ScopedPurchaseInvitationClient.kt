@@ -17,8 +17,11 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
         val revision: Long,
         val expiresAt: String,
         val inviterUserId: String = "",
-        val recipientBookId: String? = null
-    )
+        val recipientBookId: String? = null,
+        val durationDays: Int = 1
+    ) {
+        fun covers(date: String): Boolean = SharedPurchasePeriodPolicy.covers(purchaseDate, durationDays, date)
+    }
 
     private fun canonicalUuid(value: String): String =
         UUID.fromString(value).toString()
@@ -109,7 +112,8 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
                     revision,
                     row.optString("expires_at"),
                     row.optString("inviter_user_id"),
-                    row.optString("recipient_book_id").takeIf { it.isNotBlank() && it != "null" }
+                    row.optString("recipient_book_id").takeIf { it.isNotBlank() && it != "null" },
+                    row.optInt("duration_days", 1)
                 )
             }.getOrNull()
         }

@@ -4235,6 +4235,69 @@ class AppDatabase(
         }
     }
 
+    /** Snapshot full locally created purchase membership after the normal sync.
+     * No inference from amounts or a pulled partial order; the server independently
+     * checks the exact membership, versions and original recording device. */
+    internal fun sharedPurchaseSourceSeals(skip: Set<String>, limit: Int = 20): List<JSONObject> {
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            if (getPendingSyncChangeCount(setOf("purchase_order", "purchase_item", "purchase_activity")) != 0 ||
+                getManualSyncConflictCount() != 0) return emptyList()
+            val out = mutableListOf<JSONObject>()
+            val cutoff = System.currentTimeMillis() - 365L * 24 * 60 * 60 * 1000
+            fun evidence(table: String, sid: String, version: Long): Boolean =
+                sql.rawQuery("SELECT 1 FROM sync_change_log WHERE table_name=? AND record_sync_id=? AND row_version=? AND uploaded=1 AND operation='UPSERT' LIMIT 1",
+                    arrayOf(table, sid, version.toString())).use { it.moveToFirst() }
+            fun member(sid: String, version: Long) = JSONObject().put("sync_id", sid).put("row_version", version)
+            sql.rawQuery("""
+                SELECT po.id,po.sync_id,po.row_version FROM purchase_order po
+                WHERE po.deleted=0 AND po.created_at>=? AND po.sync_id NOT LIKE 'shared-import-v84-%'
+                AND po.sync_id NOT LIKE 'ios-order-%' AND po.sync_id NOT LIKE 'collab-v73-order-%'
+                AND EXISTS (SELECT 1 FROM sync_change_log l WHERE l.table_name='purchase_order'
+                    AND l.record_sync_id=po.sync_id AND l.row_version=1 AND l.uploaded=1 AND l.operation='UPSERT')
+                ORDER BY po.created_at DESC,po.sync_id
+            """.trimIndent(), arrayOf(cutoff.toString())).use { orders ->
+                while (out.size < limit.coerceIn(1,20) && orders.moveToNext()) {
+                    val sid = orders.getString(1)
+                    val version = orders.getLong(2)
+                    if (sid.isBlank() || !evidence("purchase_order", sid, version)) continue
+                    val items = mutableListOf<JSONObject>()
+                    var exact = true
+                    sql.rawQuery("SELECT sync_id,row_version FROM purchase_item WHERE order_id=? AND deleted=0 ORDER BY sync_id",
+                        arrayOf(orders.getLong(0).toString())).use { lines ->
+                        while (lines.moveToNext()) {
+                            val item = lines.getString(0); val rev = lines.getLong(1)
+                            if (item.isBlank() || !evidence("purchase_item", item, rev) || items.size >= 100) {
+                                exact = false; break
+                            }
+                            items += member(item, rev)
+                        }
+                    }
+                    if (!exact || items.isEmpty()) continue
+                    val activities = mutableListOf<JSONObject>()
+                    sql.rawQuery("SELECT sync_id,row_version FROM purchase_activity WHERE order_sync_id=? AND deleted=0",
+                        arrayOf(sid)).use { rows ->
+                        while (rows.moveToNext()) {
+                            val item = rows.getString(0); val rev = rows.getLong(1)
+                            if (item.isBlank() || !evidence("purchase_activity", item, rev) || activities.isNotEmpty()) {
+                                exact = false; break
+                            }
+                            activities += member(item, rev)
+                        }
+                    }
+                    if (!exact || activities.size != 1) continue
+                    val seal = JSONObject().put("order", member(sid, version))
+                        .put("items", org.json.JSONArray(items)).put("activity", activities.single())
+                    if (com.tianxian.fruit.sync.SharedPurchaseImportBridge.sealKey(seal) !in skip)
+                        out += seal
+                }
+            }
+            sql.setTransactionSuccessful()
+            return out
+        } finally { sql.endTransaction() }
+    }
+
     fun getSyncableTableNames(): List<String> = syncableTables()
 
     fun getPendingSyncChangesExcludingTables(
@@ -6782,6 +6845,30 @@ class AppDatabase(
         }
     }
 
+    fun isSharedImportedPurchase(id: Long): Boolean =
+        com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(readableDatabase, id))
+
+    /** Conservative local veto. Server independently verifies the same date
+     * and source/target finance under book locks. This is not a cross-device lock. */
+    internal fun sharedImportTargetReady(date: String): Boolean {
+        if (runCatching { java.time.LocalDate.parse(date).toString() == date }.getOrDefault(false).not())
+            return false
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            if (getPendingSyncChangeCount() != 0 || getManualSyncConflictCount() != 0) return false
+            val protected = listOf("profit_distribution", "daily_cash_settlement", "settlement_partner", "settlement_transfer")
+                .any { table -> sql.rawQuery("SELECT 1 FROM $table WHERE deleted=0 AND date=? LIMIT 1",
+                    arrayOf(date)).use { it.moveToFirst() } } ||
+                sql.rawQuery("SELECT 1 FROM profit_settlement_batch WHERE deleted=0 AND (settlement_date=? OR (period_start<=? AND period_end>=?)) LIMIT 1",
+                    arrayOf(date,date,date)).use { it.moveToFirst() } ||
+                sql.rawQuery("SELECT 1 FROM profit_settlement_item WHERE deleted=0 AND profit_date=? LIMIT 1",
+                    arrayOf(date)).use { it.moveToFirst() }
+            sql.setTransactionSuccessful()
+            return !protected
+        } finally { sql.endTransaction() }
+    }
+
     fun updatePurchaseOrder(
         id: Long,
         date: String,
@@ -6848,6 +6935,8 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            if (com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(db, id)))
+                return false
             val now =
                 System.currentTimeMillis()
 
@@ -7003,7 +7092,7 @@ class AppDatabase(
 
     fun deletePurchaseOrder(
         id: Long
-    ) {
+    ): Boolean {
         val now = System.currentTimeMillis()
         val db = writableDatabase
         val orderSyncId = getPurchaseOrderSyncId(db, id)
@@ -7018,6 +7107,9 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            val currentSyncId = getPurchaseOrderSyncId(db, id)
+            if (currentSyncId.isBlank() || currentSyncId != orderSyncId ||
+                com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(currentSyncId)) return false
             val affectedPlanIds = mutableSetOf<Long>()
 
             if (orderSyncId.isNotBlank()) {
@@ -7120,6 +7212,7 @@ class AppDatabase(
             }
 
             db.setTransactionSuccessful()
+            return true
         } finally {
             db.endTransaction()
         }

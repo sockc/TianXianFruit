@@ -18,6 +18,7 @@ import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedPurchaseBindingPolicy
+import com.tianxian.fruit.sync.SharedPurchasePeriodPolicy
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
@@ -60,6 +61,8 @@ internal fun SimpleSharedPurchaseCard(
     val enabled = snapshot.enabled
     val dailySupported = snapshot.daily
     val ownerAllowed = snapshot.ownerAllowed
+    val periodSupported = snapshot.periodSupported
+    val importSettingsSupported = snapshot.importSettingsSupported
     val incoming = snapshot.incoming
     val outgoing = snapshot.outgoing
     var working by remember(session.token) { mutableStateOf(false) }
@@ -74,6 +77,45 @@ internal fun SimpleSharedPurchaseCard(
     }
     val preferenceKey = remember(session.baseUrl, session.username, currentBook.id) {
         "${session.baseUrl}|${session.username}|${currentBook.id}"
+    }
+    var durationDays by remember(preferenceKey) {
+        mutableIntStateOf(SharedPurchasePeriodPolicy.preferredDays(prefs.getInt("$preferenceKey:duration", 30)))
+    }
+    var importEnabled by remember(preferenceKey) { mutableStateOf(prefs.getBoolean("$preferenceKey:import", false)) }
+    var importPreference by remember(preferenceKey, session.token) { mutableStateOf<SimpleSharedPurchaseClient.ImportPreference?>(null) }
+    var settingBusy by remember(preferenceKey, session.token) { mutableStateOf(false) }
+    var settingError by remember(preferenceKey, session.token) { mutableStateOf("") }
+    val settingBook = currentBook.cloudBookId.ifBlank { currentBook.id }
+    LaunchedEffect(preferenceKey, session.token, ownerAllowed, importSettingsSupported, managementOpen) {
+        if (!ownerAllowed || !importSettingsSupported || (inlineBoard && !managementOpen)) return@LaunchedEffect
+        settingBusy = true
+        settingError = ""
+        try {
+            val result = withContext(Dispatchers.IO) { api.importPreference(settingBook) }
+            importPreference = result
+            importEnabled = result.enabled
+            prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { importPreference = null; settingError = "设置读取失败，显示上次保存的选择" }
+        finally { settingBusy = false }
+    }
+    fun setImportEnabled(value: Boolean) {
+        val prior = importPreference ?: return
+        if (settingBusy) return
+        settingBusy = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { api.setImportPreference(settingBook, value, prior.revision) }
+                importPreference = result
+                importEnabled = result.enabled
+                prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
+                settingError = ""
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                importPreference = null
+                settingError = "设置结果待核对，请重新打开管理或刷新"
+            } finally { settingBusy = false }
+        }
     }
     var recipient by remember(preferenceKey) { mutableStateOf(prefs.getString("$preferenceKey:recipient", "").orEmpty()) }
     var buyerId by remember(preferenceKey) {
@@ -132,8 +174,8 @@ internal fun SimpleSharedPurchaseCard(
                             invites.isOwnerInviteSupported(bookId)
                         DailyInviteSnapshot(true, caps.daily, owner,
                             invites.listInvitations().filter {
-                                it.purchaseDate == date && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) api.sent(bookId, date) else emptyList())
+                                it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
+                            }, if (owner) api.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview)
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -169,7 +211,8 @@ internal fun SimpleSharedPurchaseCard(
         scope.launch {
             working = true
             try {
-                withContext(Dispatchers.IO) { api.invite(currentBook.cloudBookId.ifBlank { currentBook.id }, date, recipient, buyerId) }
+                withContext(Dispatchers.IO) { api.invite(currentBook.cloudBookId.ifBlank { currentBook.id }, date, recipient, buyerId,
+                    if (periodSupported) durationDays else 1) }
                 prefs.edit().putString("$preferenceKey:recipient", recipient.trim())
                     .putLong("$preferenceKey:buyer", buyerId).apply()
                 message = "已发送邀请"
@@ -238,6 +281,50 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (ownerAllowed) {
+                if (periodSupported) {
+                    Text("共享有效期", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SharedPurchasePeriodPolicy.choices.forEach { days ->
+                            FilterChip(selected = durationDays == days, onClick = {
+                                durationDays = days
+                                prefs.edit().putInt("$preferenceKey:duration", days).apply()
+                            }, label = { Text("${days}天") }, enabled = !working)
+                        }
+                    }
+                    Text("从 $date 起至 ${SharedPurchasePeriodPolicy.end(date, durationDays)}，到期后可重新邀请。",
+                        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+                if (importSettingsSupported) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("对方采购计入本账本", style = MaterialTheme.typography.bodyMedium)
+                            Text(if (importPreference?.automaticAvailable == true)
+                                "选择将记住，关闭不删除已入账采购"
+                                else "选择将记住；自动入账功能尚未启用",
+                                style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        }
+                        Switch(checked = importEnabled, onCheckedChange = ::setImportEnabled,
+                            enabled = !settingBusy && importPreference != null)
+                    }
+                    if (settingError.isNotBlank()) Text(settingError, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                    if (snapshot.payerMappingSupported && importEnabled && sharedState != null) {
+                        val sources = sharedState.rows.filter { it.item.status == "COMPLETED" }
+                            .distinctBy { it.sourceBookId }.sortedBy { it.sourceBookId }
+                        if (sources.isEmpty()) Text("暂无可核对的对方已采购付款人",
+                            style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        sources.forEach { row ->
+                            key(preferenceKey, session.token, date, row.sourceBookId, row.invitationId) {
+                                var previewVersion by remember { mutableIntStateOf(0) }
+                                SharedPayerMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
+                                if (snapshot.productMappingSupported)
+                                    SharedProductMappingSection(api, settingBook, date, row, onSaved = { previewVersion++ })
+                                if (snapshot.importPreviewSupported)
+                                    SharedImportPreviewSection(api, settingBook, date, row, previewVersion)
+                            }
+                        }
+                    }
+                }
                 TextButton(
                     onClick = { expanded = !expanded },
                     enabled = !working
@@ -286,7 +373,8 @@ internal fun SimpleSharedPurchaseCard(
                             }
                         }
                     }
-                    Text("邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
+                    Text(if (periodSupported) "邀请一次，有效期内每日共享原采购清单。"
+                        else "邀请一次即可查看并完成这一天的原采购清单；无需认领、无需新增账号。",
                         style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     Button(
                         enabled = !working && recipient.trim().isNotBlank() && partners.any { it.id == buyerId },
@@ -303,7 +391,7 @@ internal fun SimpleSharedPurchaseCard(
                             "REJECTED" -> "已拒绝"
                             else -> "已过期"
                         }
-                        Text("${inv.username} · $state", modifier = Modifier.weight(1f),
+                        Text("${inv.username} · $state" + (if (inv.durationDays > 1) " · ${inv.durationDays}天" else ""), modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall)
                         if (inv.status in setOf("PENDING", "ACCEPTED")) {
                             TextButton(enabled = !working, onClick = {
@@ -357,7 +445,8 @@ internal fun SimpleSharedPurchaseCard(
                             }
                         }
                     }
-                    Text("${inv.bookName} · ${inv.purchaseDate}",
+                    Text("${inv.bookName} · ${inv.purchaseDate}" + (if (inv.durationDays > 1)
+                        " 至 ${SharedPurchasePeriodPolicy.end(inv.purchaseDate, inv.durationDays)}" else ""),
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") {
@@ -673,5 +762,187 @@ private fun SimpleSharedPurchaseRow(
                 color = Color.Gray, style = MaterialTheme.typography.bodySmall)
         }
         TextButton(enabled = enabled, onClick = onComplete) { Text("完成") }
+    }
+}
+
+@Composable
+private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: String,
+    date: String, source: SimpleSharedPurchaseClient.DailyRow, onSaved: () -> Unit) {
+    var data by remember { mutableStateOf<SimpleSharedPurchaseClient.PayerMappings?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var serial by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(serial) {
+        busy = true
+        try {
+            data = withContext(Dispatchers.IO) { api.payerMappings(source.invitationId, book, source.sourceBookId, date) }
+            error = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { data = null; error = e.message ?: "付款人对应关系读取失败" }
+        finally { busy = false }
+    }
+    fun save(mapping: SimpleSharedPurchaseClient.PayerMapping, target: String?) {
+        if (busy) return
+        menu = null
+        busy = true
+        scope.launch {
+            try {
+                data = withContext(Dispatchers.IO) {
+                    api.setPayerMapping(source.invitationId, book, source.sourceBookId, date, mapping, target)
+                }
+                error = ""
+                onSaved()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { data = null; error = e.message ?: "对应关系待核对，请刷新" }
+            finally { busy = false }
+        }
+    }
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("付款人对应 · ${source.sourceBookName}", modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        TextButton(onClick = { serial++ }, enabled = !busy) { Text("刷新") }
+    }
+    Text("按对方正式采购单实际付款人设置，记住对应关系；未匹配不入账。",
+        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+    if (busy && data == null) Text("读取中", style = MaterialTheme.typography.bodySmall)
+    if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error)
+    data?.let { current ->
+        if (current.unresolved > 0) Text("${current.unresolved}笔来源付款人尚未核对，请对方修正原采购单。",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        current.payers.forEach { payer ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(payer.sourceName, modifier = Modifier.weight(1f))
+                Box {
+                    TextButton(onClick = { menu = payer.sourceId }, enabled = !busy) {
+                        Text(if (payer.valid) payer.targetName ?: "未设置" else "待匹配")
+                    }
+                    DropdownMenu(expanded = menu == payer.sourceId, onDismissRequest = { menu = null }) {
+                        DropdownMenuItem(text = { Text("未设置") }, onClick = { save(payer, null) })
+                        current.targets.forEach { target ->
+                            DropdownMenuItem(text = { Text(target.name) }, onClick = { save(payer, target.syncId) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: String,
+    date: String, source: SimpleSharedPurchaseClient.DailyRow, onSaved: () -> Unit) {
+    var data by remember { mutableStateOf<SimpleSharedPurchaseClient.ProductMappings?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var serial by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(serial) {
+        busy = true
+        try {
+            data = withContext(Dispatchers.IO) { api.productMappings(source.invitationId, book, source.sourceBookId, date) }
+            error = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { data = null; error = e.message ?: "商品对应关系读取失败" }
+        finally { busy = false }
+    }
+    fun save(mapping: SimpleSharedPurchaseClient.ProductMapping, target: String?) {
+        if (busy) return
+        menu = null
+        busy = true
+        scope.launch {
+            try {
+                data = withContext(Dispatchers.IO) {
+                    api.setProductMapping(source.invitationId, book, source.sourceBookId, date, mapping, target)
+                }
+                error = ""
+                onSaved()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { data = null; error = e.message ?: "商品对应关系待核对" }
+            finally { busy = false }
+        }
+    }
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("商品对应", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { serial++ }, enabled = !busy) { Text("刷新") }
+    }
+    Text("仅首次匹配；保留原采购单位、数量与金额，不自动换算。请选择单位含义相同的本账本商品。",
+        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+    if (busy && data == null) Text("读取中", style = MaterialTheme.typography.bodySmall)
+    if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    data?.let { current ->
+        if (current.unresolved > 0) Text("${current.unresolved}项来源商品或单位未核对",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        current.products.forEach { product ->
+            val key = product.sourceId to product.unit
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${product.sourceName} · ${product.unit}", modifier = Modifier.weight(1f))
+                Box {
+                    TextButton(onClick = { menu = key }, enabled = !busy) {
+                        Text(if (product.valid) product.targetName ?: "未设置" else "待匹配")
+                    }
+                    DropdownMenu(expanded = menu == key, onDismissRequest = { menu = null }) {
+                        DropdownMenuItem(text = { Text("未设置") }, onClick = { save(product, null) })
+                        current.targets.forEach { target ->
+                            DropdownMenuItem(text = { Text(target.name) }, onClick = { save(product, target.syncId) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: String,
+    date: String, source: SimpleSharedPurchaseClient.DailyRow, version: Int) {
+    var candidates by remember { mutableStateOf<List<SimpleSharedPurchaseClient.ImportCandidate>?>(null) }
+    var serial by remember { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(version, serial) {
+        busy = true
+        try {
+            candidates = withContext(Dispatchers.IO) { api.importCandidates(source.invitationId, book, source.sourceBookId, date) }
+            error = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { candidates = null; error = e.message ?: "待入账状态读取失败" }
+        finally { busy = false }
+    }
+    fun label(status: String) = when (status) {
+        "READY_FOR_IMPORT" -> "满足预检 · 尚未入账"
+        "READY_FOR_CORRECTION" -> "原采购已修改 · 等待更正"
+        "ALREADY_IMPORTED" -> "已入账"
+        "DISABLED" -> "未开启"
+        "SETTLEMENT_PROTECTED" -> "已有结算 · 禁止自动追加"
+        "HISTORICAL_OR_UNVERIFIED" -> "历史采购或时间待核对"
+        "PAYER_UNVERIFIED", "PAYER_MAPPING_REQUIRED" -> "付款人待核对"
+        "PRODUCT_UNVERIFIED", "PRODUCT_MAPPING_REQUIRED" -> "商品待核对"
+        "ORDER_TOTAL_MISMATCH", "ORDER_NOT_FULLY_SYNCED" -> "采购明细待同步核对"
+        "SOURCE_NOT_FINALIZED" -> "等待来源设备整单同步确认"
+        "SOURCE_CHANGED_REVIEW", "SOURCE_MISSING_REVIEW" -> "来源采购已变化或删除 · 待核对"
+        "SOURCE_CHANGED_PROTECTED_REVIEW" -> "来源已变化 · 结算或开关保护"
+        "SOURCE_MEMBERSHIP_CHANGED_REVIEW" -> "采购明细身份异常 · 待核对"
+        "TARGET_CHANGED_REVIEW", "TARGET_ID_REVIEW" -> "本账本采购已变化 · 待核对"
+        "POSSIBLE_EXISTING_PURCHASE_REVIEW" -> "可能已手工入账 · 待核对"
+        else -> "待核对"
+    }
+    HorizontalDivider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("入账预检", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { serial++ }, enabled = !busy) { Text("刷新") }
+    }
+    if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    if (busy && candidates == null) Text("读取中", style = MaterialTheme.typography.bodySmall)
+    candidates?.groupBy { it.status }?.forEach { (status, items) ->
+        Text("${label(status)} · ${items.size}笔", style = MaterialTheme.typography.bodySmall,
+            color = if (status == "ALREADY_IMPORTED") Color(0xFF16834A) else Color.Gray)
     }
 }

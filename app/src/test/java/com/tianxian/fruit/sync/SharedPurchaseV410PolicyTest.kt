@@ -157,4 +157,26 @@ class SharedPurchaseV410PolicyTest {
         assertFalse(policy.boundElsewhere("B", "B"))
         assertFalse(policy.boundElsewhere(null, "B"))
     }
+
+    @Test fun periodCoversExactCalendarDaysAndRemembersAllowedDuration() {
+        val policy = SharedPurchasePeriodPolicy
+        assertEquals(30, policy.preferredDays(0))
+        assertEquals(365, policy.preferredDays(365))
+        assertTrue(policy.covers("2026-12-08", 7, "2026-12-14"))
+        assertFalse(policy.covers("2026-12-08", 7, "2026-12-15"))
+        assertFalse(policy.covers("2026-12-08", 7, "2026-12-07"))
+        assertEquals("2027-01-06", policy.end("2026-12-08", 30))
+        assertEquals("2027-12-07", policy.end("2026-12-08", 365))
+        assertFalse(policy.covers("2026-12-08", 31, "2026-12-08"))
+        assertFalse(policy.covers("invalid", 7, "2026-12-08"))
+        assertFalse(policy.covers("2026-12-08", 1, "2026-12-09"))
+    }
+
+    @Test fun importedMirrorIsReadOnlyIndependentOfSharingSettings() {
+        assertTrue(SharedPurchaseMirrorPolicy.isMirror("shared-import-v84-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("collab-v73-order-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("shared-import-v83-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror("abc-shared-import-v84-123"))
+        assertFalse(SharedPurchaseMirrorPolicy.isMirror(null))
+    }
 }

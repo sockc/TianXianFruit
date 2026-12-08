@@ -60,7 +60,12 @@ internal data class DailyInviteSnapshot(
     val daily: Boolean = false,
     val ownerAllowed: Boolean = false,
     val incoming: List<ScopedPurchaseInvitationClient.Invitation> = emptyList(),
-    val outgoing: List<SimpleSharedPurchaseClient.Sent> = emptyList()
+    val outgoing: List<SimpleSharedPurchaseClient.Sent> = emptyList(),
+    val periodSupported: Boolean = false,
+    val importSettingsSupported: Boolean = false,
+    val payerMappingSupported: Boolean = false,
+    val productMappingSupported: Boolean = false,
+    val importPreviewSupported: Boolean = false
 )
 
 private data class DailyLoad(
@@ -96,13 +101,15 @@ internal fun DailyDeliveryWarning(state: DailySharedPurchaseState) {
 
 @Composable
 internal fun rememberDailySharedPurchaseState(
-    session: CloudSession?, book: LedgerBook, date: String
+    session: CloudSession?, book: LedgerBook, date: String,
+    onImportCheck: (() -> Unit)? = null
 ): DailySharedPurchaseState {
     val context = LocalContext.current
     val state = remember(session?.baseUrl, session?.username, session?.token, book.id, book.cloudBookId, book.cloudEnabled, date) {
         DailySharedPurchaseState(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
     }
     val journal = remember(context) { SimplePurchaseJournal(context) }
+    val importHint by rememberUpdatedState(onImportCheck)
     LaunchedEffect(session?.baseUrl, session?.username, session?.token) {
         if (session != null && withContext(Dispatchers.IO) { journal.forCurrentAccount(session).isNotEmpty() }) {
             runCatching { SimplePurchaseSyncWorker.enqueue(context) }
@@ -144,6 +151,7 @@ internal fun rememberDailySharedPurchaseState(
         var lastInviteCheck = 0L
         var latestInvites = state.invitations
         var processedRefresh = -1
+        var lastImportHint = 0L
         while (true) {
             val requestedRefresh = state.refreshVersion
             val explicit = requestedRefresh != processedRefresh
@@ -160,13 +168,13 @@ internal fun rememberDailySharedPurchaseState(
                             inviteClient.isOwnerInviteSupported(bookId)
                         latestInvites = DailyInviteSnapshot(true, caps.daily, owner,
                             inviteClient.listInvitations().filter {
-                                it.purchaseDate == date && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) client.sent(bookId, date) else emptyList())
+                                it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
+                            }, if (owner) client.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview)
                         lastInviteCheck = now
                     }
                     val enabled = caps.daily
                     val rows = if (enabled) {
-                        val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled })
+                        val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled }, caps.period)
                         val parsed = client.parseDay(raw, date)
                         // Bound storage and remove expired/previous-session snapshots.
                         val edit = prefs.edit()
@@ -198,6 +206,15 @@ internal fun rememberDailySharedPurchaseState(
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
                 state.stale = false
+                val elapsed = android.os.SystemClock.elapsedRealtime()
+                if (lastCapability?.automaticImport == true && state.invitations.ownerAllowed &&
+                    state.rows.any { it.item.status == "COMPLETED" } &&
+                    (lastImportHint == 0L || elapsed - lastImportHint >= 60_000L)) {
+                    lastImportHint = elapsed
+                    // Only a hint; the normal sync worker and server preference
+                    // recheck authority and local pending changes before writes.
+                    importHint?.invoke()
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 state.stale = true
@@ -333,6 +350,7 @@ internal fun DailySharedCompleteDialog(
     }
     val unchanged = current != null && current.invitationId == row.invitationId &&
         current.sessionId == row.sessionId && current.item == row.item && current.canComplete &&
+        current.grantRevision == row.grantRevision &&
         !state.stale && row.pendingKey() !in state.pendingItems &&
         current.expiresAtMillis > System.currentTimeMillis()
     AlertDialog(
@@ -361,7 +379,7 @@ internal fun DailySharedCompleteDialog(
                         val body = SimpleSharedPurchaseClient.Completion(
                             row.sessionId, item.syncId, item.itemVersion, current?.planVersion ?: row.planVersion, item.collaborationVersion,
                             UUID.randomUUID().toString(), device, quantity, amount, weight, row.invitationId, row.sourceBookId,
-                            state.purchaseDate, state.viewerBookId)
+                            state.purchaseDate, state.viewerBookId, current?.grantRevision)
                         if (journal.save(session, body)) {
                             state.pendingItems = state.pendingItems + row.pendingKey()
                             runCatching { SimplePurchaseSyncWorker.enqueue(context) }
