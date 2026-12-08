@@ -62,7 +62,8 @@ data class PurchaseLineInput(
     val unit: String,
     val quantity: Double,
     val totalCost: Double,
-    val unitWeightJin: Double = 0.0
+    val unitWeightJin: Double = 0.0,
+    val historicalItemId: Long? = null
 )
 
 data class PurchaseOrderRecord(
@@ -7130,6 +7131,21 @@ class AppDatabase(
         try {
             if (com.tianxian.fruit.sync.SharedPurchaseMirrorPolicy.isMirror(getPurchaseOrderSyncId(db, id)))
                 return false
+            // A historical protected product may only be corrected in its
+            // original live line, with the exact original product identity.
+            // Never recreate a deleted/stopped product as a new business row.
+            val originals = getPurchaseItems(id).associateBy { it.id }
+            val protectedLines = mutableMapOf<Int,Long>()
+            val retainedIds = mutableSetOf<Long>()
+            for ((index,line) in lines.withIndex()) {
+                if (activePurchaseFruit(db,line.fruit)) continue
+                if (oldDate != date) return false
+                val original = line.historicalItemId?.let { originals[it] } ?: return false
+                if (original.fruitId != line.fruit.id || original.fruitName != line.fruit.name ||
+                    !retainedIds.add(original.id)) return false
+                protectedLines[index] = original.id
+            }
+
             val now =
                 System.currentTimeMillis()
 
@@ -7205,14 +7221,12 @@ class AppDatabase(
                         now
                     )
                 },
-                "order_id=? AND deleted=0",
-                arrayOf(
-                    id.toString()
-                )
+                "order_id=? AND deleted=0" +
+                    if (retainedIds.isEmpty()) "" else " AND id NOT IN(${retainedIds.joinToString(",") { "?" }})",
+                (listOf(id.toString()) + retainedIds.map { it.toString() }).toTypedArray()
             )
 
-            lines.forEach {
-                line ->
+            lines.forEachIndexed { index, line ->
                 val price =
                     if (
                         line.quantity >
@@ -7224,7 +7238,23 @@ class AppDatabase(
                         0.0
                     }
 
-                db.insert(
+                val retained = protectedLines[index]
+                if (retained != null) {
+                    // Leave fruit_id, fruit_name, sync_id and parent unchanged.
+                    val count = db.update("purchase_item",ContentValues().apply {
+                        put("unit",line.unit)
+                        put("quantity",line.quantity)
+                        put("total_cost",line.totalCost)
+                        put("unit_price",price)
+                        put("unit_weight_jin",line.unitWeightJin.coerceAtLeast(0.0))
+                        put("sync_status",2)
+                        put("updated_at",now)
+                    },"id=? AND order_id=? AND deleted=0",
+                        arrayOf(retained.toString(),id.toString()))
+                    if (count != 1) return false
+                    return@forEachIndexed
+                }
+                db.insertOrThrow(
                     "purchase_item",
                     null,
                     baseSyncValues().apply {

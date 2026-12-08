@@ -298,7 +298,8 @@ private data class PurchaseDraftRow(
     val buyerId: Long? = null,
     val buyerNameSnapshot: String = "",
     val priceSource: PurchasePriceSource =
-        PurchasePriceSource.TOTAL
+        PurchasePriceSource.TOTAL,
+    val historicalItemId: Long? = null
 ) {
     val isBlank: Boolean
         get() =
@@ -8308,7 +8309,8 @@ private fun PurchaseScreen(
                     totalCost = purchaseNumber(item.totalCost),
                     buyerId = detail.order.buyerId,
                     buyerNameSnapshot = detail.order.buyerName,
-                    priceSource = PurchasePriceSource.TOTAL
+                    priceSource = PurchasePriceSource.TOTAL,
+                    historicalItemId = item.id
                 )
             )
         }
@@ -8564,7 +8566,8 @@ private fun PurchaseScreen(
                         unit = r.unit,
                         quantity = r.quantity.toDouble(),
                         totalCost = r.totalCost.toDouble(),
-                        unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0
+                        unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0,
+                        historicalItemId = r.historicalItemId
                     )
                 }
             }
@@ -9323,7 +9326,8 @@ private fun PurchaseScreen(
                                                 unit = r.unit,
                                                 quantity = r.quantity.toDouble(),
                                                 totalCost = r.totalCost.toDouble(),
-                                                unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0
+                                                unitWeightJin = r.unitWeight.toDoubleOrNull() ?: 0.0,
+                                                historicalItemId = r.historicalItemId
                                             )
                                         }
                                     }
@@ -10167,7 +10171,8 @@ private fun PurchaseHistoryEditDialog(
                         unit = row.unit,
                         quantity = quantity,
                         totalCost = total,
-                        unitWeightJin = row.unitWeightJin.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        unitWeightJin = row.unitWeightJin.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                        historicalItemId = row.itemId
                     )
             }
 

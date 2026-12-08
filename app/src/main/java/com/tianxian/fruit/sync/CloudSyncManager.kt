@@ -2503,7 +2503,7 @@ class CloudSyncManager(
         val rows = snapshots.map { s ->
             val c = s.change
             val reference = refs[c.tableName to c.recordSyncId]
-            policy.Row(c.tableName,c.recordSyncId,db.sharedIsolationDate(c.tableName,c.recordSyncId),
+            PendingMasterIsolationPolicy.Row(c.tableName,c.recordSyncId,db.sharedIsolationDate(c.tableName,c.recordSyncId),
                 reference?.group,reference?.problem != null,
                 (c.tableName to c.operation) in allowed && isPendingPurchaseSnapshot(s) &&
                     (c.tableName == "purchase_plan" || reference != null))
