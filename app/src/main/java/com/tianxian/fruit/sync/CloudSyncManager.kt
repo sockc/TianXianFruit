@@ -4183,6 +4183,24 @@ class CloudSyncManager(
         SimpleSharedPurchaseClient(current).cancelCompleted(row,date,viewer,serverDeviceId(current),preview,action)
     }
 
+    /** V95 edit uses the same local clean-state and session fences as cancellation.
+     * Only authoritative ordinary pull can change the local mirror. */
+    @Synchronized
+    internal fun editCompletedSharedPurchase(
+        db: AppDatabase, current: CloudSession, viewer: String,
+        row: SimpleSharedPurchaseClient.DailyRow, date: String,
+        preview: SimpleSharedPurchaseClient.CompletedPreview, quantity: String, amount: String
+    ) {
+        check(session()==current && !closed) { "当前登录已变化" }
+        check(!atomicPurchaseJournal.has(db.ledgerId)) { "有原子采购待核对，请先同步" }
+        check(db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0) { "本账本有待同步记录，请先同步" }
+        check(db.getServerCursor()==preview.targetCursor) { "本账本云端数据已变化，请先同步再操作" }
+        check(SimplePurchaseJournal(appContext).forCurrentAccount(current).isEmpty()) { "仍有共享采购待同步，请先核对" }
+        val api=SimpleSharedPurchaseClient(current)
+        check(api.capabilities().completedEdit) { "服务器尚未开放共享采购修改" }
+        api.editCompleted(row,date,viewer,serverDeviceId(current),preview,quantity,amount)
+    }
+
     /** Reuse this account's registered cloud device identity for scoped buys. */
     internal fun simplePurchaseDeviceId(): String? =
         session()?.let { serverDeviceId(it) }
