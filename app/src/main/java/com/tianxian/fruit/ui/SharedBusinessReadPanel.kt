@@ -24,6 +24,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     var preview by remember(client,grant) { mutableStateOf<BusinessPostingPreview?>(null) }
     var effective by remember(client,grant) { mutableStateOf("") }
     var editSupported by remember(client,grant) { mutableStateOf(false) }
+    var promotionSupported by remember(client,grant) { mutableStateOf(false) }
     var working by remember(client,grant) { mutableStateOf(false) }
     var error by remember(client,grant) { mutableStateOf("") }
     val scope=rememberCoroutineScope()
@@ -37,6 +38,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         preference=null
         preview=null
         editSupported=false
+        promotionSupported=false
         error=""
         scope.launch {
             try {
@@ -52,13 +54,14 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                         check(v.rows.map{it.id to it.version}.toSet()==dayData.rows.map{it.id to it.version}.toSet())
                         p to v
                     } else null
-                    Triple(dayData,mapData,plan) to (grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported())
+                    Triple(dayData,mapData,plan) to Pair(grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported(),client.isolatedPromotionSupported())
                 }
                 report=result.first.first
                 mappings=result.first.second
                 preference=result.first.third?.first
                 preview=result.first.third?.second
-                editSupported=result.second
+                editSupported=result.second.first
+                promotionSupported=result.second.second
                 effective=preference?.effectiveDay.orEmpty()
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) {
@@ -68,7 +71,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     }
     TextButton(enabled=enabled && !working,onClick={
         expanded=!expanded
-        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;editSupported=false;error=""}
+        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;editSupported=false;promotionSupported=false;error=""}
     }) { Text(if(expanded) "收起共享营业" else "查看营业及映射") }
     if(expanded) {
         OutlinedTextField(value=day,onValueChange={day=it.take(10);report=null;preview=null;error=""},
@@ -90,12 +93,16 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                     SharedOriginalEditor(client,grant,day,row,enabled && !working,onChanged={read()})
                 }
             }
+            if(promotionSupported) data.rows.mapNotNull { it.targetStoreId }.distinct().forEach { target ->
+                val name=mappings?.targets?.get("LOCATION")?.singleOrNull{it.id==target}?.name ?: target
+                key(day,target) { SharedOwnPositionPanel(client,day,target,name,enabled && !working,onChanged={read()}) }
+            }
             if(data.blocked>0) Text("${data.blocked} 条记录需核对，未显示",
                 color=MaterialTheme.colorScheme.error)
         }
         preference?.let { pref ->
             HorizontalDivider()
-            Text("自动入账预设（尚不执行入账）",style=MaterialTheme.typography.titleSmall)
+            Text(if(promotionSupported) "自动入账设置（隔离测试）" else "自动入账预设（尚不执行入账）",style=MaterialTheme.typography.titleSmall)
             Text(if(pref.enabled) "预设已开启" else "预设已关闭")
             OutlinedTextField(value=effective,onValueChange={effective=it.take(10)},
                 enabled=enabled && !working,label={Text("生效日期")},singleLine=true)
@@ -130,7 +137,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                 }
                 if(p.blocked>0) Text("${p.blocked} 条原始记录未通过读取校验")
             }
-            Text("仅保存接收方设置；不产生营业额，不修改结算。",style=MaterialTheme.typography.bodySmall)
+            Text(if(promotionSupported) "设置保存后由后台同步执行；实际金额以位置入账核对为准。" else "仅保存接收方设置；不产生营业额，不修改结算。",style=MaterialTheme.typography.bodySmall)
         }
         mappings?.let { data ->
             HorizontalDivider()
