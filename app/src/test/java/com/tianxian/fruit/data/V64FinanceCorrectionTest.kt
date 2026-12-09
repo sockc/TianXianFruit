@@ -32,4 +32,13 @@ class V64FinanceCorrectionTest {
         assertTrue(state.isInvalidated("settlement_transfer","old",4))
         assertFalse(state.isInvalidated("settlement_transfer","old",3))
     }
+    @Test fun exactCorrectedPlanReadbackRequired() {
+        assertTrue(state.matchesReadback(listOf(current),listOf(old)))
+        assertTrue(state.matchesReadback(listOf(current),emptyList()))
+        assertFalse(state.matchesReadback(emptyList(),listOf(old)))
+        assertFalse(state.matchesReadback(listOf(current.copy(version=2)),listOf(old)))
+        assertFalse(state.matchesReadback(listOf(current,old),emptyList()))
+        assertFalse(state.matchesReadback(listOf(current),listOf(old.copy(version=3))))
+        assertFalse(state.matchesReadback(listOf(current,current),listOf(old)))
+    }
 }
