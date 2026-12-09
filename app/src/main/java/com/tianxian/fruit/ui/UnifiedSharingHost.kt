@@ -1,6 +1,7 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -92,10 +93,12 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
         text={
             Column(Modifier.fillMaxWidth().heightIn(max=530.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Row { TextButton(onClick={module=null}) {Text("全部")}
-                    SharingModule.entries.forEach { m -> TextButton(onClick={module=m}) {Text(m.label())} } }
+                if(initialModule==null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton(onClick={module=null}) {Text("全部")}
+                    SharingModule.entries.forEach { m -> TextButton(onClick={module=m}) {Text(m.label())} }
+                }
                 Text(if(module==null) "全部模块" else "${module?.label()}共享")
-                Row {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
                     TextButton(onClick={direction="OUT"}) {Text("我共享的")}
                     TextButton(onClick={direction="IN"}) {Text("我接收的")}
                     TextButton(onClick={direction="PENDING"}) {Text("待授权")}
@@ -110,7 +113,7 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                     people.forEach { other ->
                         val member=data.members.singleOrNull { it.other(client.book)==other }
                         val rows=data.grants.filter { it.other(client.book)==other }
-                        val pending=member?.state=="INVITED" && member.inviter!=client.book
+                        val pending=member!=null && member.state=="INVITED" && member.inviter!=client.book
                         val shown=rows.filter { (module==null || it.module==module) && when(direction) {
                             "OUT"->it.source==client.book
                             "IN"->it.recipient==client.book && it.state in setOf("OFFERED","ACTIVE")
