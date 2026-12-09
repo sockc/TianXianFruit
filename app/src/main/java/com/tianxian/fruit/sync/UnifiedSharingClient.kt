@@ -154,6 +154,14 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         request("POST","$prefix/decision",scope(grant.source,grant.recipient,grant.module,grant.revision)
             .put("action",action))
     }
+    fun historicalBusinessSupported(day:String,serverDay:String):Boolean {
+        val age=java.time.temporal.ChronoUnit.DAYS.between(
+            java.time.LocalDate.parse(day),java.time.LocalDate.parse(serverDay))
+        if(age !in 1L..366L)return false
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_historical_lifecycle_v101")
+    }
+
     fun directBusinessCapabilities():Pair<Boolean,Boolean> {
         val c=request("GET","$prefix/capabilities")
         val read=c.optInt("version")==2 && c.optBoolean("business_data") && c.optBoolean("business_direct_access_v101")
