@@ -36,6 +36,13 @@ data class V64FinanceCorrection(
             active.none { it.key == (table to id) && it.date == date }
     }
 
+    // Authoritative corrected-day identities must be fully read back before
+    // the sync cursor advances. Other dates retain their original sync path.
+    fun matchesReadback(live: List<V64FinanceIdentity>, retainedTombstones: List<V64FinanceIdentity>): Boolean =
+        valid && live.size == live.distinctBy { it.key }.size &&
+            live.toSet() == active.toSet() &&
+            retainedTombstones.all { it in invalidated }
+
     fun isInvalidated(table: String, id: String, version: Long): Boolean =
         invalidated.any { it.key == (table to id) && it.version == version }
 
