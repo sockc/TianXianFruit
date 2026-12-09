@@ -22601,7 +22601,7 @@ private fun AboutAppContent(
                 )
 
                 Text(
-                    "当前云同步服务需要 TianXian Sync Server V1.0.11-Lucky。",
+                    "共享营业历史修改需配套 V101 服务端及已授权设备。实际服务器版本以连接状态为准。",
                     style =
                         MaterialTheme
                             .typography
