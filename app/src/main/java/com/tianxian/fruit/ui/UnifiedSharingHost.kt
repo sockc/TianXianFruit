@@ -168,7 +168,9 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                                     TextButton(onClick={perform{client.decide(g,"ACCEPT")}}) {Text("接受")}
                                     TextButton(onClick={perform{client.decide(g,"DECLINE")}}) {Text("拒绝")}
                                 } else if(g.state=="ACTIVE") {
-                                    Text("入账、映射及业务数据暂未开放",style=MaterialTheme.typography.bodySmall)
+                                    if(g.module==SharingModule.BUSINESS) {
+                                        SharedBusinessReadPanel(client,g,java.time.LocalDate.now().toString(),!busy)
+                                    } else Text("入账、映射及业务数据暂未开放",style=MaterialTheme.typography.bodySmall)
                                     TextButton(onClick={confirm("停止接收该模块共享？"){client.decide(g,"LEAVE")}}) {Text("停止接收")}
                                 }
                             }
