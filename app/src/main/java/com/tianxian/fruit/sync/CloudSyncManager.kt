@@ -2894,7 +2894,7 @@ class CloudSyncManager(
 
         if(cloudBook.role=="OWNER" && cloudBook.ownerUsername==current.username &&
             cloudBook.id==book.id && book.cloudEnabled && book.cloudBookId==book.id &&
-            book.name.startsWith("iOS_TEST_") && cloudBook.name.startsWith("iOS_TEST_")) {
+            !V69ReadOnlyPolicy.isDedicated(book.name) && !V69ReadOnlyPolicy.isDedicated(cloudBook.name)) {
             if(reconcileSharedFenceSnapshot(current,book,db))changedTables.add("store_daily_record")
         }
 
@@ -3318,8 +3318,8 @@ class CloudSyncManager(
             if (expectedAutoKey != null && expectedRecoveryScope == null && scheduleSharedImport &&
                 !permissionChanged && blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
                 cloudBook.role == "OWNER" && cloudBook.id == book.id && cloudBook.id == book.cloudBookId &&
-                cloudBook.ownerUsername == current.username && book.name.startsWith("iOS_TEST_") &&
-                cloudBook.name.startsWith("iOS_TEST_") && db.getPendingSyncChangeCount() == 0 &&
+                cloudBook.ownerUsername == current.username && !V69ReadOnlyPolicy.isDedicated(book.name) &&
+                !V69ReadOnlyPolicy.isDedicated(cloudBook.name) && db.getPendingSyncChangeCount() == 0 &&
                 db.getSyncConflictCount() == 0 && !atomicPurchaseJournal.has(book.id)) {
                 businessBackgroundNote = runBusinessBackgroundPage(current,book,db)
             }
@@ -3537,8 +3537,8 @@ class CloudSyncManager(
     private fun runBusinessBackgroundPage(current:CloudSession,book:LedgerBook,db:AppDatabase):String {
         fun live() = !closed && session()==current &&
             ledgerManager.getBook(book.id)?.let {
-                it.permission=="OWNER" && it.cloudBookId==book.cloudBookId &&
-                    it.name.startsWith("iOS_TEST_")
+                it.permission=="OWNER" && it.cloudEnabled && it.id==book.id && it.cloudBookId==book.id &&
+                    !V69ReadOnlyPolicy.isDedicated(it.name)
             }==true && db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0
         if (!live()) return ""
         val scope=importRecoveryScope(current,book.id)
@@ -3552,7 +3552,7 @@ class CloudSyncManager(
         }
         return try {
             val client=UnifiedSharingClient(current,book.cloudBookId)
-            val day=client.backgroundAdmission(ledgerManager.deviceId)
+            val day=client.backgroundAdmission(serverDeviceId(current))
             if(day==null) {
                 businessBackgroundCursor.remove(scope)
                 ""
@@ -3560,7 +3560,7 @@ class CloudSyncManager(
                 ""
             } else {
                 val after=businessBackgroundCursor[scope]?.takeIf { it.day==day }?.after.orEmpty()
-                val page=client.backgroundPage(ledgerManager.deviceId,day,after)
+                val page=client.backgroundPage(serverDeviceId(current),day,after)
                 if (page.nextStore==null) businessBackgroundCursor.remove(scope)
                 else businessBackgroundCursor[scope]=BusinessBackgroundCursor(day,page.nextStore)
                 if(page.held>0) "共享营业有 ${page.held} 个位置待核对，其他记录独立同步"
@@ -3812,8 +3812,8 @@ class CloudSyncManager(
         repeat(10){
             check(!closed && session()==current && importRecoveryScope(current,book.id)==scope &&
                 ledgerManager.getBook(book.id)?.let{it.cloudEnabled && it.permission=="OWNER" &&
-                    it.cloudBookId==book.id && it.name.startsWith("iOS_TEST_")}==true) { "共享保护核对时账号或账本已变化" }
-            val page=client.fenceSnapshot(ledgerManager.deviceId,after)
+                    it.cloudBookId==book.id && !V69ReadOnlyPolicy.isDedicated(it.name)}==true) { "共享保护核对时账号或账本已变化" }
+            val page=client.fenceSnapshot(serverDeviceId(current),after)
             if(page==null){
                 // Old V95/disabled endpoint: no inferred releases and no cursor changes.
                 check(after.isEmpty()) { "共享保护清单暂不可用" }
@@ -4351,6 +4351,12 @@ class CloudSyncManager(
     /** Reuse this account's registered cloud device identity for scoped buys. */
     internal fun simplePurchaseDeviceId(): String? =
         session()?.let { serverDeviceId(it) }
+
+    internal fun unifiedSharingDeviceId(client:UnifiedSharingClient):String {
+        val current=requireSession()
+        check(client.sameSession(current)) { "共享操作登录身份已变化" }
+        return serverDeviceId(current)
+    }
 
     private fun serverDeviceId(
         session: CloudSession
