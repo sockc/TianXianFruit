@@ -28,7 +28,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
     onRequestLeave:((()->Unit)->Unit)) {
     val client=remember(session,book.id,book.cloudBookId,book.permission,book.name,book.cloudEnabled) {
         if(session==null || !book.cloudEnabled || book.permission!="OWNER" ||
-            !book.name.startsWith("iOS_TEST_") || book.id!=book.cloudBookId) null
+            V69ReadOnlyPolicy.isDedicated(book.name) || book.id!=book.cloudBookId) null
         else runCatching { UnifiedSharingClient(session,book.cloudBookId) }.getOrNull()
     } ?: return
     val context=LocalContext.current.applicationContext
@@ -44,7 +44,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
         val selected=runtime.ledgerManager.currentBook()
         return client.sameSession(runtime.cloud.session()) && selected.cloudEnabled &&
             selected.permission=="OWNER" && selected.id==client.book &&
-            selected.cloudBookId==client.book && selected.name.startsWith("iOS_TEST_")
+            selected.cloudBookId==client.book && !V69ReadOnlyPolicy.isDedicated(selected.name)
     }
     LaunchedEffect(client,day,dataVersion,expanded,reload,action!=null) {
         if(!expanded || action!=null) return@LaunchedEffect
@@ -52,8 +52,8 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
         try {
             val next=withContext(Dispatchers.IO) {
                 check(stillActive())
-                check(client.isolatedPromotionSupported()) { "当前服务器未开启共享营业入账核对" }
-                val device=runtime.ledgerManager.deviceId
+                check(client.formalBusinessSupported() || (book.name.startsWith("iOS_TEST_") && client.isolatedPromotionSupported())) { "当前服务器未开启共享营业入账核对" }
+                val device=runtime.cloud.unifiedSharingDeviceId(client)
                 check(client.backgroundAdmission(device)==day) { "仅支持服务器当前营业日的入账核对" }
                 val center=client.center()
                 val grants=center.grants.filter {
