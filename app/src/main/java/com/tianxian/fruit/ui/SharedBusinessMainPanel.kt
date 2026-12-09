@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 
 private data class MainSharedSource(val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String)
 private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?,
-    val sources:List<MainSharedSource>)
+    val sources:List<MainSharedSource>,val pending:List<String> = emptyList())
 private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null,val ownLifecycle:Boolean=false,val overnight:Boolean=false,val originalOvernight:Boolean=false)
 private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean,val overnightSupported:Boolean,val outgoingPositions:List<MainSharedPosition>)
 
@@ -25,7 +25,7 @@ private data class MainSharedReport(val positions:List<MainSharedPosition>,val u
  * them to todayRecords, derive a new sale, or silently alter a receipt draft. */
 @Composable
 internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:LedgerBook,day:String,dataVersion:Int,
-    onRequestLeave:((()->Unit)->Unit)) {
+    onRequestLeave:((()->Unit)->Unit),focusStore:String?=null,focusDelete:Boolean=false) {
     val client=remember(session,book.id,book.cloudBookId,book.permission,book.name,book.cloudEnabled) {
         if(session==null || !book.cloudEnabled || book.permission!="OWNER" ||
             V69ReadOnlyPolicy.isDedicated(book.name) || book.id!=book.cloudBookId) null
@@ -33,13 +33,14 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
     } ?: return
     val context=LocalContext.current.applicationContext
     val runtime=remember(context){SharedImportRecoveryRuntime.get(context)}
-    var expanded by remember(client,day){mutableStateOf(false)}
+    var expanded by remember(client,day,focusStore){mutableStateOf(focusStore!=null)}
     var reload by remember(client,day){mutableIntStateOf(0)}
     var report by remember(client,day,dataVersion){mutableStateOf<MainSharedReport?>(null)}
     var error by remember(client,day,dataVersion){mutableStateOf("")}
     var busy by remember(client,day,dataVersion){mutableStateOf(false)}
     var action by remember(client,day){mutableStateOf<MainSharedAction?>(null)}
     var actionBusy by remember(client,day){mutableStateOf(false)}
+    var focusedOpened by remember(client,day,focusStore){mutableStateOf(false)}
     fun stillActive():Boolean {
         val selected=runtime.ledgerManager.currentBook()
         return client.sameSession(runtime.cloud.session()) && selected.cloudEnabled &&
@@ -54,7 +55,8 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 check(stillActive())
                 check(client.formalBusinessSupported() || (book.name.startsWith("iOS_TEST_") && client.isolatedPromotionSupported())) { "当前服务器未开启共享营业入账核对" }
                 val device=runtime.cloud.unifiedSharingDeviceId(client)
-                check(client.backgroundAdmission(device)==day) { "仅支持服务器当前营业日的入账核对" }
+                val serverDay=client.backgroundAdmission(device) ?: error("当前设备未获共享营业准入")
+                check(serverDay==day || client.historicalLifecycleSupported(day,serverDay)) { "历史营业暂未开放修改；记录日期 $day，服务器当天 $serverDay" }
                 val center=client.center()
                 val grants=center.grants.filter {
                     it.recipient==client.book && it.module==SharingModule.BUSINESS && it.state=="ACTIVE"
@@ -62,13 +64,15 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 check(grants.size<=12) { "共享成员较多，请在共享管理中逐个核对" }
                 val targets=linkedMapOf<String,String>()
                 val sourceRows=linkedMapOf<String,MutableList<MainSharedSource>>()
+                val pending=linkedMapOf<String,MutableList<String>>()
                 var unresolved=0
                 for(g in grants) {
                     check(stillActive())
                     val rows=client.businessDay(g,day)
                     unresolved+=rows.blocked
                     unresolved+=rows.rows.count{!it.mapped || it.targetStoreId==null}
-                    val mapped=rows.rows.filter{it.mapped}.mapNotNull{it.targetStoreId}.distinct()
+                    val posting=client.postingPreview(g,day).rows.associateBy{it.id}
+                    val mapped=rows.rows.filter{it.mapped && (focusStore==null || it.targetStoreId==focusStore)}.mapNotNull{it.targetStoreId}.distinct()
                     if(mapped.isEmpty()) continue
                     val names=client.businessMappings(g).targets.getValue("LOCATION").associate{it.id to it.name}
                     for(id in mapped) {
@@ -76,16 +80,24 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         check(targets[id]==null || targets[id]==name) { "位置资料已变化，请刷新" }
                         targets[id]=name
                     }
-                    rows.rows.filter{it.mapped}.forEach{row->
+                    rows.rows.filter{it.mapped && (focusStore==null || it.targetStoreId==focusStore)}.forEach{row->
                         val id=row.targetStoreId ?: return@forEach
-                        sourceRows.getOrPut(id){mutableListOf()}.add(
-                            MainSharedSource(g,row,center.labels[g.source] ?: "共享账本 …"+g.source.takeLast(8)))
+                        val proof=posting[row.id]?.takeIf{it.version==row.version}
+                        // Mapping alone is not a posting receipt. A stale preview is not authorization.
+                        if(proof!=null && "ALREADY_BOUND" in proof.reasons) {
+                            sourceRows.getOrPut(id){mutableListOf()}.add(
+                                MainSharedSource(g,row,center.labels[g.source] ?: "共享账本 …"+g.source.takeLast(8)))
+                        } else {
+                            val reasons=proof?.reasons.orEmpty().map{client.postingReason(it)}
+                            pending.getOrPut(id){mutableListOf()}.add(row.store+" "+row.revenue+" · 尚未入账"+
+                                if(reasons.isEmpty()) "，等待同步" else "："+reasons.joinToString("、"))
+                        }
                     }
                     check(targets.size<=24) { "共享位置较多，请在共享管理中逐个核对" }
                 }
                 val editSupported=grants.any{it.access==SharingAccess.EDIT} && client.isolatedSharedEditSupported()
                 val ownLifecycleSupported=client.isolatedOwnLifecycleSupported()
-                val overnightSupported=client.isolatedOvernightEditSupported()
+                val overnightSupported=serverDay==day && client.isolatedOvernightEditSupported()
                 val outgoingGrants=center.grants.filter{
                     it.source==client.book && it.module==SharingModule.BUSINESS && it.state=="ACTIVE"
                 }
@@ -93,7 +105,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 // Local position is only an identity hint, not evidence of posting.
                 // The V100 read checks the exact source receipt and current row version.
                 val outgoing=if((ownerEditSupported || overnightSupported) && outgoingGrants.isNotEmpty())
-                    db.getDailyRecords(day).filter{!db.isV96SharedBusinessProtected(it.id)}.mapNotNull{record->
+                    db.getDailyRecords(day).filter{!db.isV96SharedBusinessProtected(it.id) && (focusStore==null || db.getStoreSyncId(it.storeId)==focusStore)}.mapNotNull{record->
                         db.getStoreSyncId(record.storeId).takeIf{it.isNotBlank()}?.let{store->
                             val id=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
                             val candidates=if(ownerEditSupported) outgoingGrants.map{g->
@@ -105,19 +117,32 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                     }.distinctBy{it.id} else emptyList()
                 MainSharedReport(targets.entries.sortedBy{it.value}.map { (id,name) ->
                     check(stillActive())
-                    val summary=try { client.readOwnSummary(day,id,device) }
+                    val summary=if(sourceRows[id].isNullOrEmpty()) null else try { client.readOwnSummary(day,id,device) }
                     catch(e:CancellationException){throw e}
                     catch(_:Exception){null}
                     if(summary!=null){
                         check(stillActive())
                         db.rememberV96SharedPosition(client.book,day,id,summary.version)
                     }
-                    MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
+                    MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id},pending[id].orEmpty())
                 },unresolved,editSupported,ownLifecycleSupported,overnightSupported,outgoing)
             }
-            if(stillActive()) report=next
+            if(stillActive()) {
+                report=next
+                if(focusStore!=null && !focusedOpened){
+                    focusedOpened=true
+                    val p=next.positions.singleOrNull{it.id==focusStore}
+                    val summary=p?.summary
+                    val source=p?.sources?.singleOrNull()?.takeIf{it.grant.access==SharingAccess.EDIT && next.editSupported}
+                    // A pure shared position with exactly one editable source needs no extra selection.
+                    if(p!=null && summary!=null && !summary.hasOwn && summary.current && source!=null && p.pending.isEmpty())
+                        action=MainSharedAction(p,source)
+                    else if(p!=null && summary!=null && summary.hasOwn && summary.current && next.ownLifecycleSupported && !focusDelete)
+                        action=MainSharedAction(p,ownLifecycle=true)
+                }
+            }
         } catch(e:CancellationException){throw e}
-        catch(_:Exception){error="共享入账暂不能核对，请确认当前营业日、服务器能力及网络后刷新"}
+        catch(e:Exception){error=if(e is IllegalStateException && e.message?.startsWith("历史营业暂未开放")==true) e.message.orEmpty() else "共享入账暂不能核对，请确认服务器能力及网络后刷新"}
         finally{busy=false}
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
@@ -134,8 +159,10 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 key(p.id){
                     val s=p.summary
                     Text(p.name,style=MaterialTheme.typography.titleSmall)
-                    if(s==null)Text("尚未入账、记录受保护或读取失败",style=MaterialTheme.typography.bodySmall)
-                    else{
+                    p.pending.forEach{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+                    if(s==null && p.sources.isNotEmpty())Text("已入账，但分项核对失败；不能修改汇总",style=MaterialTheme.typography.bodySmall)
+                    else if(s==null)Text("尚无已入账共享营业",style=MaterialTheme.typography.bodySmall)
+                    if(s!=null){
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                             Text("本人 ${s.own}",style=MaterialTheme.typography.bodySmall)
                             Text("共享 ${s.shared}",style=MaterialTheme.typography.bodySmall)
@@ -158,7 +185,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                             }){Text("修正本人凌晨收款")}
                         }
                     }
-                    if(r.editSupported && p.sources.any{it.grant.access==SharingAccess.EDIT}) {
+                    if(s!=null && s.current && r.editSupported && p.sources.any{it.grant.access==SharingAccess.EDIT}) {
                         p.sources.filter{it.grant.access==SharingAccess.EDIT}.forEach{source->
                             TextButton(enabled=!busy && action==null,onClick={
                                 onRequestLeave { if(stillActive()) action=MainSharedAction(p,source) }
@@ -198,7 +225,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
             }
             AlertDialog(
                 onDismissRequest={if(!actionBusy)close()},
-                title={Text(chosen.position.name+" · "+when{chosen.overnight->"凌晨收款";chosen.ownLifecycle->"本人营业";chosen.source==null->"新增本人营业";else->"原始共享营业"})},
+                title={Text(day+" · "+chosen.position.name+" · "+when{chosen.overnight->"凌晨收款";chosen.ownLifecycle->"本人营业";chosen.source==null->"新增本人营业";else->"原始共享营业"})},
                 text={
                     Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState())){
                         val source=chosen.source
@@ -216,7 +243,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         }else{
                             Text((if(source.grant.source==client.book)"接收方：" else "来源：")+source.label+" · "+source.row.store,style=MaterialTheme.typography.bodySmall)
                             SharedOriginalEditor(client,source.grant,day,source.row,true,
-                                onChanged=close,onBusyChange={actionBusy=it})
+                                onChanged=close,onBusyChange={actionBusy=it},startDelete=focusDelete)
                         }
                     }
                 },
