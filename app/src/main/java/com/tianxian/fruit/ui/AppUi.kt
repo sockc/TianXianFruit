@@ -11220,6 +11220,12 @@ private fun SessionScreen(
     var isError by remember { mutableStateOf(false) }
     var deleteRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     var sharedRecordAction by remember(db,currentBook.id) { mutableStateOf<Pair<StoreDailyRecord,Boolean>?>(null) }
+    var directSharedAction by remember(db,currentBook.id,workDate,cloudSyncManager.session()?.token) {
+        mutableStateOf<Pair<DailySharedBusinessEntry,Boolean>?>(null)
+    }
+    var sharedRefresh by remember(db,currentBook.id) { mutableIntStateOf(0) }
+    val dailySharedBusiness = rememberDailySharedBusinessState(
+        cloudSyncManager.session(),currentBook,workDate,dataVersion,sharedRefresh)
     var pendingBusinessSupplement by remember(date) {
         mutableStateOf<BusinessPaymentSupplement?>(null)
     }
@@ -12014,6 +12020,18 @@ private fun SessionScreen(
     val businessWeatherStores =
         if (actualBusinessWeatherStores.isNotEmpty()) actualBusinessWeatherStores
         else listOfNotNull(businessWeatherStore)
+    val localBusinessIdentities = remember(db,todayRecords,dataVersion) {
+        todayRecords.associate { it.id to db.businessRecordSyncIdentity(it.id) }
+    }
+    val sharedByReference = dailySharedBusiness.rows.filter { it.row.referenceRecordId!=null }
+        .groupBy { it.row.referenceRecordId }
+    val externalBusinessRows = dailySharedBusiness.rows.filter { entry ->
+        val reference=entry.row.referenceRecordId
+        reference==null || reference !in localBusinessIdentities.values
+    }
+    val businessLocationNames = remember(db,stores,dataVersion) {
+        stores.mapNotNull { store -> db.getStoreSyncId(store.id).takeIf { it.isNotBlank() }?.let { it to store.name } }.toMap()
+    }
     val orderedTodayRecords = remember(todayRecords, editingRecordId) {
         val editId = editingRecordId
         if (editId == null) todayRecords
@@ -12147,7 +12165,7 @@ private fun SessionScreen(
             }
         }
 
-        if (todayRecords.isNotEmpty()) {
+        if (todayRecords.isNotEmpty() || externalBusinessRows.isNotEmpty() || dailySharedBusiness.error) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("当天营业记录", fontWeight = FontWeight.Bold,
@@ -12156,14 +12174,54 @@ private fun SessionScreen(
                     val positionCount = todayRecords.map { row ->
                         if (row.storeId > 0L) "id:${row.storeId}" else "name:${row.storeName}"
                     }.distinct().size
-                    if (positionCount > 1) {
-                        Text("当日合计 ${money(todayRecords.sumOf { it.revenue })}",
+                    if (positionCount > 1 || externalBusinessRows.isNotEmpty()) {
+                        Text((if(externalBusinessRows.isNotEmpty()) "账目合计 " else "当日合计 ") + money(todayRecords.sumOf { it.revenue }),
                             color = BrandGreen, fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
 
+            if(dailySharedBusiness.error) item {
+                Text("部分共享记录未能刷新",style=MaterialTheme.typography.bodySmall,
+                    color=MaterialTheme.colorScheme.error)
+            }
+            items(externalBusinessRows,key={ "business_source_${it.grant.source}_${it.row.id}" }) { entry ->
+                val row=entry.row
+                Card(
+                    modifier=Modifier.fillMaxWidth().combinedClickable(
+                        onClick={onRequestLeave{
+                            protectHistoricalAction(entry.day,"修改 ${entry.day} · ${row.store} 营业记录"){
+                                directSharedAction=entry to false
+                            }
+                        }},
+                        onLongClick={
+                            if(entry.grant.access==com.tianxian.fruit.sync.SharingAccess.EDIT)
+                                onRequestLeave{protectHistoricalAction(entry.day,"删除 ${entry.day} · ${row.store} 营业记录"){
+                                    directSharedAction=entry to true
+                                }}
+                        }
+                    ),
+                    colors=CardDefaults.cardColors(containerColor=Color(0xFFF7F7F8))
+                ){
+                    Column(Modifier.padding(horizontal=12.dp,vertical=9.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Text(row.targetStoreId?.let{businessLocationNames[it]}?:row.store,
+                                modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,maxLines=1)
+                            Text("营业额 "+money(row.revenue.toDouble()),color=BrandGreen,fontWeight=FontWeight.SemiBold)
+                        }
+                        val referenceLabel=when{
+                            row.referenceRecordId!=null->"引用待本机同步"
+                            entry.referenceEnabled==true->"引用待同步"
+                            entry.referenceEnabled==false->"未引用结算"
+                            else->"引用状态待确认"
+                        }
+                        Text("共享 · "+entry.label+" · "+referenceLabel+
+                            if(entry.grant.access==com.tianxian.fruit.sync.SharingAccess.VIEW) " · 仅查看" else "",
+                            style=MaterialTheme.typography.bodySmall,color=Color.DarkGray)
+                    }
+                }
+            }
             items(
                 orderedTodayRecords,
                 key = {
@@ -12247,6 +12305,12 @@ private fun SessionScreen(
                                 fontWeight =
                                     FontWeight.SemiBold
                             )
+                        }
+
+                        val references=sharedByReference[localBusinessIdentities[record.id]].orEmpty()
+                        if(references.isNotEmpty()){
+                            Text("共享 · "+references.map{it.label}.distinct().joinToString("、"),
+                                style=MaterialTheme.typography.bodySmall,color=Color.DarkGray)
                         }
 
                         val receiptSummary =
@@ -13106,6 +13170,18 @@ private fun SessionScreen(
         }
     }
 
+    directSharedAction?.let { (entry,deleting) ->
+        val sharedClient=dailySharedBusiness.client
+        val stillGranted=dailySharedBusiness.rows.any{it.grant==entry.grant && it.row.id==entry.row.id}
+        if(sharedClient!=null && stillGranted){
+            DirectSharedBusinessDialog(sharedClient,entry,deleting,onClose={
+                directSharedAction=null
+                sharedRefresh++
+            })
+        }else{
+            LaunchedEffect(entry){directSharedAction=null}
+        }
+    }
     sharedRecordAction?.let { (r,deleting) ->
         SharedBusinessRecordDialog(cloudSyncManager.session(),currentBook,r.date,
             db.getStoreSyncId(r.storeId),r.storeName,deleting,onClose={sharedRecordAction=null})
