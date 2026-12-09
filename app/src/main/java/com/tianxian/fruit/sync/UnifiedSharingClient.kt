@@ -440,6 +440,99 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         return result.getLong("row_version").also{require(it==old.version+1)}
     }
 
+    // RC17G: exact owner-only natural / following-morning source workflow.
+    internal data class OvernightCollector(val id:String,val name:String,val naturalRevision:Long,
+        val previousRevision:Long,val followingRevision:Long,val natural:List<String>,
+        val previous:List<String>,val deduct:List<Boolean>,val following:List<String>,val recorded:List<Boolean>)
+    internal data class OvernightSnapshot(val version:Long,val own:String,val shared:String,
+        val linkedCount:Int,val collectors:List<OvernightCollector>,val source:Boolean)
+    private val overnightChannels=listOf("wechat","alipay","cash")
+    fun isolatedOvernightEditSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_isolated_own_overnight_edit") && !c.optBoolean("business_posting")
+    }
+    private fun overnightScope(day:String,store:String,device:String,source:Boolean):JSONObject =
+        ownScope(day,store,device).apply{if(source){remove("recipient");put("source",book)}}
+    private fun overnightPath(source:Boolean,action:String)=
+        "$prefix/business/isolated-"+(if(source)"source" else "own")+"-overnight-"+action
+    private fun verifyOvernightScope(j:JSONObject,day:String,store:String,source:Boolean) {
+        require(j.getBoolean("isolated_only") && canonical(j.getString(if(source)"source" else "recipient"))==book &&
+            j.getString("day")==day && j.getString("target_store")==store)
+    }
+    private fun readOvernightAmounts(j:JSONObject):List<String> =
+        overnightChannels.map{j.getString(it).also{v->checkedEditMoney(v)}}
+    private fun overnightNet(n:List<String>,p:List<String>,deduct:List<Boolean>,f:List<String>):List<java.math.BigDecimal> {
+        require(n.size==3 && p.size==3 && deduct.size==3 && f.size==3)
+        return (0..2).map{i->(checkedEditMoney(n[i])-(if(deduct[i])checkedEditMoney(p[i])else java.math.BigDecimal.ZERO)+checkedEditMoney(f[i]))
+            .also{require(it.signum()>=0);checkedEditMoney(it.setScale(2).toPlainString())}}
+    }
+    private fun netTotal(v:List<java.math.BigDecimal>)=v.fold(java.math.BigDecimal.ZERO){a,b->a+b}
+    fun readOvernightEdit(day:String,store:String,device:String,source:Boolean,expected:SharedOwnSummary?):OvernightSnapshot {
+        require(source==(expected==null) && (expected==null || expected.hasOwn && expected.current))
+        val j=request("POST",overnightPath(source,"read"),overnightScope(day,store,device,source))
+        verifyOvernightScope(j,day,store,source)
+        val version=j.getLong("target_version").also{require(it>0)}
+        val own=j.getString("own_revenue").also{checkedEditMoney(it)}
+        val shared=if(source)"0.00" else j.getString("shared_revenue").also{checkedEditMoney(it)}
+        val links=if(source)j.getInt("linked_count").also{require(it in 1..64)}else 0
+        if(expected!=null)require(version==expected.version && own==expected.own && shared==expected.shared &&
+            checkedEditMoney(j.getString("aggregate_revenue"))==checkedEditMoney(own)+checkedEditMoney(shared))
+        val cs=rows(j.getJSONArray("collectors")){r->
+            val following=r.getJSONObject("following")
+            OvernightCollector(canonical(r.getString("partner_sync_id")),r.getString("name"),
+                r.getLong("natural_revision").also{require(it>0)},r.getLong("previous_revision").also{require(it>=0)},
+                r.getLong("following_revision").also{require(it>=0)},readOvernightAmounts(r.getJSONObject("natural")),
+                readOvernightAmounts(r.getJSONObject("previous")),overnightChannels.map{r.getJSONObject("deduct").getBoolean(it)},
+                readOvernightAmounts(following),overnightChannels.map{following.getBoolean(it+"_recorded")}).also{v->
+                require(v.following.indices.all{v.recorded[it] || checkedEditMoney(v.following[it]).signum()==0})
+                require(netTotal(overnightNet(v.natural,v.previous,v.deduct,v.following)).signum()>0)
+            }
+        }
+        require(cs.size in 1..12 && cs.distinctBy{it.id}.size==cs.size &&
+            cs.fold(java.math.BigDecimal.ZERO){a,v->a+netTotal(overnightNet(v.natural,v.previous,v.deduct,v.following))}<=checkedEditMoney(own))
+        return OvernightSnapshot(version,own,shared,links,cs,source)
+    }
+    fun commitOvernightEdit(day:String,store:String,device:String,old:OvernightSnapshot,collector:OvernightCollector,
+        natural:List<String>,following:List<String>,recorded:List<Boolean>,stillActive:()->Boolean):Long {
+        require(collector in old.collectors && natural.size==3 && following.size==3 && recorded.size==3)
+        require(following.indices.all{recorded[it] || checkedEditMoney(following[it]).signum()==0})
+        val before=netTotal(overnightNet(collector.natural,collector.previous,collector.deduct,collector.following))
+        val after=netTotal(overnightNet(natural,collector.previous,collector.deduct,following))
+        require(after.signum()>0)
+        val own=checkedEditMoney(old.own)-before+after
+        val shared=checkedEditMoney(old.shared)
+        val total=own+shared
+        require(own.signum()>0)
+        val op=UUID.randomUUID().toString()
+        fun amounts(v:List<String>)=JSONObject().also{j->overnightChannels.forEachIndexed{i,k->j.put(k,v[i])}}
+        val body=overnightScope(day,store,device,old.source).put("target_version",old.version)
+            .put("operation_id",op).put("partner_sync_id",collector.id)
+            .put("natural_revision",collector.naturalRevision).put("previous_revision",collector.previousRevision)
+            .put("following_revision",collector.followingRevision).put("natural",amounts(natural))
+        if(following!=collector.following || recorded!=collector.recorded)
+            body.put("following",amounts(following).also{j->overnightChannels.forEachIndexed{i,k->j.put(k+"_recorded",recorded[i])}})
+        check(stillActive())
+        val p=request("POST",overnightPath(old.source,"preview"),body)
+        verifyOvernightScope(p,day,store,old.source)
+        require(p.getLong("target_version")==old.version && checkedEditMoney(p.getString("own_revenue")).compareTo(own)==0)
+        if(old.source)require(p.getInt("linked_count")==old.linkedCount)
+        else require(checkedEditMoney(p.getString("shared_revenue")).compareTo(shared)==0 &&
+            checkedEditMoney(p.getString("aggregate_revenue")).compareTo(total)==0)
+        val proof=p.getString("expected_digest");require(proof.matches(Regex("[0-9a-f]{64}")))
+        check(stillActive())
+        val result=request("POST",overnightPath(old.source,"commit"),body.put("expected_digest",proof))
+        require(result.getBoolean("isolated_only") && result.getString("status")=="committed" &&
+            canonical(result.getString("operation_id"))==op && java.math.BigDecimal(result.getString("revenue")).compareTo(total)==0)
+        if(old.source){
+            verifyOvernightScope(result,day,store,true)
+            require(result.getInt("linked_count")==old.linkedCount)
+        }else{
+            require(canonical(result.getString("book_id"))==book &&
+                result.getString("record_sync_id")==UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString())
+        }
+        return result.getLong("row_version").also{require(it==old.version+1)}
+    }
+
     fun isolatedPromotionSupported():Boolean {
         val c=request("GET","$prefix/capabilities")
         return c.optInt("version")==2 && c.optBoolean("business_isolated_promote") && !c.optBoolean("business_posting")
