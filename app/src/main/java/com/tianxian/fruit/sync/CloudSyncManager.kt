@@ -2892,6 +2892,12 @@ class CloudSyncManager(
             db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
 
+        if(cloudBook.role=="OWNER" && cloudBook.ownerUsername==current.username &&
+            cloudBook.id==book.id && book.cloudEnabled && book.cloudBookId==book.id &&
+            book.name.startsWith("iOS_TEST_") && cloudBook.name.startsWith("iOS_TEST_")) {
+            if(reconcileSharedFenceSnapshot(current,book,db))changedTables.add("store_daily_record")
+        }
+
         // A pending atomic journal must be resolved before ordinary conflict
         // resolution, which can otherwise upload or overwrite individual rows.
         var uploadedCount = 0
@@ -3786,6 +3792,54 @@ class CloudSyncManager(
     // Server-owned metadata is a top-level pull-event field, never read from
     // a client-uploadable business payload. Install a fence before applying
     // a row, including buffered deletes. Release only after exact local readback.
+    // RC17E: process-scoped initial reconciliation, before generic conflict
+    // resolution or push. Cursor is independent of the financial event cursor.
+    // Never persist a "done" flag across a restart/restore of the local DB.
+    private data class FenceSnapshotProgress(val db:AppDatabase,val after:String?,val at:Long,val held:Boolean)
+    private val fenceSnapshots=linkedMapOf<String,FenceSnapshotProgress>()
+
+    private fun reconcileSharedFenceSnapshot(current:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        val scope=importRecoveryScope(current,book.id)
+        val now=android.os.SystemClock.elapsedRealtime()
+        val old=fenceSnapshots[scope]?.takeIf{it.db===db}
+        // Completed scans are reused for five minutes; partial scans resume on
+        // the next sync. An unresolved release is retried from the first page.
+        if(old!=null && old.after==null && now-old.at<(if(old.held)60_000L else 300_000L)) return false
+        val client=UnifiedSharingClient(current,book.cloudBookId)
+        var after=old?.after.orEmpty()
+        var held=old?.let{it.after!=null && it.held}==true
+        var changed=false
+        repeat(10){
+            check(!closed && session()==current && importRecoveryScope(current,book.id)==scope &&
+                ledgerManager.getBook(book.id)?.let{it.cloudEnabled && it.permission=="OWNER" &&
+                    it.cloudBookId==book.id && it.name.startsWith("iOS_TEST_")}==true) { "共享保护核对时账号或账本已变化" }
+            val page=client.fenceSnapshot(ledgerManager.deviceId,after)
+            if(page==null){
+                // Old V95/disabled endpoint: no inferred releases and no cursor changes.
+                check(after.isEmpty()) { "共享保护清单暂不可用" }
+                fenceSnapshots[scope]=FenceSnapshotProgress(db,null,now,true)
+                return changed
+            }
+            check(!closed && session()==current && importRecoveryScope(current,book.id)==scope) { "共享保护核对时账号已变化" }
+            for(f in page.rows){
+                val day=f.getString("day");val store=f.getString("store");val id=f.getString("record");val v=f.getLong("version")
+                if(f.getString("state")=="PROTECTED"){
+                    db.rememberV96SharedPosition(book.id,day,store,v)
+                }else{
+                    db.rememberV96SharedPosition(book.id,day,store,v-1)
+                    if(!db.releaseV96SharedPosition(book.id,day,store,id,v))held=true
+                }
+                changed=true
+            }
+            fenceSnapshots[scope]=FenceSnapshotProgress(db,page.nextAfter,now,held)
+            while(fenceSnapshots.size>32)fenceSnapshots.remove(fenceSnapshots.keys.first())
+            if(page.nextAfter==null)return changed
+            after=page.nextAfter
+        }
+        // Do not allow push before all pages in the initial scan have been read.
+        error("共享营业保护清单仍有后续记录，下次同步继续核对；本机修改保留")
+    }
+
     private fun applySharedFence(db:AppDatabase,book:LedgerBook,event:PullEvent,after:Boolean) {
         val f=event.sharedBusinessFence ?: return
         check(event.tableName=="store_daily_record" && f.getString("book")==book.id &&
