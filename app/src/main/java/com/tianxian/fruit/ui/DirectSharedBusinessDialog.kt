@@ -16,7 +16,7 @@ internal fun DirectSharedBusinessDialog(client:UnifiedSharingClient,entry:DailyS
     var busy by remember(client,entry.grant,entry.row.id,entry.row.version){mutableStateOf(false)}
     val g=entry.grant
     val row=entry.row
-    val editable=g.source==client.book || g.access==SharingAccess.EDIT
+    val editable=entry.canEdit && (g.source==client.book || g.access==SharingAccess.EDIT)
     AlertDialog(
         onDismissRequest={if(!busy)onClose()},
         title={Text(entry.day+" · "+row.store)},
