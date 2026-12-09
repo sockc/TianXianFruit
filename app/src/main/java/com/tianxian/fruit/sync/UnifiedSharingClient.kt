@@ -251,6 +251,32 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         return BusinessPostingPreview(j.getLong("preference_revision").also{require(it>=0)},data,j.getInt("blocked_count").also{require(it>=0)})
     }
 
+    internal data class FencePage(val rows:List<JSONObject>,val nextAfter:String?)
+    /** RC17E: identity-only snapshot; never infer release from absent rows. */
+    fun fenceSnapshot(deviceId:String,after:String):FencePage? {
+        require(deviceId.length in 8..64 && (after.isEmpty() || canonical(after)==after))
+        val encoded=java.net.URLEncoder.encode(deviceId,"UTF-8")
+        val j=try {
+            request("GET","$prefix/business/isolated-fence-snapshot?book=$book&device_id=$encoded&after=$after&limit=50")
+        }catch(e:CloudApiException){if(e.statusCode==404)return null;throw e}
+        require(j.getBoolean("isolated_only") && j.getInt("version")==1 && j.getString("book")==book)
+        val records=rows(j.getJSONArray("rows")){it}
+        require(records.size<=50)
+        var previous=after
+        records.forEach{f->
+            val id=f.getString("record")
+            require(canonical(id)==id && id>previous && f.getString("book")==book)
+            require(f.getLong("version")>0 && f.getString("state") in setOf("PROTECTED","RELEASED"))
+            val day=f.getString("day");val store=f.getString("store")
+            require(java.time.LocalDate.parse(day).toString()==day && store.isNotBlank() && store.length<=80 && store==store.trim())
+            require(UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()==id)
+            previous=id
+        }
+        val next=if(j.isNull("next_after"))null else j.getString("next_after")
+        require(next==null || (records.isNotEmpty() && next==previous))
+        return FencePage(records,next)
+    }
+
     /** RC14 isolated background admission. Never falls back to the manual
      * posting routes, and never sends client-side financial amounts. */
     fun backgroundAdmission(deviceId:String):String? {
