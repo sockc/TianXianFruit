@@ -12044,6 +12044,10 @@ private fun SessionScreen(
             )
         }
 
+        item {
+            SharedBusinessMainPanel(cloudSyncManager.session(), currentBook, date, dataVersion)
+        }
+
         if (hasImportedBusinessPayments) {
             item {
                 BusinessPaymentAssistCard(
