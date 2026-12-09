@@ -107,6 +107,17 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(message.isNotBlank()) Text(message,color=MaterialTheme.colorScheme.error)
                 snapshot?.let { data ->
+                    data.accountInvites.filter { (direction=="OUT" && it.direction=="OUT") ||
+                        (direction=="PENDING" && it.direction=="IN") }.forEach { invite ->
+                        HorizontalDivider()
+                        Text(if(invite.direction=="IN") "${invite.sourceName} 邀请你加入共享" else "邀请 ${invite.recipientName} · 待接受")
+                        Row {
+                            if(invite.direction=="IN") {
+                                TextButton(onClick={confirm("确认将当前账本绑定至此共享关系？"){client.accountDecision(invite,"ACCEPT")}}) {Text("接受")}
+                                TextButton(onClick={perform{client.accountDecision(invite,"DECLINE")}}) {Text("拒绝")}
+                            } else TextButton(onClick={perform{client.accountDecision(invite,"CANCEL")}}) {Text("取消邀请")}
+                        }
+                    }
                     val people=(data.members.filter { it.state in setOf("INVITED","ACTIVE") }.map {it.other(client.book)}+
                         data.grants.filter { it.state in setOf("REQUESTED","OFFERED","ACTIVE") }.map {it.other(client.book)}).distinct().sorted()
                     if(people.isEmpty()) Text("暂无共享成员")
@@ -122,7 +133,8 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                         val connected=member?.state=="ACTIVE" || rows.any {it.state=="ACTIVE"}
                         if(direction!="PENDING" || pending || shown.isNotEmpty()) {
                             HorizontalDivider()
-                            Text("账本 $other",style=MaterialTheme.typography.bodySmall)
+                            Text(data.labels[other] ?: "共享账户",style=MaterialTheme.typography.titleSmall)
+                            Text("账本 …${other.takeLast(8)}",style=MaterialTheme.typography.bodySmall)
                             if(member!=null) Text("成员：${stateLabel(member.state)}")
                             if(pending) Row {
                                 TextButton(onClick={perform{client.memberDecision(other,"ACCEPT",member!!.revision)}}) {Text("接受邀请")}
@@ -166,12 +178,10 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                     }
                     if(direction=="OUT") {
                         HorizontalDivider()
-                        Text("开发阶段：按准确云端账本 UUID 邀请。账号搜索尚未接入。",style=MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(value=target,onValueChange={target=it},label={Text("对方账本 UUID")},singleLine=true)
-                        val id=runCatching { UnifiedSharingClient.canonical(target.trim()) }.getOrNull()
-                        val old=data.members.singleOrNull{it.other(client.book)==id}
-                        TextButton(enabled=id!=null && id!=client.book && old?.state !in setOf("ACTIVE","INVITED"),
-                            onClick={if(id!=null) perform{client.invite(id,old?.revision?:0L)}}) {Text("邀请成员")}
+                        Text("输入对方完整账号。对方接受时自行选择账本，成员关系不会自动开放任何数据。",style=MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(value=target,onValueChange={target=it.take(64)},label={Text("对方账号")},singleLine=true)
+                        TextButton(enabled=target.trim().isNotBlank(),
+                            onClick={val name=target.trim();perform{client.inviteAccount(name)}}) {Text("邀请成员")}
                     }
                 }
             }
