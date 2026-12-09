@@ -69,7 +69,7 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                 check(sources.distinctBy{it.grant.source to it.row.id}.size==sources.size)
                 check(sources.size==summary.sources){"共享来源已有变化，请先同步"}
                 check(summary.current){"共享来源已有变化，请先同步"}
-                RecordParts(summary,sources,client.isolatedSharedEditSupported(),client.isolatedOwnLifecycleSupported(),
+                RecordParts(summary,sources,client.directBusinessCapabilities().second,client.isolatedOwnLifecycleSupported(),
                     client.isolatedPromotionSupported(),client.isolatedOvernightEditSupported())
             }
             if(active()){
