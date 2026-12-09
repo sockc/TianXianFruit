@@ -18,7 +18,7 @@ import java.util.UUID
  * The existing local-first ordinary ledger editor is unchanged. */
 @Composable
 internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant,day:String,
-    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={}) {
+    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={},startDelete:Boolean=false) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context) { SharedImportRecoveryRuntime.get(context) }
     var snapshot by remember(client,grant,day,row.id,row.version) { mutableStateOf<SharedEditSnapshot?>(null) }
@@ -42,9 +42,8 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
     }
     val sourceOwner=grant.source==client.book
     if(!enabled || (!sourceOwner && grant.access!=SharingAccess.EDIT) || activeBook()==null) return
-    if(snapshot==null) {
-        TextButton(enabled=!busy,onClick={
-            if(activeBook()!=null) {
+    fun readOriginal() {
+            if(!busy && activeBook()!=null) {
                 busy=true;onBusyChange(true);message=""
                 scope.launch {
                     try {
@@ -53,7 +52,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                             val original=client.readSharedEdit(grant,day,row,runtime.cloud.unifiedSharingDeviceId(client))
                             original to client.sharedOriginalLifecycleSupported()
                         }
-                        if(activeBook()!=null) {snapshot=original.first;drafts=original.first.collectors;deleteSupported=original.second}
+                        if(activeBook()!=null) {snapshot=original.first;drafts=original.first.collectors;deleteSupported=original.second;confirmDelete=startDelete && original.second}
                     } catch(e:CancellationException) {throw e}
                     catch(e:CloudApiException) {message=when(e.statusCode){
                         404 -> "该营业尚未共享入账或共享授权已变化"
@@ -64,7 +63,10 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     finally {busy=false;onBusyChange(false)}
                 }
             }
-        }) { Text(if(busy) "正在核对…" else "核对原始营业") }
+    }
+    LaunchedEffect(client,grant,day,row.id,row.version,startDelete){readOriginal()}
+    if(snapshot==null) {
+        TextButton(enabled=!busy,onClick={readOriginal()}) {Text(if(busy) "正在核对…" else "重新核对原始营业")}
     } else {
         val old=snapshot!!
         Text("原始收款明细 · 原营业额 ${old.revenue}",style=MaterialTheme.typography.titleSmall)
