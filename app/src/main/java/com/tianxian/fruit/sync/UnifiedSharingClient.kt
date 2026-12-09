@@ -19,7 +19,8 @@ internal data class UnifiedCenter(val members:List<UnifiedMember>,val grants:Lis
     val accountInvites:List<UnifiedAccountInvite>,val labels:Map<String,String>)
 internal data class SharedBusinessRow(val id:String,val store:String,val revenue:String,
     val version:Long,val mapped:Boolean,val targetStoreId:String?=null,
-    val referenceRecordId:String?=null,val referenceSourceVersion:Long?=null,val referenceKnown:Boolean=false)
+    val referenceRecordId:String?=null,val referenceSourceVersion:Long?=null,val referenceKnown:Boolean=false,
+    val directOriginal:Boolean=false)
 internal data class SharedBusinessDay(val rows:List<SharedBusinessRow>,val blocked:Int)
 internal data class SharedBusinessTarget(val id:String,val name:String)
 internal data class SharedBusinessMapping(val kind:String,val sourceId:String,val name:String,
@@ -153,9 +154,10 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         request("POST","$prefix/decision",scope(grant.source,grant.recipient,grant.module,grant.revision)
             .put("action",action))
     }
-    fun directBusinessAccessSupported():Boolean {
+    fun directBusinessCapabilities():Pair<Boolean,Boolean> {
         val c=request("GET","$prefix/capabilities")
-        return c.optInt("version")==2 && c.optBoolean("business_data") && c.optBoolean("business_direct_access_v101")
+        val read=c.optInt("version")==2 && c.optBoolean("business_data") && c.optBoolean("business_direct_access_v101")
+        return read to (read && c.optBoolean("business_direct_edit_v101"))
     }
     fun businessReadSupported():Boolean {
         val c=request("GET","$prefix/capabilities")
@@ -183,7 +185,8 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
                 if(row.isNull("target_store_sync_id")) null else row.getString("target_store_sync_id"),
                 if(row.isNull("reference_record_id")) null else row.getString("reference_record_id"),
                 if(row.isNull("reference_source_version")) null else row.getLong("reference_source_version"),
-                row.has("reference_record_id") && row.has("reference_source_version")).also {
+                row.has("reference_record_id") && row.has("reference_source_version") && row.has("direct_original"),
+                row.optBoolean("direct_original",false)).also {
                 require(it.id.isNotBlank() && it.version>0 &&
                     it.revenue.matches(Regex("[0-9]{1,12}\\.[0-9]{2}")))
                 require((it.referenceRecordId==null)==(it.referenceSourceVersion==null))
