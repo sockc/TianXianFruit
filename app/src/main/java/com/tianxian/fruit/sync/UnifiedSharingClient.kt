@@ -326,22 +326,39 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val c=request("GET","$prefix/capabilities")
         return c.optInt("version")==2 && c.optBoolean("business_isolated_edit") && !c.optBoolean("business_edit")
     }
+    // V100: only a server advertising the guarded deletion contract admits
+    // source-owner edits. Incoming edits retain the existing EDIT grant check.
+    fun sharedOriginalLifecycleSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_isolated_edit") &&
+            c.optBoolean("business_shared_delete_v100") && !c.optBoolean("business_edit")
+    }
     private fun editBody(g:UnifiedGrant,day:String,rowId:String,deviceId:String):JSONObject {
-        businessQuery(g)
-        require(g.access==SharingAccess.EDIT && rowId.length in 1..80 && deviceId.length in 8..64 &&
+        if(g.source==book) {
+            require(g.module==SharingModule.BUSINESS && g.state=="ACTIVE" && g.recipient!=book &&
+                g.access!=SharingAccess.NONE && g.revision>0)
+            check(sharedOriginalLifecycleSupported()) { "服务器尚未开启原始营业更正" }
+        } else {
+            businessQuery(g)
+            require(g.access==SharingAccess.EDIT)
+        }
+        require(rowId.length in 1..80 && deviceId.length in 8..64 &&
             java.time.LocalDate.parse(day).toString()==day)
-        return JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision)
+        return JSONObject().put("source",g.source).put("recipient",g.recipient).put("grant_revision",g.revision)
             .put("day",day).put("original_record_id",rowId).put("device_id",deviceId)
     }
     private fun checkEditScope(j:JSONObject,g:UnifiedGrant,day:String,rowId:String) {
         require(j.getBoolean("isolated_only") && canonical(j.getString("source"))==g.source &&
-            canonical(j.getString("recipient"))==book && j.getLong("grant_revision")==g.revision &&
+            canonical(j.getString("recipient"))==g.recipient && j.getLong("grant_revision")==g.revision &&
             j.getString("day")==day && j.getString("original_record_id")==rowId)
     }
     fun readSharedEdit(g:UnifiedGrant,day:String,row:SharedBusinessRow,deviceId:String):SharedEditSnapshot {
         val j=request("POST","$prefix/business/isolated-shared-edit-read",editBody(g,day,row.id,deviceId))
         checkEditScope(j,g,day,row.id)
-        require(j.getLong("row_version")==row.version)
+        val version=j.getLong("row_version")
+        // Source-owner candidates are local identity hints only; accept the
+        // authoritative positive version after the server proves exact posting.
+        require(version>0 && (version==row.version || (g.source==book && row.version==0L)))
         val collectors=rows(j.getJSONArray("collectors")) { c ->
             SharedEditCollector(c.getString("partner_sync_id"),c.getString("name"),c.getString("wechat_income"),
                 c.getString("alipay_income"),c.getString("cash_income")).also {
@@ -353,7 +370,7 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val revenue=j.getString("revenue")
         require(checkedEditMoney(revenue)==collectors.flatMap{listOf(it.wechat,it.alipay,it.cash)}
             .fold(java.math.BigDecimal.ZERO){total,amount->total+checkedEditMoney(amount)}.setScale(2))
-        return SharedEditSnapshot(row.id,row.version,collectors,revenue)
+        return SharedEditSnapshot(row.id,version,collectors,revenue)
     }
     private fun checkedEditMoney(value:String):java.math.BigDecimal {
         require(value.matches(Regex("(0|[1-9][0-9]{0,6})\\.[0-9]{2}")))
@@ -374,6 +391,21 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         checkEditScope(j,g,day,old.rowId)
         require(j.getBoolean("isolated_shared_edit") && j.getString("status") in setOf("committed","already_committed") &&
             canonical(j.getString("operation_id"))==canonical(operation) && checkedEditMoney(j.getString("revenue"))==total)
+        return j.getLong("row_version").also { require(it==old.version+1L) }
+    }
+
+    fun deleteSharedOriginal(g:UnifiedGrant,day:String,old:SharedEditSnapshot,deviceId:String,
+                             operation:String):Long {
+        check(sharedOriginalLifecycleSupported()) { "服务器尚未开启原始营业删除" }
+        require(old.version>0)
+        val body=editBody(g,day,old.rowId,deviceId).put("row_version",old.version)
+            .put("operation_id",canonical(operation))
+        val j=request("POST","$prefix/business/isolated-shared-delete-commit",body)
+        require(j.getBoolean("shared_original_deleted_v100") && j.getBoolean("deleted") &&
+            j.getString("status") in setOf("committed","already_committed") &&
+            canonical(j.getString("operation_id"))==canonical(operation) &&
+            canonical(j.getString("source"))==g.source && canonical(j.getString("recipient"))==g.recipient &&
+            j.getString("day")==day && j.getString("original_record_id")==old.rowId)
         return j.getLong("row_version").also { require(it==old.version+1L) }
     }
 
