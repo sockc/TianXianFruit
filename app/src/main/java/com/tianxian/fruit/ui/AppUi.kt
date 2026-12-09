@@ -11219,6 +11219,7 @@ private fun SessionScreen(
     var message by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
     var deleteRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
+    var sharedRecordAction by remember(db,currentBook.id) { mutableStateOf<Pair<StoreDailyRecord,Boolean>?>(null) }
     var pendingBusinessSupplement by remember(date) {
         mutableStateOf<BusinessPaymentSupplement?>(null)
     }
@@ -11466,8 +11467,7 @@ private fun SessionScreen(
 
     fun loadRecord(r: StoreDailyRecord) {
         if (db.isV96SharedBusinessProtected(r.id)) {
-            message = "共享营业汇总受保护，请展开本人／共享营业分项操作"
-            isError = true
+            sharedRecordAction = r to false
             return
         }
         editingRecordId = r.id
@@ -12049,10 +12049,6 @@ private fun SessionScreen(
             )
         }
 
-        item {
-            SharedBusinessMainPanel(db, cloudSyncManager.session(), currentBook, date, dataVersion, onRequestLeave)
-        }
-
         if (hasImportedBusinessPayments) {
             item {
                 BusinessPaymentAssistCard(
@@ -12176,18 +12172,25 @@ private fun SessionScreen(
             ) {
                 record ->
                 Card(
-                    onClick = {
-                        onRequestLeave {
-                            protectHistoricalAction(
-                                record.date,
-                                "修改 ${record.date} · ${record.storeName} 营业记录"
-                            ) {
-                                loadRecord(record)
+                    modifier = Modifier.fillMaxWidth().combinedClickable(
+                        onClick = {
+                            onRequestLeave {
+                                protectHistoricalAction(record.date,
+                                    "修改 ${record.date} · ${record.storeName} 营业记录") {
+                                    loadRecord(record)
+                                }
+                            }
+                        },
+                        onLongClick = {
+                            onRequestLeave {
+                                protectHistoricalAction(record.date,
+                                    "删除 ${record.date} · ${record.storeName} 营业记录") {
+                                    if (db.isV96SharedBusinessProtected(record.id)) sharedRecordAction = record to true
+                                    else deleteRecord = record
+                                }
                             }
                         }
-                    },
-                    modifier =
-                        Modifier.fillMaxWidth(),
+                    ),
                     colors =
                         CardDefaults.cardColors(
                             containerColor =
@@ -12825,7 +12828,8 @@ private fun SessionScreen(
                                                 record.date,
                                                 "删除 ${record.date} · ${record.storeName} 营业记录"
                                             ) {
-                                                deleteRecord = record
+                                                if (db.isV96SharedBusinessProtected(record.id)) sharedRecordAction = record to true
+                                                else deleteRecord = record
                                             }
                                         }
                                     }
@@ -13006,6 +13010,10 @@ private fun SessionScreen(
                             pendingBusinessSupplement = null
                             pendingBusinessSupplementRecordId = null
                             onRequestLeave {
+                                if (db.isV96SharedBusinessProtected(targetRecord.id)) {
+                                    sharedRecordAction = targetRecord to false
+                                    return@onRequestLeave
+                                }
                                 loadRecord(
                                     targetRecord
                                 )
@@ -13096,6 +13104,11 @@ private fun SessionScreen(
             if (newId > 0) storeId = newId
             onChanged()
         }
+    }
+
+    sharedRecordAction?.let { (r,deleting) ->
+        SharedBusinessRecordDialog(cloudSyncManager.session(),currentBook,r.date,
+            db.getStoreSyncId(r.storeId),r.storeName,deleting,onClose={sharedRecordAction=null})
     }
 
     deleteRecord?.let { r ->
