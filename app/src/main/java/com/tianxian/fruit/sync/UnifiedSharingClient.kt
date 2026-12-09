@@ -77,7 +77,11 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
     fun supported():Boolean = try {
         val c=request("GET","$prefix/capabilities")
         c.optInt("version")==2 && c.optBoolean("grant_management") && c.optBoolean("member_management") && c.optBoolean("account_invites")
-    } catch(e:CloudApiException) { if(e.statusCode==404 || e.statusCode==503) false else throw e }
+    } catch(e:CloudApiException) { if(e.statusCode in setOf(403,404,503)) false else throw e }
+    fun formalBusinessSupported():Boolean = try {
+        val c=request("GET","$prefix/capabilities")
+        c.optInt("version")==2 && c.optBoolean("business_formal_v96") && c.optBoolean("business_isolated_promote")
+    }catch(e:CloudApiException){if(e.statusCode in setOf(403,404,503))false else throw e}
     private fun <T> rows(array:JSONArray,parse:(JSONObject)->T):List<T> =
         (0 until array.length()).map { parse(array.getJSONObject(it)) }
     fun center():UnifiedCenter {
@@ -258,7 +262,7 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val encoded=java.net.URLEncoder.encode(deviceId,"UTF-8")
         val j=try {
             request("GET","$prefix/business/isolated-fence-snapshot?book=$book&device_id=$encoded&after=$after&limit=50")
-        }catch(e:CloudApiException){if(e.statusCode==404)return null;throw e}
+        }catch(e:CloudApiException){if(e.statusCode in setOf(403,404))return null;throw e}
         require(j.getBoolean("isolated_only") && j.getInt("version")==1 && j.getString("book")==book)
         val records=rows(j.getJSONArray("rows")){it}
         require(records.size<=50)
@@ -285,7 +289,7 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val j=try {
             request("GET","$prefix/business/isolated-sync-admission?recipient=$book&device_id=$encoded")
         } catch(e:CloudApiException) {
-            if(e.statusCode==404) return null
+            if(e.statusCode in setOf(403,404)) return null
             throw e
         }
         require(j.getBoolean("isolated_only") && j.getBoolean("background_sync") &&
