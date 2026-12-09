@@ -64,11 +64,12 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     finally {busy=false;onBusyChange(false)}
                 }
             }
-        }) { Text(if(busy) "正在核对…" else "修改原始营业") }
+        }) { Text(if(busy) "正在核对…" else "核对原始营业") }
     } else {
         val old=snapshot!!
         Text("原始收款明细 · 原营业额 ${old.revenue}",style=MaterialTheme.typography.titleSmall)
-        drafts.forEachIndexed { index,c ->
+        if(old.deleteOnly) Text("该笔关联凌晨来源。修改请使用原始凌晨收款修正入口；此处仅支持安全删除，保留真实凌晨收款。",style=MaterialTheme.typography.bodySmall)
+        if(!old.deleteOnly) drafts.forEachIndexed { index,c ->
             Text(c.name,style=MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                 OutlinedTextField(value=c.wechat,onValueChange={v->drafts=drafts.mapIndexed{i,d->if(i==index)d.copy(wechat=v.take(10)) else d}},
@@ -82,11 +83,11 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
         val normalized=normalizedDrafts()
         val total=normalized?.flatMap{listOf(it.wechat,it.alipay,it.cash)}
             ?.fold(BigDecimal.ZERO){a,b->a+BigDecimal(b)}
-        if(total!=null) Text("修改后原营业额 ${total.setScale(2).toPlainString()}")
+        if(!old.deleteOnly && total!=null) Text("修改后原营业额 ${total.setScale(2).toPlainString()}")
         Text("保存后由服务器同时更新关联入账；任何账本受保护时整笔拒绝。",style=MaterialTheme.typography.bodySmall)
         Row {
             TextButton(enabled=!busy,onClick={snapshot=null;drafts=emptyList();message="";confirmDelete=false}) {Text("取消")}
-            TextButton(enabled=!busy && !confirmDelete && normalized!=null && normalized!=old.collectors && total!=null && total.signum()>0,
+            if(!old.deleteOnly) TextButton(enabled=!busy && !confirmDelete && normalized!=null && normalized!=old.collectors && total!=null && total.signum()>0,
                 onClick={
                     val outgoing=normalized?:return@TextButton
                     if(activeBook()==null) return@TextButton
@@ -119,7 +120,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     Text("删除原始营业",color=MaterialTheme.colorScheme.error)
                 }
             } else {
-                Text("删除原始营业后，所有已入账接收方的共享部分会同步撤销，本人独立营业保留。此操作不等同于仅移除显示。",
+                Text(if(old.deleteOnly) "删除原始营业及全部共享入账，仅清空其自然日来源，真实凌晨收款与其他营业保留；已确认结算或实际转账仍禁止删除。" else "删除原始营业后，所有已入账接收方的共享部分会同步撤销，本人独立营业保留。此操作不等同于仅移除显示。",
                     color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                 Row {
                     TextButton(enabled=!busy,onClick={confirmDelete=false}) {Text("取消删除")}
