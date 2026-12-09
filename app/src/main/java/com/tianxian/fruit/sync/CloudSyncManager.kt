@@ -3783,6 +3783,29 @@ class CloudSyncManager(
         return parseCloudBook(item)
     }
 
+    // Server-owned metadata is a top-level pull-event field, never read from
+    // a client-uploadable business payload. Install a fence before applying
+    // a row, including buffered deletes. Release only after exact local readback.
+    private fun applySharedFence(db:AppDatabase,book:LedgerBook,event:PullEvent,after:Boolean) {
+        val f=event.sharedBusinessFence ?: return
+        check(event.tableName=="store_daily_record" && f.getString("book")==book.id &&
+            f.getString("record")==event.syncId && f.getLong("version")==event.rowVersion &&
+            event.rowVersion>0 && f.getString("day")==event.payload.getString("date") &&
+            f.getString("store")==event.payload.getString("store_sync_id")) { "共享营业保护身份不一致" }
+        val day=f.getString("day");val store=f.getString("store")
+        val sid=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
+        check(sid==event.syncId) { "共享营业保护记录身份不一致" }
+        when(f.getString("state")){
+            "PROTECTED" -> if(!after) db.rememberV96SharedPosition(book.id,day,store,event.rowVersion)
+            "RELEASED" -> {
+                check(event.operation=="UPSERT")
+                if(!after) db.rememberV96SharedPosition(book.id,day,store,event.rowVersion-1)
+                else db.releaseV96SharedPosition(book.id,day,store,event.syncId,event.rowVersion)
+            }
+            else -> error("未知共享营业保护状态")
+        }
+    }
+
     private fun pullAll(
         session: CloudSession,
         db: AppDatabase,
@@ -3814,6 +3837,7 @@ class CloudSyncManager(
             }
             pull.events.forEach {
                 event ->
+                applySharedFence(db,book,event,false)
                 if (!SyncTablePolicy.isLocalOnly(event.tableName)) changedTables?.add(event.tableName)
                 if (event.operation == "DELETE" && event.tableName in V64FinanceCorrection.tables &&
                     db.applyV64FinanceTombstone(event.tableName, event.syncId, event.rowVersion, event.payload, event.modifiedBy)) {
@@ -3861,6 +3885,7 @@ class CloudSyncManager(
                         modifiedBy =
                             event.modifiedBy
                     )
+                    applySharedFence(db,book,event,true)
                 }
             }
 
@@ -4052,6 +4077,7 @@ class CloudSyncManager(
                 }
                 .forEach {
                     event ->
+                    applySharedFence(db,book,event,false)
                     sequence += 1L
                     latestBySyncId[
                         event.syncId
@@ -4119,6 +4145,7 @@ class CloudSyncManager(
                         event.modifiedBy
                 )
 
+                applySharedFence(db,book,event,true)
                 if (
                     event.operation !=
                     "DELETE"
@@ -4611,7 +4638,8 @@ class CloudSyncManager(
         val rowVersion: Long,
         val operation: String,
         val payload: JSONObject,
-        val modifiedBy: String
+        val modifiedBy: String,
+        val sharedBusinessFence: JSONObject? = null
     )
 
     private data class PullBatch(
@@ -4641,7 +4669,7 @@ class CloudSyncManager(
                     "/api/v1/sync/pull" +
                         "?book_id=$encodedBook" +
                         "&since=$since" +
-                        "&limit=200",
+                        "&limit=200&shared_fence_v96=true",
                 body = null,
                 token = session.token
             ) as JSONObject
@@ -4687,7 +4715,8 @@ class CloudSyncManager(
                                 item.optString(
                                     "modified_by_device_id",
                                     ""
-                                )
+                                ),
+                            sharedBusinessFence = if(item.has("shared_business_fence")) item.getJSONObject("shared_business_fence") else null
                         )
                     )
                 }
