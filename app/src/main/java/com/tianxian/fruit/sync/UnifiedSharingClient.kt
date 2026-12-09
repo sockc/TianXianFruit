@@ -26,6 +26,10 @@ internal data class SharedBusinessMapping(val kind:String,val sourceId:String,va
 internal data class SharedBusinessMappings(val rows:List<SharedBusinessMapping>,
     val targets:Map<String,List<SharedBusinessTarget>>)
 
+internal data class BusinessPostingPreference(val enabled:Boolean,val effectiveDay:String,val revision:Long)
+internal data class BusinessPostingPreviewRow(val id:String,val version:Long,val clear:Boolean,val reasons:List<String>)
+internal data class BusinessPostingPreview(val preferenceRevision:Long,val rows:List<BusinessPostingPreviewRow>,val blocked:Int)
+
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
     companion object {
@@ -194,6 +198,48 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
             JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision)
                 .put("kind",row.kind).put("source_sync_id",row.sourceId).put("target_sync_id",target.id)
                 .put("expected_revision",row.revision)))
+    }
+
+    fun businessPlanSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_posting_plan") &&
+            !c.optBoolean("business_posting")
+    }
+
+    private fun parsePostingPreference(g:UnifiedGrant,j:JSONObject):BusinessPostingPreference {
+        checkedBusiness(g,j)
+        require(!j.getBoolean("posting_supported"))
+        return BusinessPostingPreference(j.getBoolean("enabled"),j.getString("effective_day"),j.getLong("revision")).also {
+            require(java.time.LocalDate.parse(it.effectiveDay).toString()==it.effectiveDay && it.revision>=0)
+            require(!it.enabled || it.revision>0)
+        }
+    }
+
+    fun postingPreference(g:UnifiedGrant):BusinessPostingPreference =
+        parsePostingPreference(g,request("GET","$prefix/business/posting-preference?${businessQuery(g)}"))
+
+    fun savePostingPreference(g:UnifiedGrant,old:BusinessPostingPreference,enabled:Boolean,day:String):BusinessPostingPreference {
+        businessQuery(g)
+        require(java.time.LocalDate.parse(day).toString()==day && old.revision>=0)
+        return parsePostingPreference(g,request("POST","$prefix/business/posting-preference",
+            JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision)
+                .put("enabled",enabled).put("effective_day",day).put("expected_revision",old.revision)))
+    }
+
+    fun postingPreview(g:UnifiedGrant,day:String):BusinessPostingPreview {
+        require(java.time.LocalDate.parse(day).toString()==day)
+        val j=checkedBusiness(g,request("GET","$prefix/business/posting-preview?${businessQuery(g)}&day=$day"))
+        require(j.getString("date")==day && !j.getBoolean("posting_supported"))
+        val data=rows(j.getJSONArray("rows")) { row ->
+            require(!row.getBoolean("posting_allowed"))
+            val reasonArray=row.getJSONArray("reasons")
+            BusinessPostingPreviewRow(row.getString("original_record_id"),row.getLong("row_version"),
+                row.getBoolean("preflight_clear"),(0 until reasonArray.length()).map{reasonArray.getString(it)}).also {
+                require(it.id.isNotBlank() && it.version>0 && it.clear==it.reasons.isEmpty())
+            }
+        }
+        require(data.distinctBy{it.id}.size==data.size)
+        return BusinessPostingPreview(j.getLong("preference_revision").also{require(it>=0)},data,j.getInt("blocked_count").also{require(it>=0)})
     }
 
 }
