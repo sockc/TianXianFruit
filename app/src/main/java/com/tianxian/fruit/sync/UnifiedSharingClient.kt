@@ -13,7 +13,10 @@ internal data class UnifiedGrant(val source:String,val recipient:String,val modu
     val state:String,val access:SharingAccess,val cost:Boolean,val revision:Long) {
     fun other(book:String):String = when(book) { source -> recipient; recipient -> source; else -> error("授权不属于当前账本") }
 }
-internal data class UnifiedCenter(val members:List<UnifiedMember>,val grants:List<UnifiedGrant>)
+internal data class UnifiedAccountInvite(val id:String,val source:String,val sourceName:String,
+    val recipientName:String,val direction:String,val revision:Long)
+internal data class UnifiedCenter(val members:List<UnifiedMember>,val grants:List<UnifiedGrant>,
+    val accountInvites:List<UnifiedAccountInvite>,val labels:Map<String,String>)
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
     companion object {
@@ -52,7 +55,7 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
     private val prefix="/api/v1/unified-sharing"
     fun supported():Boolean = try {
         val c=request("GET","$prefix/capabilities")
-        c.optInt("version")==2 && c.optBoolean("grant_management") && c.optBoolean("member_management")
+        c.optInt("version")==2 && c.optBoolean("grant_management") && c.optBoolean("member_management") && c.optBoolean("account_invites")
     } catch(e:CloudApiException) { if(e.statusCode==404 || e.statusCode==503) false else throw e }
     private fun <T> rows(array:JSONArray,parse:(JSONObject)->T):List<T> =
         (0 until array.length()).map { parse(array.getJSONObject(it)) }
@@ -77,17 +80,36 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         }
         require(members.distinctBy { it.other(book) }.size==members.size)
         require(grants.distinctBy { Triple(it.source,it.recipient,it.module) }.size==grants.size)
-        return UnifiedCenter(members,grants)
+        val invites=rows(c.getJSONArray("account_invites")) { j ->
+            UnifiedAccountInvite(canonical(j.getString("id")),canonical(j.getString("source_book_id")),
+                j.getString("source_username"),j.getString("recipient_username"),j.getString("direction"),j.getLong("revision")).also {
+                require(it.revision>0 && j.getString("state")=="PENDING" &&
+                    ((it.direction=="OUT" && it.source==book) || (it.direction=="IN" && it.source!=book)))
+            }
+        }
+        require(invites.distinctBy { it.id }.size==invites.size)
+        val allowed=(members.map{it.other(book)}+grants.map{it.other(book)}).toSet()
+        val names=c.getJSONObject("member_labels")
+        val labels=names.keys().asSequence().associate { key ->
+            canonical(key).also { require(it in allowed) } to names.getString(key)
+        }
+        return UnifiedCenter(members,grants,invites,labels)
     }
     private fun scope(source:String,recipient:String,module:SharingModule,revision:Long):JSONObject {
         require(source!=recipient && (source==book || recipient==book) && revision>=0)
         return JSONObject().put("source",canonical(source)).put("recipient",canonical(recipient))
             .put("module",module.name).put("expected_revision",revision)
     }
-    fun invite(other:String,revision:Long) {
-        require(canonical(other)!=book && revision>=0)
-        request("POST","$prefix/members/invite",JSONObject().put("inviter",book)
-            .put("recipient",canonical(other)).put("expected_revision",revision))
+    fun inviteAccount(username:String) {
+        val name=username.trim()
+        require(name.isNotBlank() && name.length<=64)
+        request("POST","$prefix/accounts/invite",JSONObject().put("book",book).put("username",name))
+    }
+    fun accountDecision(invite:UnifiedAccountInvite,action:String) {
+        require(if(invite.direction=="OUT") action=="CANCEL" && invite.source==book
+            else invite.direction=="IN" && action in setOf("ACCEPT","DECLINE"))
+        request("POST","$prefix/accounts/decision",JSONObject().put("book",book)
+            .put("invitation",invite.id).put("action",action).put("expected_revision",invite.revision))
     }
     fun memberDecision(other:String,action:String,revision:Long) {
         require(canonical(other)!=book && revision>=0 && action in setOf("ACCEPT","DECLINE","CLOSE"))
