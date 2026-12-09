@@ -16,7 +16,7 @@ import java.math.BigDecimal
 /** RC17F: edit or remove only the own component. Never save an aggregate locally. */
 @Composable
 internal fun SharedOwnLifecyclePanel(client:UnifiedSharingClient,day:String,store:String,
-    expected:SharedOwnSummary,onChanged:()->Unit,onBusyChange:(Boolean)->Unit) {
+    expected:SharedOwnSummary,onChanged:()->Unit,onBusyChange:(Boolean)->Unit,startDelete:Boolean=false) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context){SharedImportRecoveryRuntime.get(context)}
     val scope=rememberCoroutineScope()
@@ -76,6 +76,7 @@ internal fun SharedOwnLifecyclePanel(client:UnifiedSharingClient,day:String,stor
             if(activeBook()!=null){
                 current=next;drafts=next.collectors
                 expense=next.expense;opening=next.opening;closing=next.closing
+                confirmDelete=startDelete
             }
         }catch(e:CancellationException){throw e}
         catch(_:Exception){message="本人营业暂不能修改或删除，请确认来源同步、凌晨收款及结算保护"}
