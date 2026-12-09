@@ -33,7 +33,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
     var end by remember(client,day,store){mutableStateOf("")}
     fun activeBook():LedgerBook?=runtime.ledgerManager.currentBook().takeIf {
         client.sameSession(runtime.cloud.session()) && it.cloudEnabled && it.permission=="OWNER" &&
-            it.cloudBookId==client.book && it.id==client.book && it.name.startsWith("iOS_TEST_")
+            it.cloudBookId==client.book && it.id==client.book && !V69ReadOnlyPolicy.isDedicated(it.name)
     }
     fun normalize(v:String):String?=if(v.matches(Regex("(0|[1-9][0-9]{0,6})([.][0-9]{0,2})?")))
         runCatching{BigDecimal(v.removeSuffix(".")).setScale(2).toPlainString()}.getOrNull() else null
@@ -50,7 +50,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
             try {
                 val next=withContext(Dispatchers.IO){
                     check(activeBook()!=null)
-                    client.readOwnSummary(day,store,runtime.ledgerManager.deviceId)
+                    client.readOwnSummary(day,store,runtime.cloud.unifiedSharingDeviceId(client))
                 }
                 if(activeBook()!=null)summary=next
             }catch(e:CancellationException){throw e}
@@ -124,7 +124,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
                             try {
                                 withContext(Dispatchers.IO){
                                     check(activeBook()!=null)
-                                    client.promoteOwn(day,store,runtime.ledgerManager.deviceId,current,outgoing,ex,op,cl,st,en){activeBook()!=null}
+                                    client.promoteOwn(day,store,runtime.cloud.unifiedSharingDeviceId(client),current,outgoing,ex,op,cl,st,en){activeBook()!=null}
                                     activeBook()?.let{runtime.cloud.scheduleAutoSync(it)}
                                 }
                                 summary=null;editing=false;drafts=emptyList()
