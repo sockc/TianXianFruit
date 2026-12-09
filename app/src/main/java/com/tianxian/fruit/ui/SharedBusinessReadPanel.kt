@@ -23,6 +23,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     var preference by remember(client,grant) { mutableStateOf<BusinessPostingPreference?>(null) }
     var preview by remember(client,grant) { mutableStateOf<BusinessPostingPreview?>(null) }
     var effective by remember(client,grant) { mutableStateOf("") }
+    var editSupported by remember(client,grant) { mutableStateOf(false) }
     var working by remember(client,grant) { mutableStateOf(false) }
     var error by remember(client,grant) { mutableStateOf("") }
     val scope=rememberCoroutineScope()
@@ -35,6 +36,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         mappings=null
         preference=null
         preview=null
+        editSupported=false
         error=""
         scope.launch {
             try {
@@ -50,12 +52,13 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                         check(v.rows.map{it.id to it.version}.toSet()==dayData.rows.map{it.id to it.version}.toSet())
                         p to v
                     } else null
-                    Triple(dayData,mapData,plan)
+                    Triple(dayData,mapData,plan) to (grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported())
                 }
-                report=result.first
-                mappings=result.second
-                preference=result.third?.first
-                preview=result.third?.second
+                report=result.first.first
+                mappings=result.first.second
+                preference=result.first.third?.first
+                preview=result.first.third?.second
+                editSupported=result.second
                 effective=preference?.effectiveDay.orEmpty()
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) {
@@ -65,7 +68,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     }
     TextButton(enabled=enabled && !working,onClick={
         expanded=!expanded
-        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;error=""}
+        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;editSupported=false;error=""}
     }) { Text(if(expanded) "收起共享营业" else "查看营业及映射") }
     if(expanded) {
         OutlinedTextField(value=day,onValueChange={day=it.take(10);report=null;preview=null;error=""},
@@ -74,15 +77,18 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         if(working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
         report?.let { data ->
-            Text("共享营业 · 仅查看 · 不计入本账本",style=MaterialTheme.typography.bodySmall)
+            Text("共享营业来源明细 · 不在此重复计入合计",style=MaterialTheme.typography.bodySmall)
             if(data.rows.isEmpty()) Text("本日暂无可显示的营业记录")
             data.rows.forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text(row.store,Modifier.weight(1f))
                     Text(row.revenue)
                 }
-                Text(if(row.mapped) "映射完成 · 暂不入账" else "待完成映射",
+                Text(if(row.mapped) "映射完成" else "待完成映射",
                     style=MaterialTheme.typography.bodySmall)
+                if(editSupported) key(grant.source,row.id,row.version) {
+                    SharedOriginalEditor(client,grant,day,row,enabled && !working,onChanged={read()})
+                }
             }
             if(data.blocked>0) Text("${data.blocked} 条记录需核对，未显示",
                 color=MaterialTheme.colorScheme.error)
