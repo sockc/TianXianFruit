@@ -4210,6 +4210,34 @@ class AppDatabase(
         } finally { db.endTransaction() }
     }
 
+    internal fun requireV100FinanceReadback(state: V64FinanceCorrection) {
+        if (state.dates.isEmpty()) return
+        val sql = writableDatabase
+        sql.beginTransaction()
+        try {
+            requireV64FinanceSyncSafe(state)
+            val live = mutableListOf<V64FinanceIdentity>()
+            val tombstones = mutableListOf<V64FinanceIdentity>()
+            val obsolete = state.invalidated.associateBy { it.key }
+            for (table in V64FinanceCorrection.tables) {
+                for (date in state.dates) {
+                    sql.rawQuery("SELECT sync_id,row_version,deleted FROM $table WHERE date=?",
+                        arrayOf(date)).use { c ->
+                        while (c.moveToNext()) {
+                            val row = V64FinanceIdentity(table, c.getString(0), c.getLong(1), date)
+                            if (c.getInt(2) == 0) live += row
+                            else if (row.key in obsolete) tombstones += row
+                        }
+                    }
+                }
+            }
+            check(state.matchesReadback(live,tombstones)) {
+                "云端更正后的财务方案尚未完整回读，请继续同步；原记录保留"
+            }
+            sql.setTransactionSuccessful()
+        } finally { sql.endTransaction() }
+    }
+
     fun getPendingSyncChangeCount(
         tableNames: Set<String> = emptySet()
     ): Int {
