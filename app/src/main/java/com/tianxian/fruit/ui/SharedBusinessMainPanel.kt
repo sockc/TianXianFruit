@@ -91,7 +91,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                     catch(_:Exception){null}
                     if(summary!=null){
                         check(stillActive())
-                        db.rememberV96SharedPosition(client.book,day,id)
+                        db.rememberV96SharedPosition(client.book,day,id,summary.version)
                     }
                     MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
                 },unresolved,editSupported)
