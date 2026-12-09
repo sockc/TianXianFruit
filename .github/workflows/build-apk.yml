@@ -157,6 +157,7 @@ jobs:
         if: >-
           github.ref != 'refs/heads/feature/v1.5.0-unified-sharing' &&
           github.ref != 'refs/heads/dev/android-v1.5.1-shared-business-lifecycle' &&
+          !startsWith(github.ref, 'refs/heads/dev/') &&
           steps.version.outputs.version_name != '1.4.7.135' &&
           steps.version.outputs.version_name != '1.4.7.138' &&
           steps.version.outputs.version_name != '1.4.7.139' &&
