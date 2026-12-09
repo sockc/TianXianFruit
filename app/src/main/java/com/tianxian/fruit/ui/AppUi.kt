@@ -1431,7 +1431,7 @@ fun TianXianApp(
                             page = AppPage.MORE
                         }
                     )
-                    AppPage.INVENTORY ->
+                    AppPage.INVENTORY -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.INVENTORY) {
                         InventoryScreen(
                             db = db,
                             dataVersion = pageDataVersion,
@@ -1442,7 +1442,8 @@ fun TianXianApp(
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
-                    AppPage.PURCHASE -> {
+                    }
+                    AppPage.PURCHASE -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.PURCHASE) {
                         if (canPurchaseEdit) PurchaseScreen(
                             db = db,
                             dataVersion =
@@ -1487,7 +1488,7 @@ fun TianXianApp(
                                 notifyDataChanged()
                             }
                         )
-                    AppPage.SESSION ->
+                    AppPage.SESSION -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.BUSINESS) {
                         SessionScreen(
                             db = db,
                             dataVersion = pageDataVersion,
@@ -1522,6 +1523,7 @@ fun TianXianApp(
                                 page = AppPage.MORE
                             }
                         )
+                    }
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
                             db = db,
@@ -16115,6 +16117,7 @@ private fun MoreScreen(
                     SettingsSection(
                         "经营数据"
                     ) {
+                        UnifiedSharingEntryPoint(cloudSyncManager.session(), currentBook, null)
                         var hasPrevious = false
 
                         if (
