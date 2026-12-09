@@ -373,6 +373,73 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         return j.getLong("row_version").also { require(it==old.version+1L) }
     }
 
+    internal data class OwnLifecycleSnapshot(val version:Long,val own:String,val shared:String,
+        val total:String,val collectors:List<SharedEditCollector>,val expense:String,val opening:String,val closing:String)
+    fun isolatedOwnLifecycleSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_isolated_own_lifecycle") && !c.optBoolean("business_posting")
+    }
+    private fun checkOwnLifecycleScope(j:JSONObject,day:String,store:String,version:Long) {
+        require(j.getBoolean("isolated_only") && canonical(j.getString("recipient"))==book &&
+            j.getString("day")==day && j.getString("target_store")==store && j.getLong("target_version")==version)
+    }
+    fun readOwnLifecycle(day:String,store:String,device:String,expected:SharedOwnSummary):OwnLifecycleSnapshot {
+        require(expected.hasOwn && expected.current)
+        val j=request("POST","$prefix/business/isolated-own-lifecycle-read",ownScope(day,store,device))
+        checkOwnLifecycleScope(j,day,store,expected.version)
+        require(j.getBoolean("has_own"))
+        val own=j.getString("own_revenue");val shared=j.getString("shared_revenue");val total=j.getString("aggregate_revenue")
+        require(own==expected.own && shared==expected.shared && total==expected.total &&
+            checkedEditMoney(own)+checkedEditMoney(shared)==checkedEditMoney(total))
+        val cs=rows(j.getJSONArray("collectors")) {
+            SharedEditCollector(it.getString("partner_sync_id"),it.getString("name"),
+                it.getString("wechat_income"),it.getString("alipay_income"),it.getString("cash_income"))
+        }
+        require(cs.size in 1..12 && cs.distinctBy{it.id}.size==cs.size && cs.all{it.id.length in 1..80})
+        val sum=cs.flatMap{listOf(it.wechat,it.alipay,it.cash)}.fold(java.math.BigDecimal.ZERO){a,v->a+checkedEditMoney(v)}
+        require(sum.compareTo(checkedEditMoney(own))==0)
+        val e=j.getString("expense");val o=j.getString("opening_stock_value");val f=j.getString("stock_left_value")
+        listOf(e,o,f).forEach{checkedEditMoney(it)}
+        return OwnLifecycleSnapshot(expected.version,own,shared,total,cs,e,o,f)
+    }
+    fun commitOwnLifecycle(day:String,store:String,device:String,old:OwnLifecycleSnapshot,
+        delete:Boolean,collectors:List<SharedEditCollector>,expense:String,opening:String,closing:String,
+        stillActive:()->Boolean):Long {
+        val op=UUID.randomUUID().toString()
+        val body=ownScope(day,store,device).put("target_version",old.version).put("operation_id",op)
+            .put("action",if(delete)"DELETE" else "EDIT")
+        val own=if(delete)java.math.BigDecimal.ZERO else {
+            require(collectors.map{it.id}==old.collectors.map{it.id} && collectors.size in 1..12)
+            listOf(expense,opening,closing).forEach{checkedEditMoney(it)}
+            body.put("expense",expense).put("opening_stock_value",opening).put("stock_left_value",closing)
+            body.put("collectors",JSONArray().also{a->collectors.forEach{c->
+                a.put(JSONObject().put("partner_sync_id",c.id).put("wechat_income",c.wechat)
+                    .put("alipay_income",c.alipay).put("cash_income",c.cash))
+            }})
+            collectors.fold(java.math.BigDecimal.ZERO){sum,c->
+                val net=checkedEditMoney(c.wechat)+checkedEditMoney(c.alipay)+checkedEditMoney(c.cash)
+                require(net.signum()>0);sum+net
+            }
+        }
+        val shared=checkedEditMoney(old.shared);val total=own+shared
+        check(stillActive())
+        val p=request("POST","$prefix/business/isolated-own-lifecycle-preview",body)
+        checkOwnLifecycleScope(p,day,store,old.version)
+        require(p.getBoolean("has_own")==!delete &&
+            checkedEditMoney(p.getString("own_revenue")).compareTo(own)==0 &&
+            checkedEditMoney(p.getString("shared_revenue")).compareTo(shared)==0 &&
+            checkedEditMoney(p.getString("aggregate_revenue")).compareTo(total)==0)
+        val proof=p.getString("expected_digest");require(proof.matches(Regex("[0-9a-f]{64}")))
+        check(stillActive())
+        val result=request("POST","$prefix/business/isolated-own-lifecycle-commit",body.put("expected_digest",proof))
+        require(result.getBoolean("isolated_only") && result.getString("status")=="committed" &&
+            canonical(result.getString("book_id"))==book && canonical(result.getString("operation_id"))==op &&
+            java.math.BigDecimal(result.getString("revenue")).compareTo(total)==0)
+        val sid=UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
+        require(result.getString("record_sync_id")==sid)
+        return result.getLong("row_version").also{require(it==old.version+1)}
+    }
+
     fun isolatedPromotionSupported():Boolean {
         val c=request("GET","$prefix/capabilities")
         return c.optInt("version")==2 && c.optBoolean("business_isolated_promote") && !c.optBoolean("business_posting")
