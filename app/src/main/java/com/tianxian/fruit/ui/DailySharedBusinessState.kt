@@ -14,13 +14,13 @@ import kotlinx.coroutines.withContext
  * No second financial record is created by this state holder. */
 internal data class DailySharedBusinessEntry(
     val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String,
-    val day:String,val referenceEnabled:Boolean?
+    val day:String,val referenceEnabled:Boolean?,val canEdit:Boolean
 )
 internal data class DailySharedBusinessState(
     val rows:List<DailySharedBusinessEntry> = emptyList(),
     val outgoing:List<UnifiedGrant> = emptyList(),
     val supported:Boolean = false,val error:Boolean = false,
-    val client:UnifiedSharingClient? = null
+    val client:UnifiedSharingClient? = null,val canEdit:Boolean=false
 )
 
 @Composable
@@ -46,7 +46,8 @@ internal fun rememberDailySharedBusinessState(session:CloudSession?,book:LedgerB
             val next=try{
                 withContext(Dispatchers.IO){
                     check(active())
-                    if(!client.directBusinessAccessSupported())DailySharedBusinessState()
+                    val capability=client.directBusinessCapabilities()
+                    if(!capability.first)DailySharedBusinessState()
                     else{
                         val center=client.center()
                         val grants=center.grants.filter{it.recipient==client.book &&
@@ -64,8 +65,10 @@ internal fun rememberDailySharedBusinessState(session:CloudSession?,book:LedgerB
                                 if(source.blocked>0)partial=true
                                 for(row in source.rows){
                                     if(!row.referenceKnown){partial=true;continue}
+                                    if(!row.directOriginal)continue // Never re-export an accounting aggregate.
                                     entries+=DailySharedBusinessEntry(g,row,
-                                        center.labels[g.source] ?: "共享账号 …"+g.source.takeLast(8),day,pref)
+                                        center.labels[g.source] ?: "共享账号 …"+g.source.takeLast(8),day,pref,
+                                        capability.second && g.access==SharingAccess.EDIT)
                                 }
                             }catch(e:CancellationException){throw e}
                             catch(_:Exception){partial=true}
@@ -74,7 +77,7 @@ internal fun rememberDailySharedBusinessState(session:CloudSession?,book:LedgerB
                             it.module==SharingModule.BUSINESS && it.state=="ACTIVE" &&
                             it.access!=SharingAccess.NONE}
                         DailySharedBusinessState(entries.distinctBy{it.grant.source to it.row.id},
-                            outgoing,true,partial,client)
+                            outgoing,true,partial,client,capability.second)
                     }
                 }
             }catch(e:CancellationException){throw e}
