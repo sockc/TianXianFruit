@@ -17,6 +17,15 @@ internal data class UnifiedAccountInvite(val id:String,val source:String,val sou
     val recipientName:String,val direction:String,val revision:Long)
 internal data class UnifiedCenter(val members:List<UnifiedMember>,val grants:List<UnifiedGrant>,
     val accountInvites:List<UnifiedAccountInvite>,val labels:Map<String,String>)
+internal data class SharedBusinessRow(val id:String,val store:String,val revenue:String,
+    val version:Long,val mapped:Boolean)
+internal data class SharedBusinessDay(val rows:List<SharedBusinessRow>,val blocked:Int)
+internal data class SharedBusinessTarget(val id:String,val name:String)
+internal data class SharedBusinessMapping(val kind:String,val sourceId:String,val name:String,
+    val targetId:String?,val revision:Long)
+internal data class SharedBusinessMappings(val rows:List<SharedBusinessMapping>,
+    val targets:Map<String,List<SharedBusinessTarget>>)
+
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
     companion object {
@@ -127,4 +136,64 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         request("POST","$prefix/decision",scope(grant.source,grant.recipient,grant.module,grant.revision)
             .put("action",action))
     }
+    fun businessReadSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_data") && c.optBoolean("business_mapping")
+    }
+    private fun businessQuery(g:UnifiedGrant):String {
+        require(g.recipient==book && g.source!=book && g.module==SharingModule.BUSINESS &&
+            g.state=="ACTIVE" && g.revision>0)
+        return "source=${canonical(g.source)}&recipient=$book&grant_revision=${g.revision}"
+    }
+    private fun checkedBusiness(g:UnifiedGrant,result:JSONObject):JSONObject {
+        require(canonical(result.getString("source_book_id"))==g.source &&
+            canonical(result.getString("recipient_book_id"))==book && result.getLong("grant_revision")==g.revision)
+        return result
+    }
+    fun businessDay(g:UnifiedGrant,date:String):SharedBusinessDay {
+        require(java.time.LocalDate.parse(date).toString()==date)
+        val j=checkedBusiness(g,request("GET","$prefix/business/day?${businessQuery(g)}&day=$date"))
+        require(j.getString("date")==date && !j.getBoolean("posting_supported") && !j.getBoolean("edit_supported"))
+        val data=rows(j.getJSONArray("rows")) { row ->
+            require(canonical(row.getString("source_book_id"))==g.source && row.getString("date")==date)
+            require(!row.getBoolean("posting_allowed") && !row.getBoolean("edit_allowed"))
+            SharedBusinessRow(row.getString("original_record_id"),row.getString("store_name"),
+                row.getString("revenue"),row.getLong("row_version"),row.getBoolean("mappings_complete")).also {
+                require(it.id.isNotBlank() && it.version>0 &&
+                    it.revenue.matches(Regex("[0-9]{1,12}\\.[0-9]{2}")))
+            }
+        }
+        require(data.distinctBy{it.id}.size==data.size)
+        return SharedBusinessDay(data,j.getInt("blocked_count").also{require(it>=0)})
+    }
+    private fun parseMappings(g:UnifiedGrant,j:JSONObject):SharedBusinessMappings {
+        checkedBusiness(g,j)
+        val kinds=listOf("LOCATION","COLLECTOR")
+        val targets=kinds.associateWith { kind ->
+            rows(j.getJSONObject("targets").getJSONArray(kind)) {
+                SharedBusinessTarget(it.getString("sync_id"),it.getString("name")).also { t->require(t.id.isNotBlank()) }
+            }.also { list->require(list.distinctBy{it.id}.size==list.size) }
+        }
+        val data=rows(j.getJSONArray("rows")) { row ->
+            SharedBusinessMapping(row.getString("kind"),row.getString("source_sync_id"),row.getString("source_name"),
+                if(row.isNull("target_sync_id")) null else row.getString("target_sync_id"),row.getLong("revision")).also {
+                require(it.kind in kinds && it.sourceId.isNotBlank() && it.revision>=0)
+                require(it.targetId==null || targets.getValue(it.kind).any { t->t.id==it.targetId })
+            }
+        }
+        require(data.distinctBy{it.kind to it.sourceId}.size==data.size)
+        return SharedBusinessMappings(data,targets)
+    }
+    fun businessMappings(g:UnifiedGrant):SharedBusinessMappings =
+        parseMappings(g,request("GET","$prefix/business/mappings?${businessQuery(g)}"))
+
+    fun setBusinessMapping(g:UnifiedGrant,row:SharedBusinessMapping,target:SharedBusinessTarget):SharedBusinessMappings {
+        businessQuery(g)
+        require(row.kind in setOf("LOCATION","COLLECTOR") && row.revision>=0)
+        return parseMappings(g,request("POST","$prefix/business/mappings",
+            JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision)
+                .put("kind",row.kind).put("source_sync_id",row.sourceId).put("target_sync_id",target.id)
+                .put("expected_revision",row.revision)))
+    }
+
 }
