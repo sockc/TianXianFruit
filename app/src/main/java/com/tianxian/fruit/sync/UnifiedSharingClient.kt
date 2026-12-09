@@ -18,7 +18,7 @@ internal data class UnifiedAccountInvite(val id:String,val source:String,val sou
 internal data class UnifiedCenter(val members:List<UnifiedMember>,val grants:List<UnifiedGrant>,
     val accountInvites:List<UnifiedAccountInvite>,val labels:Map<String,String>)
 internal data class SharedBusinessRow(val id:String,val store:String,val revenue:String,
-    val version:Long,val mapped:Boolean)
+    val version:Long,val mapped:Boolean,val targetStoreId:String?=null)
 internal data class SharedBusinessDay(val rows:List<SharedBusinessRow>,val blocked:Int)
 internal data class SharedBusinessTarget(val id:String,val name:String)
 internal data class SharedBusinessMapping(val kind:String,val sourceId:String,val name:String,
@@ -34,6 +34,9 @@ internal data class SharedBusinessSyncPage(val updated:Int,val held:Int,val next
 
 internal data class SharedEditCollector(val id:String,val name:String,val wechat:String,val alipay:String,val cash:String)
 internal data class SharedEditSnapshot(val rowId:String,val version:Long,val collectors:List<SharedEditCollector>,val revenue:String)
+
+internal data class SharedOwnSummary(val version:Long,val hasOwn:Boolean,val own:String,val shared:String,val total:String,
+    val current:Boolean,val sources:Int,val collectors:List<SharedBusinessTarget>)
 
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
@@ -167,7 +170,8 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
             require(canonical(row.getString("source_book_id"))==g.source && row.getString("date")==date)
             require(!row.getBoolean("posting_allowed") && !row.getBoolean("edit_allowed"))
             SharedBusinessRow(row.getString("original_record_id"),row.getString("store_name"),
-                row.getString("revenue"),row.getLong("row_version"),row.getBoolean("mappings_complete")).also {
+                row.getString("revenue"),row.getLong("row_version"),row.getBoolean("mappings_complete"),
+                if(row.isNull("target_store_sync_id")) null else row.getString("target_store_sync_id")).also {
                 require(it.id.isNotBlank() && it.version>0 &&
                     it.revenue.matches(Regex("[0-9]{1,12}\\.[0-9]{2}")))
             }
@@ -341,6 +345,60 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         require(j.getBoolean("isolated_shared_edit") && j.getString("status") in setOf("committed","already_committed") &&
             canonical(j.getString("operation_id"))==canonical(operation) && checkedEditMoney(j.getString("revenue"))==total)
         return j.getLong("row_version").also { require(it==old.version+1L) }
+    }
+
+    fun isolatedPromotionSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_isolated_promote") && !c.optBoolean("business_posting")
+    }
+    private fun ownScope(day:String,store:String,device:String):JSONObject {
+        require(java.time.LocalDate.parse(day).toString()==day && store.length in 1..80 && device.length in 8..64)
+        return JSONObject().put("recipient",book).put("day",day).put("target_store",store).put("device_id",device)
+    }
+    fun readOwnSummary(day:String,store:String,device:String):SharedOwnSummary {
+        val j=request("POST","$prefix/business/isolated-own-summary",ownScope(day,store,device))
+        require(j.getBoolean("isolated_only") && canonical(j.getString("recipient"))==book &&
+            j.getString("day")==day && j.getString("target_store")==store)
+        val own=j.getString("own_revenue");val shared=j.getString("shared_posted_revenue");val total=j.getString("aggregate_revenue")
+        require(checkedEditMoney(own)+checkedEditMoney(shared)==checkedEditMoney(total))
+        val collectors=rows(j.getJSONArray("available_collectors")) {
+            SharedBusinessTarget(it.getString("partner_sync_id"),it.getString("name")).also { c->require(c.id.length in 1..80) }
+        }
+        val hasOwn=j.getBoolean("has_own")
+        require(collectors.size<=100 && collectors.distinctBy{it.id}.size==collectors.size &&
+            (!hasOwn || collectors.isEmpty()) && (hasOwn || checkedEditMoney(own).signum()==0))
+        return SharedOwnSummary(j.getLong("target_version").also{require(it>0)},hasOwn,own,shared,total,
+            j.getBoolean("up_to_date"),j.getInt("source_count").also{require(it in 1..24)},collectors)
+    }
+    fun promoteOwn(day:String,store:String,device:String,old:SharedOwnSummary,collectors:List<SharedEditCollector>,
+                   expense:String,opening:String,closing:String,start:String,end:String,stillActive:()->Boolean):Long {
+        require(!old.hasOwn && old.current && collectors.size in 1..12 &&
+            collectors.distinctBy{it.id}.size==collectors.size && collectors.all{c->old.collectors.any{it.id==c.id}})
+        val total=collectors.fold(java.math.BigDecimal.ZERO) { sum,c ->
+            val net=checkedEditMoney(c.wechat)+checkedEditMoney(c.alipay)+checkedEditMoney(c.cash)
+            require(net.signum()>0);sum+net
+        }
+        listOf(expense,opening,closing).forEach {checkedEditMoney(it)}
+        require((start.isEmpty() && end.isEmpty()) || (start.length==5 && end.length==5))
+        val operation=UUID.randomUUID().toString()
+        val body=ownScope(day,store,device).put("target_version",old.version).put("operation_id",operation)
+            .put("expense",expense).put("opening_stock_value",opening).put("stock_left_value",closing)
+            .put("actual_start_time",start).put("actual_end_time",end).put("collectors",JSONArray().also { a->
+                collectors.forEach{c->a.put(JSONObject().put("partner_sync_id",c.id).put("wechat_income",c.wechat)
+                    .put("alipay_income",c.alipay).put("cash_income",c.cash))}
+            })
+        check(stillActive())
+        val p=request("POST","$prefix/business/isolated-own-promote-preview",body)
+        val combined=total+checkedEditMoney(old.shared)
+        fun exact(j:JSONObject,k:String,n:java.math.BigDecimal)=java.math.BigDecimal(j.getString(k)).compareTo(n)==0
+        require(p.getBoolean("isolated_only") && exact(p,"own_revenue",total) && exact(p,"revenue",combined))
+        val digest=p.getString("expected_digest");require(digest.matches(Regex("[0-9a-f]{64}")))
+        check(stillActive())
+        val result=request("POST","$prefix/business/isolated-own-promote-commit",body.put("expected_digest",digest))
+        require(result.getBoolean("isolated_only") && result.getString("status")=="committed" &&
+            canonical(result.getString("book_id"))==book && canonical(result.getString("operation_id"))==operation &&
+            exact(result,"revenue",combined))
+        return result.getLong("row_version").also { require(it==old.version+1) }
     }
 
 }
