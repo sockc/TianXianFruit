@@ -19,6 +19,8 @@ on:
     paths:
       - 'app/**'
       - 'tests/**'
+      - 'README.md'
+      - 'RELEASE_NOTES.md'
       - '**/*.gradle'
       - '**/*.gradle.kts'
       - 'gradle/**'
