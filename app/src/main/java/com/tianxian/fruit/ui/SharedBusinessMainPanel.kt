@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
 private data class MainSharedSource(val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String)
 private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?,
     val sources:List<MainSharedSource>)
-private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null,val ownLifecycle:Boolean=false)
-private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean)
+private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null,val ownLifecycle:Boolean=false,val overnight:Boolean=false,val originalOvernight:Boolean=false)
+private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean,val overnightSupported:Boolean,val outgoingPositions:List<MainSharedPosition>)
 
 /** RC17 closeout: posted amounts and existing isolated operations in the main table, on explicit request.
  * These amounts are already included in the local ledger when synced; never add
@@ -85,6 +85,16 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 }
                 val editSupported=grants.any{it.access==SharingAccess.EDIT} && client.isolatedSharedEditSupported()
                 val ownLifecycleSupported=client.isolatedOwnLifecycleSupported()
+                val overnightSupported=client.isolatedOvernightEditSupported()
+                // Only the original owner's current local positions are candidates.
+                // The server read still requires an exact bound original and proof.
+                val outgoing=if(overnightSupported && center.grants.any{
+                    it.source==client.book && it.module==SharingModule.BUSINESS && it.state=="ACTIVE"
+                })db.getDailyRecords(day).filter{!db.isV96SharedBusinessProtected(it.id)}.mapNotNull{record->
+                    db.getStoreSyncId(record.storeId).takeIf{it.isNotBlank()}?.let{
+                        MainSharedPosition(record.storeName,it,null,emptyList())
+                    }
+                }.distinctBy{it.id} else emptyList()
                 MainSharedReport(targets.entries.sortedBy{it.value}.map { (id,name) ->
                     check(stillActive())
                     val summary=try { client.readOwnSummary(day,id,device) }
@@ -95,7 +105,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         db.rememberV96SharedPosition(client.book,day,id,summary.version)
                     }
                     MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
-                },unresolved,editSupported,ownLifecycleSupported)
+                },unresolved,editSupported,ownLifecycleSupported,overnightSupported,outgoing)
             }
             if(stillActive()) report=next
         } catch(e:CancellationException){throw e}
@@ -134,6 +144,11 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                                 onRequestLeave { if(stillActive()) action=MainSharedAction(p,ownLifecycle=true) }
                             }) {Text("修改／删除本人营业")}
                         }
+                        if(s.hasOwn && s.current && r.overnightSupported) {
+                            TextButton(enabled=!busy && action==null,onClick={
+                                onRequestLeave{if(stillActive())action=MainSharedAction(p,overnight=true)}
+                            }){Text("修正本人凌晨收款")}
+                        }
                     }
                     if(r.editSupported && p.sources.any{it.grant.access==SharingAccess.EDIT}) {
                         p.sources.filter{it.grant.access==SharingAccess.EDIT}.forEach{source->
@@ -143,6 +158,16 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         }
                     }
                 }
+            }
+            if(r.outgoingPositions.isNotEmpty()){
+                HorizontalDivider()
+                Text("本人已共享的原始营业 · 凌晨来源修正",style=MaterialTheme.typography.titleSmall)
+                r.outgoingPositions.forEach{p->
+                    TextButton(enabled=!busy && action==null,onClick={
+                        onRequestLeave{if(stillActive())action=MainSharedAction(p,overnight=true,originalOvernight=true)}
+                    }){Text(p.name+" · 修正原始凌晨收款")}
+                }
+                Text("仅原账本所有者可操作；实际已入账及来源身份由服务器核对。",style=MaterialTheme.typography.bodySmall)
             }
             if(r.unresolved>0)Text("${r.unresolved} 条来源尚需映射或核对",style=MaterialTheme.typography.bodySmall)
         }
@@ -157,11 +182,14 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
             }
             AlertDialog(
                 onDismissRequest={if(!actionBusy)close()},
-                title={Text(chosen.position.name+" · "+when{chosen.ownLifecycle->"本人营业";chosen.source==null->"新增本人营业";else->"原始共享营业"})},
+                title={Text(chosen.position.name+" · "+when{chosen.overnight->"凌晨收款";chosen.ownLifecycle->"本人营业";chosen.source==null->"新增本人营业";else->"原始共享营业"})},
                 text={
                     Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState())){
                         val source=chosen.source
-                        if(chosen.ownLifecycle){
+                        if(chosen.overnight){
+                            SharedOvernightEditPanel(db,client,day,chosen.position.id,chosen.originalOvernight,
+                                chosen.position.summary,onChanged=close,onBusyChange={actionBusy=it})
+                        }else if(chosen.ownLifecycle){
                             chosen.position.summary?.let{s->
                                 SharedOwnLifecyclePanel(client,day,chosen.position.id,s,onChanged=close,onBusyChange={actionBusy=it})
                             }
