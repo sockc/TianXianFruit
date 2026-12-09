@@ -33,7 +33,7 @@ internal data class BusinessPostingPreview(val preferenceRevision:Long,val rows:
 internal data class SharedBusinessSyncPage(val updated:Int,val held:Int,val nextStore:String?)
 
 internal data class SharedEditCollector(val id:String,val name:String,val wechat:String,val alipay:String,val cash:String)
-internal data class SharedEditSnapshot(val rowId:String,val version:Long,val collectors:List<SharedEditCollector>,val revenue:String)
+internal data class SharedEditSnapshot(val rowId:String,val version:Long,val collectors:List<SharedEditCollector>,val revenue:String,val deleteOnly:Boolean=false)
 
 internal data class SharedOwnSummary(val version:Long,val hasOwn:Boolean,val own:String,val shared:String,val total:String,
     val current:Boolean,val sources:Int,val collectors:List<SharedBusinessTarget>)
@@ -370,7 +370,9 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val revenue=j.getString("revenue")
         require(checkedEditMoney(revenue)==collectors.flatMap{listOf(it.wechat,it.alipay,it.cash)}
             .fold(java.math.BigDecimal.ZERO){total,amount->total+checkedEditMoney(amount)}.setScale(2))
-        return SharedEditSnapshot(row.id,version,collectors,revenue)
+        val deleteOnly=j.optBoolean("delete_only",false)
+        require(!deleteOnly || g.source==book)
+        return SharedEditSnapshot(row.id,version,collectors,revenue,deleteOnly)
     }
     private fun checkedEditMoney(value:String):java.math.BigDecimal {
         require(value.matches(Regex("(0|[1-9][0-9]{0,6})\\.[0-9]{2}")))
@@ -378,7 +380,7 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
     }
     fun commitSharedEdit(g:UnifiedGrant,day:String,old:SharedEditSnapshot,collectors:List<SharedEditCollector>,
                          deviceId:String,operation:String):Long {
-        require(collectors.map{it.id}==old.collectors.map{it.id} && collectors.size in 1..12 && old.version>0)
+        require(!old.deleteOnly && collectors.map{it.id}==old.collectors.map{it.id} && collectors.size in 1..12 && old.version>0)
         val total=collectors.flatMap{listOf(it.wechat,it.alipay,it.cash)}
             .fold(java.math.BigDecimal.ZERO){sum,amount->sum+checkedEditMoney(amount)}.setScale(2)
         require(total.signum()>0)
