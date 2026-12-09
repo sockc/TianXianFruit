@@ -3315,7 +3315,9 @@ class CloudSyncManager(
 
             // Only after ordinary local uploads and prior business recovery.
             // Server V96 independently verifies real test DB, owner, device, day and finance.
-            if (expectedAutoKey != null && expectedRecoveryScope == null && scheduleSharedImport &&
+            // Manual and automatic sync both reconcile actual shared business records.
+            // The original queue, conflict, owner and session gates below are unchanged.
+            if (expectedRecoveryScope == null && scheduleSharedImport &&
                 !permissionChanged && blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
                 cloudBook.role == "OWNER" && cloudBook.id == book.id && cloudBook.id == book.cloudBookId &&
                 cloudBook.ownerUsername == current.username && !V69ReadOnlyPolicy.isDedicated(book.name) &&
