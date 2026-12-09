@@ -16,8 +16,16 @@ import kotlinx.coroutines.withContext
 /** Only an exact selected cloud ledger may open the candidate management UI.
  * No legacy grants or financial posting are inferred from V96 metadata. */
 @Composable
-internal fun UnifiedSharingHost(session:CloudSession?, book:LedgerBook, module:SharingModule?,
-    showEntry:Boolean=true, content:@Composable ()->Unit) {
+internal fun UnifiedSharingHost(session:CloudSession?, book:LedgerBook, module:SharingModule,
+    content:@Composable ()->Unit) {
+    Column(Modifier.fillMaxSize()) {
+        UnifiedSharingEntryPoint(session,book,module)
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    }
+}
+
+@Composable
+internal fun UnifiedSharingEntryPoint(session:CloudSession?,book:LedgerBook,module:SharingModule?) {
     val client=remember(session?.baseUrl,session?.username,session?.token,book.cloudBookId,book.permission) {
         if(session==null || book.permission!="OWNER" || book.cloudBookId.isBlank()) null
         else runCatching { UnifiedSharingClient(session,book.cloudBookId) }.getOrNull()
@@ -32,13 +40,10 @@ internal fun UnifiedSharingHost(session:CloudSession?, book:LedgerBook, module:S
             catch(_:Exception) { supported=false }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        if(supported && showEntry) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp)) {
-                TextButton(onClick={opened=true}) { Text(if(module==null) "共享管理" else "${module.label()}共享 · 管理") }
-            }
+    if(supported) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp)) {
+            TextButton(onClick={opened=true}) { Text(if(module==null) "共享管理" else "${module.label()}共享 · 管理") }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
     }
     if(opened && supported && client!=null) {
         UnifiedSharingDialog(client,module,onDismiss={opened=false})
@@ -125,8 +130,8 @@ private fun UnifiedSharingDialog(client:UnifiedSharingClient,initialModule:Shari
                                 Text("${m.label()} · ${g?.let{stateLabel(it.state)}?:"未共享"}")
                                 if(connected || g?.state in setOf("REQUESTED","OFFERED")) {
                                     Row {
-                                        TextButton(onClick={perform{client.offer(other,m,SharingAccess.VIEW,false,g?.revision?:0L)}}) {Text("仅查看")}
-                                        TextButton(onClick={perform{client.offer(other,m,SharingAccess.EDIT,false,g?.revision?:0L)}}) {Text("可修改")}
+                                        TextButton(onClick={perform{client.offer(other,m,SharingAccess.VIEW,g?.cost?:false,g?.revision?:0L)}}) {Text("仅查看")}
+                                        TextButton(onClick={perform{client.offer(other,m,SharingAccess.EDIT,g?.cost?:false,g?.revision?:0L)}}) {Text("可修改")}
                                     }
                                 }
                                 if(g!=null && g.state in setOf("REQUESTED","OFFERED","ACTIVE")) {
