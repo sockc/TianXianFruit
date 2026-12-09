@@ -12045,7 +12045,7 @@ private fun SessionScreen(
         }
 
         item {
-            SharedBusinessMainPanel(cloudSyncManager.session(), currentBook, date, dataVersion)
+            SharedBusinessMainPanel(cloudSyncManager.session(), currentBook, date, dataVersion, onRequestLeave)
         }
 
         if (hasImportedBusinessPayments) {
