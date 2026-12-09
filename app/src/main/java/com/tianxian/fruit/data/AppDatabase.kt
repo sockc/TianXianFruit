@@ -2355,6 +2355,7 @@ class AppDatabase(
         db: SQLiteDatabase
     ) {
         super.onOpen(db)
+        if (!db.isReadOnly) ensureV96BusinessFence(db)
 
         if (
             tableExists(
@@ -12487,6 +12488,36 @@ class AppDatabase(
         return changed
     }
 
+    // Local-only evidence: never synchronized as a financial row. A successful
+    // exact server summary pins a location until an authoritative release
+    // protocol exists. Neither an HTTP error nor a missing source clears it.
+    private fun ensureV96BusinessFence(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS v96_shared_business_fence(ledger_id TEXT NOT NULL, business_day TEXT NOT NULL, store_sync_id TEXT NOT NULL, record_sync_id TEXT NOT NULL, PRIMARY KEY(ledger_id,business_day,store_sync_id))")
+    }
+
+    internal fun rememberV96SharedPosition(expectedLedger: String, day: String, storeSyncId: String) {
+        require(ledgerId == expectedLedger && java.time.LocalDate.parse(day).toString() == day)
+        require(storeSyncId.isNotBlank() && storeSyncId.length <= 80 && storeSyncId == storeSyncId.trim())
+        val sid = UUID.nameUUIDFromBytes(("store_daily_record|" + day + "|" + storeSyncId).toByteArray(Charsets.UTF_8)).toString()
+        val db = writableDatabase
+        ensureV96BusinessFence(db)
+        db.execSQL("INSERT OR IGNORE INTO v96_shared_business_fence(ledger_id,business_day,store_sync_id,record_sync_id) VALUES(?,?,?,?)",
+            arrayOf(ledgerId,day,storeSyncId,sid))
+    }
+
+    private fun v96LocationProtected(db: SQLiteDatabase, day: String, storeSyncId: String): Boolean =
+        tableExists(db,"v96_shared_business_fence") && db.rawQuery(
+            "SELECT 1 FROM v96_shared_business_fence WHERE ledger_id=? AND business_day=? AND store_sync_id=? LIMIT 1",
+            arrayOf(ledgerId,day,storeSyncId)).use { it.moveToFirst() }
+
+    private fun v96RecordProtected(db: SQLiteDatabase, id: Long): Boolean =
+        tableExists(db,"v96_shared_business_fence") && db.rawQuery(
+            "SELECT 1 FROM store_daily_record d JOIN v96_shared_business_fence f ON f.ledger_id=? AND (f.record_sync_id=d.sync_id OR (f.business_day=d.date AND (f.store_sync_id=d.store_sync_id OR EXISTS (SELECT 1 FROM store s WHERE s.id=d.store_id AND s.sync_id=f.store_sync_id)))) WHERE d.id=? LIMIT 1",
+            arrayOf(ledgerId,id.toString())).use { it.moveToFirst() }
+
+    internal fun isV96SharedBusinessProtected(id: Long): Boolean =
+        v96RecordProtected(readableDatabase,id)
+
     fun saveStoreDailyRecord(
         recordId: Long? = null,
         date: String,
@@ -12812,6 +12843,11 @@ class AppDatabase(
 
         db.beginTransaction()
         try {
+            // Check inside the same transaction as the original financial edit.
+            if ((targetId != null && v96RecordProtected(db,targetId)) ||
+                v96LocationProtected(db,date,stableStoreSyncId)) {
+                return StoreDailySaveResult(false,"共享营业汇总受保护，请通过营业共享分项操作")
+            }
             val values = ContentValues().apply {
                 put("date", date)
                 put("store_id", freshStore.id)
@@ -12924,6 +12960,7 @@ class AppDatabase(
         val db = writableDatabase
         db.beginTransaction()
         val deleted = try {
+            if (v96RecordProtected(db,id)) return false
             val now = System.currentTimeMillis()
             val changed = db.update("store_daily_record", ContentValues().apply {
                 put("deleted", 1)
