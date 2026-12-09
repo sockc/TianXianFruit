@@ -11219,6 +11219,7 @@ private fun SessionScreen(
     var message by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
     var deleteRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
+    var sharedRecordAction by remember(db, currentBook.id) { mutableStateOf<Pair<StoreDailyRecord, Boolean>?>(null) }
     var pendingBusinessSupplement by remember(date) {
         mutableStateOf<BusinessPaymentSupplement?>(null)
     }
@@ -11466,8 +11467,9 @@ private fun SessionScreen(
 
     fun loadRecord(r: StoreDailyRecord) {
         if (db.isV96SharedBusinessProtected(r.id)) {
-            message = "共享营业汇总受保护，请展开本人／共享营业分项操作"
-            isError = true
+            // Protected totals are never loaded into the ordinary money editor.
+            // Preserve the exact historical row's own date/position, not workDate.
+            sharedRecordAction = r to false
             return
         }
         editingRecordId = r.id
@@ -12825,7 +12827,11 @@ private fun SessionScreen(
                                                 record.date,
                                                 "删除 ${record.date} · ${record.storeName} 营业记录"
                                             ) {
-                                                deleteRecord = record
+                                                if (db.isV96SharedBusinessProtected(record.id)) {
+                                                    sharedRecordAction = record to true
+                                                } else {
+                                                    deleteRecord = record
+                                                }
                                             }
                                         }
                                     }
@@ -13006,6 +13012,11 @@ private fun SessionScreen(
                             pendingBusinessSupplement = null
                             pendingBusinessSupplementRecordId = null
                             onRequestLeave {
+                                if (db.isV96SharedBusinessProtected(targetRecord.id)) {
+                                    sharedRecordAction = targetRecord to false
+                                    message = "共享营业须按分项修改，未自动补入账单"
+                                    return@onRequestLeave
+                                }
                                 loadRecord(
                                     targetRecord
                                 )
@@ -13096,6 +13107,28 @@ private fun SessionScreen(
             if (newId > 0) storeId = newId
             onChanged()
         }
+    }
+
+    // Direct entry from the ordinary business history; do not switch date or
+    // populate a writable aggregate while another record is selected.
+    sharedRecordAction?.let { (r, deleting) ->
+        val selectedStoreSyncId = db.getStoreSyncId(r.storeId)
+        AlertDialog(
+            onDismissRequest = { sharedRecordAction = null },
+            title = { Text("${r.date} · ${r.storeName} · " + if (deleting) "删除营业" else "修改营业") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 500.dp).verticalScroll(rememberScrollState())) {
+                    if (selectedStoreSyncId.isBlank()) {
+                        Text("位置身份不明确，不能修改共享营业。")
+                    } else {
+                        Text("已入账合计 ${money(r.revenue)}；本人和共享收入分别处理。", style = MaterialTheme.typography.bodySmall)
+                        SharedBusinessMainPanel(db, cloudSyncManager.session(), currentBook, r.date, dataVersion,
+                            onRequestLeave, focusStore = selectedStoreSyncId, focusDelete = deleting)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { sharedRecordAction = null }) { Text("关闭") } }
+        )
     }
 
     deleteRecord?.let { r ->
