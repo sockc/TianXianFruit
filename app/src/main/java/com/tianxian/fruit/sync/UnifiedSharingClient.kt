@@ -30,6 +30,8 @@ internal data class BusinessPostingPreference(val enabled:Boolean,val effectiveD
 internal data class BusinessPostingPreviewRow(val id:String,val version:Long,val clear:Boolean,val reasons:List<String>)
 internal data class BusinessPostingPreview(val preferenceRevision:Long,val rows:List<BusinessPostingPreviewRow>,val blocked:Int)
 
+internal data class SharedBusinessSyncPage(val updated:Int,val held:Int,val nextStore:String?)
+
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
     companion object {
@@ -240,6 +242,46 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         }
         require(data.distinctBy{it.id}.size==data.size)
         return BusinessPostingPreview(j.getLong("preference_revision").also{require(it>=0)},data,j.getInt("blocked_count").also{require(it>=0)})
+    }
+
+    /** RC14 isolated background admission. Never falls back to the manual
+     * posting routes, and never sends client-side financial amounts. */
+    fun backgroundAdmission(deviceId:String):String? {
+        require(deviceId.length in 8..64)
+        val encoded=java.net.URLEncoder.encode(deviceId,"UTF-8")
+        val j=try {
+            request("GET","$prefix/business/isolated-sync-admission?recipient=$book&device_id=$encoded")
+        } catch(e:CloudApiException) {
+            if(e.statusCode==404) return null
+            throw e
+        }
+        require(j.getBoolean("isolated_only") && j.getBoolean("background_sync") &&
+            j.getInt("version")==1 && canonical(j.getString("recipient"))==book)
+        val day=j.getString("day")
+        require(java.time.LocalDate.parse(day).toString()==day)
+        return day
+    }
+    fun backgroundPage(deviceId:String,day:String,after:String):SharedBusinessSyncPage {
+        require(deviceId.length in 8..64 && after.length<=80 &&
+            java.time.LocalDate.parse(day).toString()==day)
+        val j=request("POST","$prefix/business/isolated-sync",
+            JSONObject().put("recipient",book).put("device_id",deviceId).put("day",day)
+                .put("after_store",after).put("limit",10))
+        require(j.getBoolean("isolated_only") && j.getInt("version")==1 &&
+            canonical(j.getString("recipient"))==book && j.getString("day")==day)
+        val statuses=setOf("committed","retracted","unchanged","blocked","failed",
+            "closed_pure_shared","pending_own_sale","pending_target_tombstone","pending_rc7_reconciliation")
+        val data=rows(j.getJSONArray("results")) {
+            val store=it.getString("target_store")
+            val status=it.getString("status")
+            require(store.length in 1..80 && store!=after && status in statuses)
+            store to status
+        }
+        require(data.size<=10 && data.distinctBy{it.first}.size==data.size)
+        val cursor=if(j.isNull("next_store")) null else j.getString("next_store")
+        require(cursor==null || (data.size==10 && cursor==data.last().first && cursor!=after))
+        return SharedBusinessSyncPage(data.count{it.second in setOf("committed","retracted")},
+            data.count{it.second !in setOf("committed","retracted","unchanged","closed_pure_shared")},cursor)
     }
 
 }
