@@ -12519,7 +12519,7 @@ class AppDatabase(
 
     // A release must accompany the exact server UPSERT, already present locally,
     // with no pending local edit or conflict. Preserve the version as a replay fence.
-    internal fun releaseV96SharedPosition(expectedLedger:String,day:String,storeSyncId:String,record:String,version:Long) {
+    internal fun releaseV96SharedPosition(expectedLedger:String,day:String,storeSyncId:String,record:String,version:Long):Boolean {
         require(version>0 && record==v96FenceIdentity(expectedLedger,day,storeSyncId))
         val db=writableDatabase
         db.beginTransaction()
@@ -12533,6 +12533,7 @@ class AppDatabase(
                     arrayOf(version.toString(),ledgerId,day,storeSyncId,record,version.toString()))
             }
             db.setTransactionSuccessful()
+            return synced && !pending && !conflict
         }finally{db.endTransaction()}
     }
 
