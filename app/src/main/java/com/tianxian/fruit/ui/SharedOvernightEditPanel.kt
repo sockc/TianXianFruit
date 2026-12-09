@@ -32,7 +32,7 @@ internal fun SharedOvernightEditPanel(db:AppDatabase,client:UnifiedSharingClient
     val labels=listOf("微信","支付宝","现金")
     fun activeBook():LedgerBook?=runtime.ledgerManager.currentBook().takeIf{
         client.sameSession(runtime.cloud.session()) && it.cloudEnabled && it.permission=="OWNER" &&
-            it.id==client.book && it.cloudBookId==client.book && it.name.startsWith("iOS_TEST_") && db.ledgerId==client.book
+            it.id==client.book && it.cloudBookId==client.book && !V69ReadOnlyPolicy.isDedicated(it.name) && db.ledgerId==client.book
     }
     fun amount(v:String):String?=if(v.matches(Regex("(0|[1-9][0-9]{0,6})([.][0-9]{0,2})?")))
         runCatching{BigDecimal(v.removeSuffix(".")).setScale(2).toPlainString()}.getOrNull() else null
@@ -49,7 +49,7 @@ internal fun SharedOvernightEditPanel(db:AppDatabase,client:UnifiedSharingClient
             val result=withContext(Dispatchers.IO){
                 check(activeBook()!=null)
                 CustomerCloudBridge.withCleanOvernightEdit(context,db,client.book){
-                    client.readOvernightEdit(day,store,runtime.ledgerManager.deviceId,source,expected)
+                    client.readOvernightEdit(day,store,runtime.cloud.unifiedSharingDeviceId(client),source,expected)
                 }
             }
             if(activeBook()!=null){
@@ -70,7 +70,7 @@ internal fun SharedOvernightEditPanel(db:AppDatabase,client:UnifiedSharingClient
                 withContext(Dispatchers.IO){
                     check(activeBook()!=null)
                     CustomerCloudBridge.withCleanOvernightEdit(context,db,client.book){
-                        client.commitOvernightEdit(day,store,runtime.ledgerManager.deviceId,old,row,n,f,flags){
+                        client.commitOvernightEdit(day,store,runtime.cloud.unifiedSharingDeviceId(client),old,row,n,f,flags){
                             activeBook()!=null
                         }
                     }
