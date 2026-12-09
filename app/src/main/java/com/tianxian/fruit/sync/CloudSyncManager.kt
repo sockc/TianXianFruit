@@ -163,6 +163,10 @@ class CloudSyncManager(
     )
     private val sharedImportAdmissions = mutableMapOf<String, SharedImportAdmission>()
     private val sharedImportScheduled = mutableSetOf<String>()
+    // Process-local throttle and cursor only. No business payload or token is stored.
+    private data class BusinessBackgroundCursor(val day:String,val after:String)
+    private val businessBackgroundLast = linkedMapOf<String,Long>()
+    private val businessBackgroundCursor = linkedMapOf<String,BusinessBackgroundCursor>()
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
         SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
@@ -172,6 +176,8 @@ class CloudSyncManager(
         sharedImportAdmissions.clear()
         sharedImportScheduled.clear()
         sharedImportReadbackLimiter.clear()
+        businessBackgroundLast.clear()
+        businessBackgroundCursor.clear()
     }
 
     private val autoRunning =
@@ -3267,6 +3273,7 @@ class CloudSyncManager(
             }
         }
 
+        var businessBackgroundNote = ""
         var downloadedCount = 0
         var cursor =
             db.getServerCursor()
@@ -3298,6 +3305,17 @@ class CloudSyncManager(
                         book.id
                     )
                 }
+            }
+
+            // Only after ordinary local uploads and prior business recovery.
+            // Server V96 independently verifies real test DB, owner, device, day and finance.
+            if (expectedAutoKey != null && expectedRecoveryScope == null && scheduleSharedImport &&
+                !permissionChanged && blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
+                cloudBook.role == "OWNER" && cloudBook.id == book.id && cloudBook.id == book.cloudBookId &&
+                cloudBook.ownerUsername == current.username && book.name.startsWith("iOS_TEST_") &&
+                cloudBook.name.startsWith("iOS_TEST_") && db.getPendingSyncChangeCount() == 0 &&
+                db.getSyncConflictCount() == 0 && !atomicPurchaseJournal.has(book.id)) {
+                businessBackgroundNote = runBusinessBackgroundPage(current,book,db)
             }
 
             val needsActivityBackfill =
@@ -3486,6 +3504,11 @@ class CloudSyncManager(
             db.getManualSyncConflictCount() == 0) {
             enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor(), scheduleSharedImport, expectedRecoveryScope)
         }
+        if (businessBackgroundNote.isNotBlank() && customerSyncNote.isBlank() &&
+            conflictCount == 0 && !sharedCollisionDeferred && storeDailyBackfill.unresolved == 0) {
+            db.setLastCloudSync(db.getLastCloudSyncAt(),businessBackgroundNote)
+        }
+        val notes = listOf(businessBackgroundNote,customerSyncNote).filter { it.isNotBlank() }
         return CloudSyncResult(
             uploaded =
                 uploadedCount,
@@ -3495,12 +3518,55 @@ class CloudSyncManager(
                 conflictCount,
             serverCursor =
                 cursor,
-            message = if (customerSyncNote.isBlank()) message
-                else "$message；$customerSyncNote",
+            message = (listOf(message)+notes).joinToString("；"),
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
                 sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
+    }
+
+    /** Called under the ordinary sync monitor. A bounded single page is
+     * followed by the existing pull; never changes the local accounting DB
+     * directly. Further pages resume on a later ordinary background sync. */
+    private fun runBusinessBackgroundPage(current:CloudSession,book:LedgerBook,db:AppDatabase):String {
+        fun live() = !closed && session()==current &&
+            ledgerManager.getBook(book.id)?.let {
+                it.permission=="OWNER" && it.cloudBookId==book.cloudBookId &&
+                    it.name.startsWith("iOS_TEST_")
+            }==true && db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0
+        if (!live()) return ""
+        val scope=importRecoveryScope(current,book.id)
+        val now=android.os.SystemClock.elapsedRealtime()
+        if (businessBackgroundLast[scope]?.let { now-it<60_000L }==true) return ""
+        businessBackgroundLast[scope]=now
+        while (businessBackgroundLast.size>64) {
+            val oldest=businessBackgroundLast.keys.first()
+            businessBackgroundLast.remove(oldest)
+            businessBackgroundCursor.remove(oldest)
+        }
+        return try {
+            val client=UnifiedSharingClient(current,book.cloudBookId)
+            val day=client.backgroundAdmission(ledgerManager.deviceId)
+            if(day==null) {
+                businessBackgroundCursor.remove(scope)
+                ""
+            } else if(!live() || importRecoveryScope(current,book.id)!=scope) {
+                ""
+            } else {
+                val after=businessBackgroundCursor[scope]?.takeIf { it.day==day }?.after.orEmpty()
+                val page=client.backgroundPage(ledgerManager.deviceId,day,after)
+                if (page.nextStore==null) businessBackgroundCursor.remove(scope)
+                else businessBackgroundCursor[scope]=BusinessBackgroundCursor(day,page.nextStore)
+                if(page.held>0) "共享营业有 ${page.held} 个位置待核对，其他记录独立同步"
+                else if(page.nextStore!=null) "共享营业仍有后续位置待同步"
+                else ""
+            }
+        } catch (e:Exception) {
+            // No immediate retry after an uncertain write. Ordinary pull still
+            // reconciles any committed server events. Next sync is idempotent.
+            if(e is InterruptedException) Thread.currentThread().interrupt()
+            "共享营业暂未同步完成，请稍后核对；本机数据仍保留"
+        }
     }
 
     private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
