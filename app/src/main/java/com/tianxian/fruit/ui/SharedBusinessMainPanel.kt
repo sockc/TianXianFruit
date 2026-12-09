@@ -1,6 +1,8 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,14 +13,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?)
-private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int)
+private data class MainSharedSource(val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String)
+private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?,
+    val sources:List<MainSharedSource>)
+private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null)
+private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean)
 
-/** RC17C: read-only posted amounts in the main business table, on explicit request.
+/** RC17 closeout: posted amounts and existing isolated operations in the main table, on explicit request.
  * These amounts are already included in the local ledger when synced; never add
  * them to todayRecords, derive a new sale, or silently alter a receipt draft. */
 @Composable
-internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:String,dataVersion:Int) {
+internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:String,dataVersion:Int,
+    onRequestLeave:((()->Unit)->Unit)) {
     val client=remember(session,book.id,book.cloudBookId,book.permission,book.name,book.cloudEnabled) {
         if(session==null || !book.cloudEnabled || book.permission!="OWNER" ||
             !book.name.startsWith("iOS_TEST_") || book.id!=book.cloudBookId) null
@@ -26,19 +32,21 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
     } ?: return
     val context=LocalContext.current.applicationContext
     val runtime=remember(context){SharedImportRecoveryRuntime.get(context)}
-    var expanded by remember(client,day,dataVersion){mutableStateOf(false)}
-    var reload by remember(client,day,dataVersion){mutableIntStateOf(0)}
+    var expanded by remember(client,day){mutableStateOf(false)}
+    var reload by remember(client,day){mutableIntStateOf(0)}
     var report by remember(client,day,dataVersion){mutableStateOf<MainSharedReport?>(null)}
     var error by remember(client,day,dataVersion){mutableStateOf("")}
     var busy by remember(client,day,dataVersion){mutableStateOf(false)}
+    var action by remember(client,day){mutableStateOf<MainSharedAction?>(null)}
+    var actionBusy by remember(client,day){mutableStateOf(false)}
     fun stillActive():Boolean {
         val selected=runtime.ledgerManager.currentBook()
         return client.sameSession(runtime.cloud.session()) && selected.cloudEnabled &&
             selected.permission=="OWNER" && selected.id==client.book &&
             selected.cloudBookId==client.book && selected.name.startsWith("iOS_TEST_")
     }
-    LaunchedEffect(client,day,dataVersion,expanded,reload) {
-        if(!expanded) return@LaunchedEffect
+    LaunchedEffect(client,day,dataVersion,expanded,reload,action!=null) {
+        if(!expanded || action!=null) return@LaunchedEffect
         busy=true;report=null;error=""
         try {
             val next=withContext(Dispatchers.IO) {
@@ -46,11 +54,13 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
                 check(client.isolatedPromotionSupported()) { "当前服务器未开启共享营业入账核对" }
                 val device=runtime.ledgerManager.deviceId
                 check(client.backgroundAdmission(device)==day) { "仅支持服务器当前营业日的入账核对" }
-                val grants=client.center().grants.filter {
+                val center=client.center()
+                val grants=center.grants.filter {
                     it.recipient==client.book && it.module==SharingModule.BUSINESS && it.state=="ACTIVE"
                 }
                 check(grants.size<=12) { "共享成员较多，请在共享管理中逐个核对" }
                 val targets=linkedMapOf<String,String>()
+                val sourceRows=linkedMapOf<String,MutableList<MainSharedSource>>()
                 var unresolved=0
                 for(g in grants) {
                     check(stillActive())
@@ -65,15 +75,21 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
                         check(targets[id]==null || targets[id]==name) { "位置资料已变化，请刷新" }
                         targets[id]=name
                     }
+                    rows.rows.filter{it.mapped}.forEach{row->
+                        val id=row.targetStoreId ?: return@forEach
+                        sourceRows.getOrPut(id){mutableListOf()}.add(
+                            MainSharedSource(g,row,center.labels[g.source] ?: "共享账本 …"+g.source.takeLast(8)))
+                    }
                     check(targets.size<=24) { "共享位置较多，请在共享管理中逐个核对" }
                 }
+                val editSupported=grants.any{it.access==SharingAccess.EDIT} && client.isolatedSharedEditSupported()
                 MainSharedReport(targets.entries.sortedBy{it.value}.map { (id,name) ->
                     check(stillActive())
                     val summary=try { client.readOwnSummary(day,id,device) }
                     catch(e:CancellationException){throw e}
                     catch(_:Exception){null}
-                    MainSharedPosition(name,id,summary)
-                },unresolved)
+                    MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
+                },unresolved,editSupported)
             }
             if(stillActive()) report=next
         } catch(e:CancellationException){throw e}
@@ -81,8 +97,8 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
         finally{busy=false}
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-        TextButton(onClick={expanded=!expanded}){Text(if(expanded)"收起共享营业分项" else "查看本人／共享营业分项")}
-        if(expanded) TextButton(enabled=!busy,onClick={reload++}){Text("刷新")}
+        TextButton(enabled=action==null,onClick={expanded=!expanded}){Text(if(expanded)"收起共享营业分项" else "查看本人／共享营业分项")}
+        if(expanded) TextButton(enabled=!busy && action==null,onClick={reload++}){Text("刷新")}
     }
     if(expanded) {
         if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -102,10 +118,51 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
                             Text("合计 ${s.total}",style=MaterialTheme.typography.bodySmall)
                         }
                         if(!s.current)Text("来源已有变化，以上仅为已入账金额",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                        if(!s.hasOwn && s.current && s.collectors.isNotEmpty()) {
+                            TextButton(enabled=!busy && action==null,onClick={
+                                onRequestLeave { if(stillActive()) action=MainSharedAction(p) }
+                            }) {Text("新增本人营业")}
+                        }
+                    }
+                    if(r.editSupported && p.sources.any{it.grant.access==SharingAccess.EDIT}) {
+                        p.sources.filter{it.grant.access==SharingAccess.EDIT}.forEach{source->
+                            TextButton(enabled=!busy && action==null,onClick={
+                                onRequestLeave { if(stillActive()) action=MainSharedAction(p,source) }
+                            }) {Text("修改原始营业 · "+source.label+" · "+source.row.store)}
+                        }
                     }
                 }
             }
             if(r.unresolved>0)Text("${r.unresolved} 条来源尚需映射或核对",style=MaterialTheme.typography.bodySmall)
+        }
+    }
+    action?.let{chosen->
+        if(stillActive()) {
+            val close={
+                action=null
+                actionBusy=false
+                reload++
+                Unit
+            }
+            AlertDialog(
+                onDismissRequest={if(!actionBusy)close()},
+                title={Text(chosen.position.name+" · "+if(chosen.source==null)"新增本人营业" else "原始共享营业")},
+                text={
+                    Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState())){
+                        val source=chosen.source
+                        if(source==null){
+                            Text("仅录入本人实际营业，不得包含共享金额。请先核对最新入账。",style=MaterialTheme.typography.bodySmall)
+                            SharedOwnPositionPanel(client,day,chosen.position.id,chosen.position.name,true,
+                                onChanged=close,onBusyChange={actionBusy=it})
+                        }else{
+                            Text(source.label+" · "+source.row.store,style=MaterialTheme.typography.bodySmall)
+                            SharedOriginalEditor(client,source.grant,day,source.row,true,
+                                onChanged=close,onBusyChange={actionBusy=it})
+                        }
+                    }
+                },
+                confirmButton={TextButton(enabled=!actionBusy,onClick=close){Text("关闭")}}
+            )
         }
     }
 }
