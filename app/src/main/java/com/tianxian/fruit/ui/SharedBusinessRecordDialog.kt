@@ -60,9 +60,9 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                     it.state=="ACTIVE" && it.access!=SharingAccess.NONE}
                 check(grants.size<=12)
                 for(g in grants){
-                    val bound=client.postingPreview(g,day).rows.filter{"ALREADY_BOUND" in it.reasons}.associateBy{it.id}
+                    val referenceId=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
                     for(row in client.businessDay(g,day).rows){
-                        if(row.targetStoreId==store && row.mapped && bound[row.id]?.version==row.version)
+                        if(row.directOriginal && row.referenceKnown && row.referenceRecordId==referenceId && row.referenceSourceVersion==row.version)
                             sources+=RecordSource(g,row,center.labels[g.source] ?: "共享账号 …"+g.source.takeLast(8))
                     }
                 }
