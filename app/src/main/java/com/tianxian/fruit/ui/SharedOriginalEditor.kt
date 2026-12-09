@@ -18,7 +18,7 @@ import java.util.UUID
  * The existing local-first ordinary ledger editor is unchanged. */
 @Composable
 internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant,day:String,
-    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit) {
+    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={}) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context) { SharedImportRecoveryRuntime.get(context) }
     var snapshot by remember(client,grant,day,row.id,row.version) { mutableStateOf<SharedEditSnapshot?>(null) }
@@ -42,7 +42,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
     if(snapshot==null) {
         TextButton(enabled=!busy,onClick={
             if(activeBook()!=null) {
-                busy=true;message=""
+                busy=true;onBusyChange(true);message=""
                 scope.launch {
                     try {
                         val original=withContext(Dispatchers.IO) {
@@ -52,7 +52,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                         if(activeBook()!=null) {snapshot=original;drafts=original.collectors}
                     } catch(e:CancellationException) {throw e}
                     catch(_:Exception) {message="暂不能修改原始营业，请刷新授权、营业版本或核对历史结算"}
-                    finally {busy=false}
+                    finally {busy=false;onBusyChange(false)}
                 }
             }
         }) { Text(if(busy) "正在核对…" else "修改原始营业（测试）") }
@@ -82,7 +82,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     val outgoing=normalized?:return@TextButton
                     if(activeBook()==null) return@TextButton
                     val operation=UUID.randomUUID().toString()
-                    busy=true;message=""
+                    busy=true;onBusyChange(true);message=""
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
@@ -100,7 +100,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                             snapshot=null;drafts=emptyList()
                             message="操作未确认，请先刷新共享营业核对；不会自动重试"
                             activeBook()?.let { runtime.cloud.scheduleAutoSync(it) }
-                        } finally {busy=false}
+                        } finally {busy=false;onBusyChange(false)}
                     }
                 }) {Text(if(busy)"正在保存…" else "保存原始营业")}
         }
