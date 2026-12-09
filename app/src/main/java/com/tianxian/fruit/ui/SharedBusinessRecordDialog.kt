@@ -81,6 +81,7 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                     next.sources[0].grant.access==SharingAccess.EDIT) selected=next.sources[0]
             }
         }catch(e:CancellationException){throw e}
+        catch(e:CloudApiException){error="营业记录核对失败（HTTP "+e.statusCode+"）："+(e.message ?: "请核对服务器")}
         catch(e:IllegalStateException){error=e.message ?: "营业记录暂不能修改，请先同步"}
         catch(_:Exception){error="营业记录核对失败，请同步后重试"}
         finally{busy=false}

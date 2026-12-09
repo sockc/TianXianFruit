@@ -65,12 +65,23 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
             val status=conn.responseCode
-            if(status !in 200..299) throw CloudApiException(status,when(status) {
-                401 -> "登录已过期，请重新登录"
-                403,404 -> "当前账本未获得共享管理权限"
-                409 -> "共享配置已变化，请刷新后重试"
-                else -> "共享服务 HTTP $status"
-            })
+            if(status !in 200..299) {
+                // Show only reviewed, static server diagnostics. Never expose an arbitrary body.
+                val reason=if(status==409) runCatching{
+                    val raw=conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use{ reader ->
+                        val buf=CharArray(2048)
+                        val n=reader.read(buf)
+                        if(n in 1..2047)String(buf,0,n) else ""
+                    }.orEmpty()
+                    sharedBusinessConflictReason(JSONObject(raw).optString("detail"))
+                }.getOrNull() else null
+                throw CloudApiException(status,reason ?: when(status) {
+                    401 -> "登录已过期，请重新登录"
+                    403,404 -> "当前账本未获得共享管理权限"
+                    409 -> "共享配置或账务核对未通过（HTTP 409），请核对原始记录"
+                    else -> "共享服务 HTTP $status"
+                })
+            }
             val raw=conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             return JSONObject(raw)
         } finally { conn.disconnect() }

@@ -577,6 +577,24 @@ private fun PageSyncStatus(
         }
 
     var showDetails by remember { mutableStateOf(false) }
+    var pendingDetails by remember(syncContext.currentBook.id) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(showDetails,syncContext.currentBook.id,syncContext.refreshVersion){
+        pendingDetails=emptyList()
+        if(showDetails) pendingDetails=withContext(Dispatchers.IO){
+            val db=syncContext.db
+            db.getPendingSyncChanges(4).take(3).map{change ->
+                val payload=db.getSyncPayload(change.tableName,change.recordSyncId)
+                val date=payload?.optString("date").orEmpty()
+                val store=payload?.optString("store_name").orEmpty()
+                val amount=payload?.optString("revenue").orEmpty()
+                val kind=if(change.tableName=="store_daily_record") "营业" else change.tableName
+                "$kind · "+listOf(date,store).filter{it.isNotBlank()}.joinToString(" · ")+
+                    " · "+change.operation+" · V"+change.rowVersion+
+                    (if(amount.isNotBlank()) " · 营业额 "+amount else "")+
+                    " · ID "+change.recordSyncId
+            }
+        }
+    }
     var showCashChoiceDialog by remember { mutableStateOf(false) }
     var cashChoiceError by remember { mutableStateOf("") }
     val appContext = LocalContext.current
@@ -668,6 +686,11 @@ private fun PageSyncStatus(
                         Text("全账本待上传：$allPendingCount 条")
                     }
                     Text("同步序号：${cloudStatus.serverCursor}")
+                    if(pendingDetails.isNotEmpty()){
+                        Text("待上传明细（仅查看，最多3条）",fontWeight=FontWeight.SemiBold,
+                            style=MaterialTheme.typography.bodySmall)
+                        pendingDetails.forEach{detail->Text(detail,style=MaterialTheme.typography.bodySmall)}
+                    }
                     if (effectiveError.isNotBlank()) {
                         Text(
                             "最近错误：$effectiveError",
