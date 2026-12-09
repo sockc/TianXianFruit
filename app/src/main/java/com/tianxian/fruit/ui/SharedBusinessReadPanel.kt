@@ -20,6 +20,9 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     var day by remember(client,grant,initialDay) { mutableStateOf(initialDay) }
     var report by remember(client,grant) { mutableStateOf<SharedBusinessDay?>(null) }
     var mappings by remember(client,grant) { mutableStateOf<SharedBusinessMappings?>(null) }
+    var preference by remember(client,grant) { mutableStateOf<BusinessPostingPreference?>(null) }
+    var preview by remember(client,grant) { mutableStateOf<BusinessPostingPreview?>(null) }
+    var effective by remember(client,grant) { mutableStateOf("") }
     var working by remember(client,grant) { mutableStateOf(false) }
     var error by remember(client,grant) { mutableStateOf("") }
     val scope=rememberCoroutineScope()
@@ -30,28 +33,42 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         working=true
         report=null
         mappings=null
+        preference=null
+        preview=null
         error=""
         scope.launch {
             try {
                 val result=withContext(Dispatchers.IO) {
                     check(client.businessReadSupported())
                     action?.invoke()
-                    client.businessDay(grant,requested) to client.businessMappings(grant)
+                    val dayData=client.businessDay(grant,requested)
+                    val mapData=client.businessMappings(grant)
+                    val plan=if(client.businessPlanSupported()) {
+                        val p=client.postingPreference(grant)
+                        val v=client.postingPreview(grant,requested)
+                        check(v.preferenceRevision==p.revision)
+                        check(v.rows.map{it.id to it.version}.toSet()==dayData.rows.map{it.id to it.version}.toSet())
+                        p to v
+                    } else null
+                    Triple(dayData,mapData,plan)
                 }
                 report=result.first
                 mappings=result.second
+                preference=result.third?.first
+                preview=result.third?.second
+                effective=preference?.effectiveDay.orEmpty()
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) {
-                error=if(action==null) "读取失败或授权已变化，请返回刷新" else "映射操作结果待核对，请刷新，不会自动重试"
+                error=if(action==null) "读取失败或授权已变化，请返回刷新" else "设置操作结果待核对，请刷新，不会自动重试"
             } finally { working=false }
         }
     }
     TextButton(enabled=enabled && !working,onClick={
         expanded=!expanded
-        if(expanded) read() else {report=null;mappings=null;error=""}
+        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;error=""}
     }) { Text(if(expanded) "收起共享营业" else "查看营业及映射") }
     if(expanded) {
-        OutlinedTextField(value=day,onValueChange={day=it.take(10);report=null;error=""},
+        OutlinedTextField(value=day,onValueChange={day=it.take(10);report=null;preview=null;error=""},
             enabled=!working && enabled,label={Text("营业日期 YYYY-MM-DD")},singleLine=true)
         TextButton(enabled=enabled && !working,onClick={read()}) {Text("刷新营业")}
         if(working) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -69,6 +86,45 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
             }
             if(data.blocked>0) Text("${data.blocked} 条记录需核对，未显示",
                 color=MaterialTheme.colorScheme.error)
+        }
+        preference?.let { pref ->
+            HorizontalDivider()
+            Text("自动入账预设（尚不执行入账）",style=MaterialTheme.typography.titleSmall)
+            Text(if(pref.enabled) "预设已开启" else "预设已关闭")
+            OutlinedTextField(value=effective,onValueChange={effective=it.take(10)},
+                enabled=enabled && !working,label={Text("生效日期")},singleLine=true)
+            Row {
+                TextButton(enabled=enabled && !working,onClick={
+                    val selected=effective
+                    read{client.savePostingPreference(grant,pref,true,selected)}
+                }) {Text("保存开启预设")}
+                TextButton(enabled=enabled && !working && pref.enabled,onClick={
+                    read{client.savePostingPreference(grant,pref,false,pref.effectiveDay)}
+                }) {Text("关闭预设")}
+            }
+            preview?.let { p ->
+                Text("入账预检：${p.rows.count{it.clear}}/${p.rows.size} 条无已知拦截项")
+                val labels=mapOf(
+                    "PREFERENCE_DISABLED" to "未开启入账预设",
+                    "BEFORE_EFFECTIVE_DAY" to "早于生效日期",
+                    "MAPPING_REQUIRED" to "映射未完成",
+                    "SOURCE_HISTORY_PROTECTED" to "源账本历史账务受保护",
+                    "RECIPIENT_HISTORY_PROTECTED" to "本账本历史账务受保护",
+                    "ALREADY_BOUND" to "已有入账绑定",
+                    "IMPORTED_SOURCE_NO_REEXPORT" to "禁止重复转共享入账",
+                    "MULTIPLE_SOURCE_ROWS_SAME_LOCATION" to "多条来源营业映射至同一位置",
+                    "RECIPIENT_LOCATION_OCCUPIED" to "本账本该日位置已有记录或删除历史"
+                )
+                p.rows.forEach { row ->
+                    val name=report?.rows?.singleOrNull{it.id==row.id && it.version==row.version}?.store
+                    Text((name ?: "营业记录") + "："+ (
+                        if(row.clear) "预检无已知拦截，尚未入账"
+                        else row.reasons.joinToString("；"){labels[it] ?: "需专项核对"}),
+                        style=MaterialTheme.typography.bodySmall)
+                }
+                if(p.blocked>0) Text("${p.blocked} 条原始记录未通过读取校验")
+            }
+            Text("仅保存接收方设置；不产生营业额，不修改结算。",style=MaterialTheme.typography.bodySmall)
         }
         mappings?.let { data ->
             HorizontalDivider()
