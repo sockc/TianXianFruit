@@ -51,8 +51,11 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
             val next=withContext(Dispatchers.IO){
                 check(active())
                 val device=runtime.cloud.unifiedSharingDeviceId(client)
-                val serverDay=client.backgroundAdmission(device)
-                check(serverDay==day){"历史共享营业暂不支持修改或删除"}
+                val serverDay=client.backgroundAdmission(device) ?: error("当前设备未获得营业共享授权")
+                val currentDay=serverDay==day
+                check(currentDay || client.historicalBusinessSupported(day,serverDay)){
+                    "该营业日尚未开放历史修改权限"
+                }
                 val summary=client.readOwnSummary(day,store,device)
                 val center=client.center()
                 val sources=mutableListOf<RecordSource>()
@@ -70,7 +73,7 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                 check(sources.size==summary.sources){"共享来源已有变化，请先同步"}
                 check(summary.current){"共享来源已有变化，请先同步"}
                 RecordParts(summary,sources,client.directBusinessCapabilities().second,client.isolatedOwnLifecycleSupported(),
-                    client.isolatedPromotionSupported(),client.isolatedOvernightEditSupported())
+                    currentDay && client.isolatedPromotionSupported(),currentDay && client.isolatedOvernightEditSupported())
             }
             if(active()){
                 parts=next
