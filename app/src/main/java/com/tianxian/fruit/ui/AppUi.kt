@@ -12014,6 +12014,15 @@ private fun SessionScreen(
     val businessWeatherStores =
         if (actualBusinessWeatherStores.isNotEmpty()) actualBusinessWeatherStores
         else listOfNotNull(businessWeatherStore)
+    // Live shared records are an operational view, never synthetic local sales.
+    val liveShared = rememberLiveSharedBusiness(cloudSyncManager.session(), currentBook, date, dataVersion)
+    val liveStoreNames = remember(db, stores, dataVersion) {
+        stores.mapNotNull { store -> db.getStoreSyncId(store.id).takeIf { it.isNotBlank() }?.let { it to store.name } }.toMap()
+    }
+    val localBusinessStoreKeys = remember(db, todayRecords, dataVersion) {
+        todayRecords.associate { it.id to db.getStoreSyncId(it.storeId) }
+    }
+    val liveWithoutLocal = liveShared.outside(localBusinessStoreKeys.values.toSet())
     val orderedTodayRecords = remember(todayRecords, editingRecordId) {
         val editId = editingRecordId
         if (editId == null) todayRecords
@@ -12151,7 +12160,7 @@ private fun SessionScreen(
             }
         }
 
-        if (todayRecords.isNotEmpty()) {
+        if (todayRecords.isNotEmpty() || liveShared.rows.isNotEmpty() || liveShared.error) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("当天营业记录", fontWeight = FontWeight.Bold,
@@ -12160,14 +12169,41 @@ private fun SessionScreen(
                     val positionCount = todayRecords.map { row ->
                         if (row.storeId > 0L) "id:${row.storeId}" else "name:${row.storeName}"
                     }.distinct().size
-                    if (positionCount > 1) {
-                        Text("当日合计 ${money(todayRecords.sumOf { it.revenue })}",
+                    if (positionCount > 1 || liveShared.rows.isNotEmpty()) {
+                        Text((if (liveShared.rows.isNotEmpty()) "本机账目合计 " else "当日合计 ") + money(todayRecords.sumOf { it.revenue }),
                             color = BrandGreen, fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
 
+            if (liveShared.rows.isNotEmpty() || liveShared.error) {
+                item {
+                    Text(
+                        if (liveShared.error) "部分共享营业暂未读取成功；原本机账目保留。"
+                        else "共享实时金额随对方保存更新；本机账目合计以已同步记录为准，不重复累加。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (liveShared.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            items(liveWithoutLocal, key = { "live_business_${it.sourceBook}_${it.originalId}" }) { row ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(row.targetStore?.let { liveStoreNames[it] } ?: row.sourceStore,
+                                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text("营业额 ${money(row.revenue.toDouble())}",
+                                color = BrandGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("共享实时 · ${row.sourceLabel} · ${row.sourceStore}",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(if (row.targetStore == null) "位置待映射，仅显示对方记录" else "尚无本机对应营业记录，仅显示对方实时金额",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
             items(
                 orderedTodayRecords,
                 key = {
@@ -12238,12 +12274,21 @@ private fun SessionScreen(
                                 maxLines = 1
                             )
                             Text(
-                                "营业额 ${money(record.revenue)}",
+                                (if (liveShared.at(localBusinessStoreKeys[record.id].orEmpty()).isNotEmpty())
+                                    "本机账目 " else "营业额 ") + money(record.revenue),
                                 color =
                                     BrandGreen,
                                 fontWeight =
                                     FontWeight.SemiBold
                             )
+                        }
+
+                        liveShared.at(localBusinessStoreKeys[record.id].orEmpty()).forEach { live ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("共享实时 · ${live.sourceLabel} · ${live.sourceStore}",
+                                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Text(money(live.revenue.toDouble()), color = BrandGreen, fontWeight = FontWeight.SemiBold)
+                            }
                         }
 
                         val receiptSummary =
