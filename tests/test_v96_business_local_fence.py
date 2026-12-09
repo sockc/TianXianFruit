@@ -22,7 +22,7 @@ class SharedBusinessLocalFenceTest(unittest.TestCase):
         self.day="2026-12-09"
         self.store="store-a"
         self.record=str(uuid.UUID(bytes=__import__("hashlib").md5(("store_daily_record|"+self.day+"|"+self.store).encode()).digest(),version=3))
-        self.db.execute(sql("INSERT OR IGNORE INTO v96_shared_business_fence("),(self.ledger,self.day,self.store,self.record))
+        self.db.execute(sql("INSERT OR IGNORE INTO v96_shared_business_fence("),(self.ledger,self.day,self.store,self.record,2))
     def protected(self, rid, ledger=None):
         return self.db.execute(sql("SELECT 1 FROM store_daily_record d JOIN v96_shared_business_fence"),(ledger or self.ledger,rid)).fetchone() is not None
     def location(self, day, store, ledger=None):
@@ -49,8 +49,19 @@ class SharedBusinessLocalFenceTest(unittest.TestCase):
         self.assertFalse(self.protected(3))
         self.assertFalse(self.protected(4))
     def test_duplicate_discovery_is_noop(self):
-        self.db.execute(sql("INSERT OR IGNORE INTO v96_shared_business_fence("),(self.ledger,self.day,self.store,self.record))
+        self.db.execute(sql("INSERT OR IGNORE INTO v96_shared_business_fence("),(self.ledger,self.day,self.store,self.record,2))
         self.assertEqual(self.db.execute("SELECT count(*) FROM v96_shared_business_fence").fetchone()[0],1)
+    def test_release_monotonic_and_stale_protect_noop(self):
+        release=sql("UPDATE v96_shared_business_fence SET active=0")
+        protect=sql("UPDATE v96_shared_business_fence SET active=1")
+        self.db.execute(release,(3,self.ledger,self.day,self.store,self.record,3))
+        self.assertFalse(self.location(self.day,self.store))
+        self.db.execute(protect,(2,self.ledger,self.day,self.store,self.record,2,2))
+        self.assertFalse(self.location(self.day,self.store))
+        self.db.execute(protect,(4,self.ledger,self.day,self.store,self.record,4,4))
+        self.assertTrue(self.location(self.day,self.store))
+        self.db.execute(release,(3,self.ledger,self.day,self.store,self.record,3))
+        self.assertTrue(self.location(self.day,self.store))
     def test_checks_precede_local_money_writes(self):
         save=DB.split("    fun saveStoreDailyRecord(",1)[1].split("    fun deleteStoreDailyRecord(",1)[0]
         delete=DB.split("    fun deleteStoreDailyRecord(",1)[1].split("    fun getDailyRecords(",1)[0]
@@ -59,6 +70,6 @@ class SharedBusinessLocalFenceTest(unittest.TestCase):
         self.assertLess(delete.index("v96RecordProtected(db,id)"),delete.index('db.update("store_daily_record"'))
         self.assertLess(delete.index("v96RecordProtected(db,id)"),delete.index("invalidateProfitDistributionForDate"))
         self.assertIn("if(summary!=null)",PANEL)
-        self.assertIn("db.rememberV96SharedPosition(client.book,day,id)",PANEL)
+        self.assertIn("db.rememberV96SharedPosition(client.book,day,id,summary.version)",PANEL)
 if __name__=="__main__":
     unittest.main()
