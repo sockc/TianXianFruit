@@ -239,6 +239,28 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
                 .put("enabled",enabled).put("effective_day",day).put("expected_revision",old.revision)))
     }
 
+    // Historic writes require a separately reviewed server capability; never infer
+    // permission from an old posting receipt or from today's background admission.
+    fun historicalLifecycleSupported(day:String,serverDay:String):Boolean {
+        if(java.time.LocalDate.parse(day)>=java.time.LocalDate.parse(serverDay))return false
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_historical_lifecycle_v101")
+    }
+
+    fun postingReason(code:String):String=when(code){
+        "PREFERENCE_DISABLED"->"自动入账未开启"
+        "BEFORE_EFFECTIVE_DAY"->"早于授权生效日"
+        "MAPPING_REQUIRED"->"位置或收款人未映射"
+        "RECIPIENT_HISTORY_PROTECTED"->"接收方账务受保护"
+        "SOURCE_HISTORY_PROTECTED"->"来源账务受保护"
+        "RECIPIENT_LOCATION_OCCUPIED"->"接收位置已有营业"
+        "RETRACTED_ORIGINAL_REQUIRES_REVIEW"->"已撤销来源需核对"
+        "IMPORTED_SOURCE_NO_REEXPORT"->"已导入来源禁止转共享"
+        "MULTIPLE_SOURCE_ROWS_SAME_LOCATION"->"同一位置有多个来源"
+        "ALREADY_BOUND"->"已有入账回执"
+        else->"服务器限制（"+code+"）"
+    }
+
     fun postingPreview(g:UnifiedGrant,day:String):BusinessPostingPreview {
         require(java.time.LocalDate.parse(day).toString()==day)
         val j=checkedBusiness(g,request("GET","$prefix/business/posting-preview?${businessQuery(g)}&day=$day"))
