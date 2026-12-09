@@ -16,7 +16,7 @@ import java.math.BigDecimal
 /** RC16: one verified posted position summary, never sum it into the ledger again. */
 @Composable
 internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store:String,label:String,
-    enabled:Boolean,onChanged:()->Unit) {
+    enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={}) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context){SharedImportRecoveryRuntime.get(context)}
     val scope=rememberCoroutineScope()
@@ -45,7 +45,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
     }
     fun read() {
         if(busy || activeBook()==null) return
-        busy=true;summary=null;editing=false;drafts=emptyList();error=""
+        busy=true;onBusyChange(true);summary=null;editing=false;drafts=emptyList();error=""
         scope.launch {
             try {
                 val next=withContext(Dispatchers.IO){
@@ -55,7 +55,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
                 if(activeBook()!=null)summary=next
             }catch(e:CancellationException){throw e}
             catch(_:Exception){error="该位置尚无可核对的入账合计，或记录受保护"}
-            finally{busy=false}
+            finally{busy=false;onBusyChange(false)}
         }
     }
     if(!enabled || activeBook()==null)return
@@ -119,7 +119,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
                         val ex=e?:return@TextButton;val op=o?:return@TextButton;val cl=c?:return@TextButton
                         val st=start;val en=end
                         if(activeBook()==null)return@TextButton
-                        busy=true;error=""
+                        busy=true;onBusyChange(true);error=""
                         scope.launch{
                             try {
                                 withContext(Dispatchers.IO){
@@ -134,7 +134,7 @@ internal fun SharedOwnPositionPanel(client:UnifiedSharingClient,day:String,store
                                 summary=null;editing=false;drafts=emptyList()
                                 error="保存结果待核对，请重新读取入账合计，不会自动重试"
                                 activeBook()?.let{runtime.cloud.scheduleAutoSync(it)}
-                            }finally{busy=false}
+                            }finally{busy=false;onBusyChange(false)}
                         }
                     }){Text("保存本人营业")}
             }
