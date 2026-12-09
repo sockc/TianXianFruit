@@ -4369,6 +4369,41 @@ class AppDatabase(
         val localChangeIds: List<Long>
     )
 
+    /** Acknowledgement only; never recover a live row or infer a delete from a 409.
+     * The caller has read the latest exact cloud DELETE from this ledger.
+     * Recheck queue identity and complete payload inside one SQLite transaction. */
+    internal fun confirmExactCloudBusinessDelete(expected: SyncUploadSnapshot,
+        remoteSyncId: String, remoteVersion: Long, remoteOperation: String, remote: JSONObject): Boolean {
+        val policy=com.tianxian.fruit.sync.ExactBusinessDeleteAckPolicy
+        val change=expected.change
+        if(change.tableName!="store_daily_record" || change.operation!="DELETE" ||
+            expected.localChangeIds!=listOf(change.id) ||
+            !policy.matches(change.recordSyncId,change.rowVersion,policy.fields(expected.payload),
+                remoteSyncId,remoteVersion,remoteOperation,policy.fields(remote)))return false
+        val sql=writableDatabase
+        sql.beginTransaction()
+        try {
+            if(getSyncConflictCount()!=0 || getPendingSyncChanges(2)!=listOf(change))return false
+            val fresh=getSyncPayload(change.tableName,change.recordSyncId)?:return false
+            if(!policy.matches(change.recordSyncId,change.rowVersion,policy.fields(fresh),
+                    remoteSyncId,remoteVersion,remoteOperation,policy.fields(remote)) ||
+                !policy.samePayload(policy.fields(fresh),policy.fields(expected.payload)))return false
+            setRemoteApply(sql,true)
+            try {
+                val updated=sql.update("store_daily_record",ContentValues().apply{put("sync_status",0)},
+                    "sync_id=? AND row_version=? AND deleted=1",
+                    arrayOf(change.recordSyncId,change.rowVersion.toString()))
+                check(updated==1){"营业删除确认时本机记录已变化"}
+                val count=sql.update("sync_change_log",ContentValues().apply{put("uploaded",1)},
+                    "id=? AND uploaded=0 AND table_name=? AND record_sync_id=? AND operation='DELETE' AND row_version=?",
+                    arrayOf(change.id.toString(),change.tableName,change.recordSyncId,change.rowVersion.toString()))
+                check(count==1){"营业删除确认时本机队列已变化"}
+            }finally{setRemoteApply(sql,false)}
+            sql.setTransactionSuccessful()
+            return true
+        }finally{sql.endTransaction()}
+    }
+
     internal fun getSyncUploadSnapshot(change: SyncChangeRecord): SyncUploadSnapshot? {
         val db = writableDatabase
         db.beginTransaction()

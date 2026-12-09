@@ -2937,6 +2937,17 @@ class CloudSyncManager(
             cloudBook = cloudBook
         )
 
+        // Only acknowledge an already committed exact DELETE; this is not an
+        // upload or a new mutation. A still-live cloud row remains pending.
+        val verifiedBusinessDelete = if (canEdit && cloudBook.role=="OWNER" &&
+            cloudBook.ownerUsername==current.username && cloudBook.id==book.id &&
+            book.cloudEnabled && book.cloudBookId==book.id && !atomicPurchaseJournal.has(book.id))
+            recoverExactCloudBusinessDelete(current,book,db) else false
+        if(verifiedBusinessDelete){
+            changedTables.add("store_daily_record")
+            clearTableSyncError(book.id,"store_daily_record")
+        }
+
         if (priorFinance != db.v64FinanceCorrection()) fullRefresh = true
         var conflictCount =
             db.getManualSyncConflictCount()
@@ -3516,7 +3527,8 @@ class CloudSyncManager(
             conflictCount == 0 && !sharedCollisionDeferred && storeDailyBackfill.unresolved == 0) {
             db.setLastCloudSync(db.getLastCloudSyncAt(),businessBackgroundNote)
         }
-        val notes = listOf(businessBackgroundNote,customerSyncNote).filter { it.isNotBlank() }
+        val notes = listOf(if(verifiedBusinessDelete) "已核对云端营业删除凭证，确认本机遗留删除任务1条" else "",
+            businessBackgroundNote,customerSyncNote).filter { it.isNotBlank() }
         return CloudSyncResult(
             uploaded =
                 uploadedCount,
@@ -4716,6 +4728,45 @@ class CloudSyncManager(
         val nextCursor: Long,
         val hasMore: Boolean
     )
+
+    /** Bounded readback only; never advance the cursor or retry a delete.
+     * Scan from the unconsumed cursor through a complete page sequence, so a
+     * later UPSERT or a partial response cannot acknowledge an old tombstone. */
+    private fun recoverExactCloudBusinessDelete(current:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        fun active() = !closed && session()==current && ledgerManager.getBook(book.id)?.let {
+            it.cloudEnabled && it.id==book.id && it.cloudBookId==book.id && it.permission=="OWNER" &&
+                !V69ReadOnlyPolicy.isDedicated(it.name)
+        }==true && !atomicPurchaseJournal.has(book.id)
+        if(!active() || db.getSyncConflictCount()!=0)return false
+        val change=db.getPendingSyncChanges(2).singleOrNull()?:return false
+        if(change.tableName!="store_daily_record" || change.operation!="DELETE")return false
+        val snapshot=db.getSyncUploadSnapshot(change)?:return false
+        if(snapshot.change!=change || snapshot.localChangeIds!=listOf(change.id) ||
+            snapshot.payload.optInt("deleted",0)!=1 || snapshot.payload.optLong("row_version",0)!=change.rowVersion)return false
+        return try {
+            var cursor=db.getServerCursor()
+            var latest:PullEvent?=null
+            repeat(12){
+                if(!active())return false
+                val page=pullBatch(current,book,cursor)
+                if(page.nextCursor<cursor || (page.hasMore && page.nextCursor<=cursor))return false
+                for(event in page.events){
+                    if(event.tableName==change.tableName && event.syncId==change.recordSyncId)latest=event
+                }
+                if(!page.hasMore){
+                    val verified=latest?:return false
+                    if(!active())return false
+                    return db.confirmExactCloudBusinessDelete(snapshot,verified.syncId,verified.rowVersion,
+                        verified.operation,verified.payload)
+                }
+                cursor=page.nextCursor
+            }
+            false
+        }catch(e:Exception){
+            if(e is InterruptedException)Thread.currentThread().interrupt()
+            false
+        }
+    }
 
     private fun pullBatch(
         session: CloudSession,
