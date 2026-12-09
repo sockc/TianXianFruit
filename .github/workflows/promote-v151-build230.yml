@@ -1,0 +1,81 @@
+name: Publish verified Android V1.5.1 Build 230
+
+on:
+  push:
+    branches:
+      - dev/android-v1.5.1-shared-business-lifecycle
+    paths:
+      - '.github/workflows/promote-v151-build230.yml'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-verified-android-v151-build230
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'sockc/TianXianFruit' && github.ref == 'refs/heads/dev/android-v1.5.1-shared-business-lifecycle'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: sockc/TianXianFruit
+      EXPECTED_SHA: 1bc8c2de4c97fff4b028b3b087062c8839e81939
+      BUILD_RUN: '48357982783'
+      ARTIFACT_ID: '16310708967'
+      ZIP_SHA256: 024c21b1cde4aa8d89c5297ea1cd4d9917a71ea5bd8db764f3619f722c1a9d53
+      TAG: v1.5.1
+      APK: TianXianFruit-v1.5.1.apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1bc8c2de4c97fff4b028b3b087062c8839e81939
+          persist-credentials: false
+      - name: Verify original successful runs and fetch exact artifact
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          for run in "$BUILD_RUN"; do
+            gh api "repos/$GH_REPO/actions/runs/$run" | jq -e --arg sha "$EXPECTED_SHA" '.head_sha==$sha and .status=="completed" and .conclusion=="success"' >/dev/null
+          done
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg sha "$EXPECTED_SHA" --arg digest "sha256:$ZIP_SHA256" --argjson run "$BUILD_RUN" '.name=="TianXianFruit-v1.5.1" and .expired==false and .digest==$digest and .workflow_run.id==$run and .workflow_run.head_sha==$sha' >/dev/null
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > verified.zip
+          echo "$ZIP_SHA256  verified.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("verified.zip") as z:
+              assert z.namelist()==["TianXianFruit-v1.5.1.apk"], z.namelist()
+              Path("TianXianFruit-v1.5.1.apk").write_bytes(z.read("TianXianFruit-v1.5.1.apk"))
+          PY
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ""
+      - name: Verify signed APK and package version
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sdkmanager "build-tools;35.0.0"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" > badging.txt
+          grep -F "package: name='com.tianxian.fruit' versionCode='230' versionName='1.5.1'" badging.txt
+          sha256sum "$APK" | tee "$APK.sha256"
+      - name: Publish only this already verified Android artifact
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # Refuse to alter any existing release or tag. No main merge or iOS build.
+          if gh api "repos/$GH_REPO/releases/tags/$TAG" >/dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Existing release/tag: refusing replacement"
+            exit 1
+          fi
+          sed -e 's/Build 230 开发候选，未发布/Build 230/' -e 's/RC5 真实 PostgreSQL、APK 及实机验收待完成/RC5 PostgreSQL 隔离验收及 APK 构建已通过，正式账本实机验收待完成/' -e 's/Android 构建及实机验收待完成/Android 构建已通过，实机验收待完成/' RELEASE_NOTES.md > publish-notes.md
+          printf '\n发布状态：签名及自动化回归已通过；按用户要求先发布 Android 安装包，正式账本实机验收随后进行。服务端 V1.0.100 已闭门部署，四项新增权限仍关闭且新增数据库触发器未迁移；新功能待安全准入后实机验收。原共享权限及 Web、iOS 不变。\n\n原构建：%s；原源码：%s。\n' "$BUILD_RUN" "$EXPECTED_SHA" >> publish-notes.md
+          gh release create "$TAG" "$APK" "$APK.sha256" --repo "$GH_REPO" --target "$EXPECTED_SHA" --title "天鲜账本 V1.5.1" --notes-file publish-notes.md --draft
+          gh release edit "$TAG" --repo "$GH_REPO" --draft=false --latest
+          gh api "repos/$GH_REPO/git/ref/tags/$TAG" | jq -e --arg sha "$EXPECTED_SHA" '.object.type=="commit" and .object.sha==$sha' >/dev/null
+          gh api "repos/$GH_REPO/releases/tags/$TAG" | jq -e --arg apk "$APK" --argjson size "$(stat -c%s "$APK")" '.draft==false and .prerelease==false and any(.assets[]; .name==$apk and .size==$size and .state=="uploaded")' >/dev/null
+          echo "Published exact Build 230: https://github.com/$GH_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
