@@ -28,7 +28,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
     val scope=rememberCoroutineScope()
     fun activeBook():LedgerBook? = runtime.ledgerManager.currentBook().takeIf {
         client.sameSession(runtime.cloud.session()) && it.cloudEnabled && it.permission=="OWNER" &&
-            it.cloudBookId==client.book && it.id==client.book && it.name.startsWith("iOS_TEST_")
+            it.cloudBookId==client.book && it.id==client.book && !V69ReadOnlyPolicy.isDedicated(it.name)
     }
     fun normalized(value:String):String? = if(value.matches(Regex("(0|[1-9][0-9]{0,6})([.][0-9]{0,2})?")))
         runCatching { BigDecimal(value.removeSuffix(".")).setScale(2).toPlainString() }.getOrNull() else null
@@ -47,7 +47,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     try {
                         val original=withContext(Dispatchers.IO) {
                             check(activeBook()!=null)
-                            client.readSharedEdit(grant,day,row,runtime.ledgerManager.deviceId)
+                            client.readSharedEdit(grant,day,row,runtime.cloud.unifiedSharingDeviceId(client))
                         }
                         if(activeBook()!=null) {snapshot=original;drafts=original.collectors}
                     } catch(e:CancellationException) {throw e}
@@ -55,7 +55,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                     finally {busy=false;onBusyChange(false)}
                 }
             }
-        }) { Text(if(busy) "正在核对…" else "修改原始营业（测试）") }
+        }) { Text(if(busy) "正在核对…" else "修改原始营业") }
     } else {
         val old=snapshot!!
         Text("原始收款明细 · 原营业额 ${old.revenue}",style=MaterialTheme.typography.titleSmall)
@@ -87,7 +87,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                         try {
                             withContext(Dispatchers.IO) {
                                 check(activeBook()!=null)
-                                client.commitSharedEdit(grant,day,old,outgoing,runtime.ledgerManager.deviceId,operation)
+                                client.commitSharedEdit(grant,day,old,outgoing,runtime.cloud.unifiedSharingDeviceId(client),operation)
                                 // Do not insert or modify local aggregate rows here.
                                 activeBook()?.let { runtime.cloud.scheduleAutoSync(it) }
                             }
