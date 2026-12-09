@@ -163,6 +163,10 @@ class CloudSyncManager(
     )
     private val sharedImportAdmissions = mutableMapOf<String, SharedImportAdmission>()
     private val sharedImportScheduled = mutableSetOf<String>()
+    // Process-local throttle and cursor only. No business payload or token is stored.
+    private data class BusinessBackgroundCursor(val day:String,val after:String)
+    private val businessBackgroundLast = linkedMapOf<String,Long>()
+    private val businessBackgroundCursor = linkedMapOf<String,BusinessBackgroundCursor>()
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
         SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
@@ -172,6 +176,8 @@ class CloudSyncManager(
         sharedImportAdmissions.clear()
         sharedImportScheduled.clear()
         sharedImportReadbackLimiter.clear()
+        businessBackgroundLast.clear()
+        businessBackgroundCursor.clear()
     }
 
     private val autoRunning =
@@ -2886,6 +2892,12 @@ class CloudSyncManager(
             db.requireV64FinanceSyncSafe(refreshV64FinanceCorrection(current, db, book))
         }
 
+        if(cloudBook.role=="OWNER" && cloudBook.ownerUsername==current.username &&
+            cloudBook.id==book.id && book.cloudEnabled && book.cloudBookId==book.id &&
+            !V69ReadOnlyPolicy.isDedicated(book.name) && !V69ReadOnlyPolicy.isDedicated(cloudBook.name)) {
+            if(reconcileSharedFenceSnapshot(current,book,db))changedTables.add("store_daily_record")
+        }
+
         // A pending atomic journal must be resolved before ordinary conflict
         // resolution, which can otherwise upload or overwrite individual rows.
         var uploadedCount = 0
@@ -3267,6 +3279,7 @@ class CloudSyncManager(
             }
         }
 
+        var businessBackgroundNote = ""
         var downloadedCount = 0
         var cursor =
             db.getServerCursor()
@@ -3298,6 +3311,17 @@ class CloudSyncManager(
                         book.id
                     )
                 }
+            }
+
+            // Only after ordinary local uploads and prior business recovery.
+            // Server V96 independently verifies real test DB, owner, device, day and finance.
+            if (expectedAutoKey != null && expectedRecoveryScope == null && scheduleSharedImport &&
+                !permissionChanged && blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
+                cloudBook.role == "OWNER" && cloudBook.id == book.id && cloudBook.id == book.cloudBookId &&
+                cloudBook.ownerUsername == current.username && !V69ReadOnlyPolicy.isDedicated(book.name) &&
+                !V69ReadOnlyPolicy.isDedicated(cloudBook.name) && db.getPendingSyncChangeCount() == 0 &&
+                db.getSyncConflictCount() == 0 && !atomicPurchaseJournal.has(book.id)) {
+                businessBackgroundNote = runBusinessBackgroundPage(current,book,db)
             }
 
             val needsActivityBackfill =
@@ -3486,6 +3510,11 @@ class CloudSyncManager(
             db.getManualSyncConflictCount() == 0) {
             enqueueSharedImport(book, current, cloudBook.id, db.getServerCursor(), scheduleSharedImport, expectedRecoveryScope)
         }
+        if (businessBackgroundNote.isNotBlank() && customerSyncNote.isBlank() &&
+            conflictCount == 0 && !sharedCollisionDeferred && storeDailyBackfill.unresolved == 0) {
+            db.setLastCloudSync(db.getLastCloudSyncAt(),businessBackgroundNote)
+        }
+        val notes = listOf(businessBackgroundNote,customerSyncNote).filter { it.isNotBlank() }
         return CloudSyncResult(
             uploaded =
                 uploadedCount,
@@ -3495,12 +3524,55 @@ class CloudSyncManager(
                 conflictCount,
             serverCursor =
                 cursor,
-            message = if (customerSyncNote.isBlank()) message
-                else "$message；$customerSyncNote",
+            message = (listOf(message)+notes).joinToString("；"),
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
                 sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
+    }
+
+    /** Called under the ordinary sync monitor. A bounded single page is
+     * followed by the existing pull; never changes the local accounting DB
+     * directly. Further pages resume on a later ordinary background sync. */
+    private fun runBusinessBackgroundPage(current:CloudSession,book:LedgerBook,db:AppDatabase):String {
+        fun live() = !closed && session()==current &&
+            ledgerManager.getBook(book.id)?.let {
+                it.permission=="OWNER" && it.cloudEnabled && it.id==book.id && it.cloudBookId==book.id &&
+                    !V69ReadOnlyPolicy.isDedicated(it.name)
+            }==true && db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0
+        if (!live()) return ""
+        val scope=importRecoveryScope(current,book.id)
+        val now=android.os.SystemClock.elapsedRealtime()
+        if (businessBackgroundLast[scope]?.let { now-it<60_000L }==true) return ""
+        businessBackgroundLast[scope]=now
+        while (businessBackgroundLast.size>64) {
+            val oldest=businessBackgroundLast.keys.first()
+            businessBackgroundLast.remove(oldest)
+            businessBackgroundCursor.remove(oldest)
+        }
+        return try {
+            val client=UnifiedSharingClient(current,book.cloudBookId)
+            val day=client.backgroundAdmission(serverDeviceId(current))
+            if(day==null) {
+                businessBackgroundCursor.remove(scope)
+                ""
+            } else if(!live() || importRecoveryScope(current,book.id)!=scope) {
+                ""
+            } else {
+                val after=businessBackgroundCursor[scope]?.takeIf { it.day==day }?.after.orEmpty()
+                val page=client.backgroundPage(serverDeviceId(current),day,after)
+                if (page.nextStore==null) businessBackgroundCursor.remove(scope)
+                else businessBackgroundCursor[scope]=BusinessBackgroundCursor(day,page.nextStore)
+                if(page.held>0) "共享营业有 ${page.held} 个位置待核对，其他记录独立同步"
+                else if(page.nextStore!=null) "共享营业仍有后续位置待同步"
+                else ""
+            }
+        } catch (e:Exception) {
+            // No immediate retry after an uncertain write. Ordinary pull still
+            // reconciles any committed server events. Next sync is idempotent.
+            if(e is InterruptedException) Thread.currentThread().interrupt()
+            "共享营业暂未同步完成，请稍后核对；本机数据仍保留"
+        }
     }
 
     private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
@@ -3717,6 +3789,77 @@ class CloudSyncManager(
         return parseCloudBook(item)
     }
 
+    // Server-owned metadata is a top-level pull-event field, never read from
+    // a client-uploadable business payload. Install a fence before applying
+    // a row, including buffered deletes. Release only after exact local readback.
+    // RC17E: process-scoped initial reconciliation, before generic conflict
+    // resolution or push. Cursor is independent of the financial event cursor.
+    // Never persist a "done" flag across a restart/restore of the local DB.
+    private data class FenceSnapshotProgress(val db:AppDatabase,val after:String?,val at:Long,val held:Boolean)
+    private val fenceSnapshots=linkedMapOf<String,FenceSnapshotProgress>()
+
+    private fun reconcileSharedFenceSnapshot(current:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        val scope=importRecoveryScope(current,book.id)
+        val now=android.os.SystemClock.elapsedRealtime()
+        val old=fenceSnapshots[scope]?.takeIf{it.db===db}
+        // Completed scans are reused for five minutes; partial scans resume on
+        // the next sync. An unresolved release is retried from the first page.
+        if(old!=null && old.after==null && now-old.at<(if(old.held)60_000L else 300_000L)) return false
+        val client=UnifiedSharingClient(current,book.cloudBookId)
+        var after=old?.after.orEmpty()
+        var held=old?.let{it.after!=null && it.held}==true
+        var changed=false
+        repeat(10){
+            check(!closed && session()==current && importRecoveryScope(current,book.id)==scope &&
+                ledgerManager.getBook(book.id)?.let{it.cloudEnabled && it.permission=="OWNER" &&
+                    it.cloudBookId==book.id && !V69ReadOnlyPolicy.isDedicated(it.name)}==true) { "共享保护核对时账号或账本已变化" }
+            val page=client.fenceSnapshot(serverDeviceId(current),after)
+            if(page==null){
+                // Old V95/disabled endpoint: no inferred releases and no cursor changes.
+                check(after.isEmpty()) { "共享保护清单暂不可用" }
+                fenceSnapshots[scope]=FenceSnapshotProgress(db,null,now,true)
+                return changed
+            }
+            check(!closed && session()==current && importRecoveryScope(current,book.id)==scope) { "共享保护核对时账号已变化" }
+            for(f in page.rows){
+                val day=f.getString("day");val store=f.getString("store");val id=f.getString("record");val v=f.getLong("version")
+                if(f.getString("state")=="PROTECTED"){
+                    db.rememberV96SharedPosition(book.id,day,store,v)
+                }else{
+                    db.rememberV96SharedPosition(book.id,day,store,v-1)
+                    if(!db.releaseV96SharedPosition(book.id,day,store,id,v))held=true
+                }
+                changed=true
+            }
+            fenceSnapshots[scope]=FenceSnapshotProgress(db,page.nextAfter,now,held)
+            while(fenceSnapshots.size>32)fenceSnapshots.remove(fenceSnapshots.keys.first())
+            if(page.nextAfter==null)return changed
+            after=page.nextAfter
+        }
+        // Do not allow push before all pages in the initial scan have been read.
+        error("共享营业保护清单仍有后续记录，下次同步继续核对；本机修改保留")
+    }
+
+    private fun applySharedFence(db:AppDatabase,book:LedgerBook,event:PullEvent,after:Boolean) {
+        val f=event.sharedBusinessFence ?: return
+        check(event.tableName=="store_daily_record" && f.getString("book")==book.id &&
+            f.getString("record")==event.syncId && f.getLong("version")==event.rowVersion &&
+            event.rowVersion>0 && f.getString("day")==event.payload.getString("date") &&
+            f.getString("store")==event.payload.getString("store_sync_id")) { "共享营业保护身份不一致" }
+        val day=f.getString("day");val store=f.getString("store")
+        val sid=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
+        check(sid==event.syncId) { "共享营业保护记录身份不一致" }
+        when(f.getString("state")){
+            "PROTECTED" -> if(!after) db.rememberV96SharedPosition(book.id,day,store,event.rowVersion)
+            "RELEASED" -> {
+                check(event.operation=="UPSERT")
+                if(!after) db.rememberV96SharedPosition(book.id,day,store,event.rowVersion-1)
+                else db.releaseV96SharedPosition(book.id,day,store,event.syncId,event.rowVersion)
+            }
+            else -> error("未知共享营业保护状态")
+        }
+    }
+
     private fun pullAll(
         session: CloudSession,
         db: AppDatabase,
@@ -3748,6 +3891,7 @@ class CloudSyncManager(
             }
             pull.events.forEach {
                 event ->
+                applySharedFence(db,book,event,false)
                 if (!SyncTablePolicy.isLocalOnly(event.tableName)) changedTables?.add(event.tableName)
                 if (event.operation == "DELETE" && event.tableName in V64FinanceCorrection.tables &&
                     db.applyV64FinanceTombstone(event.tableName, event.syncId, event.rowVersion, event.payload, event.modifiedBy)) {
@@ -3795,6 +3939,7 @@ class CloudSyncManager(
                         modifiedBy =
                             event.modifiedBy
                     )
+                    applySharedFence(db,book,event,true)
                 }
             }
 
@@ -3986,6 +4131,7 @@ class CloudSyncManager(
                 }
                 .forEach {
                     event ->
+                    applySharedFence(db,book,event,false)
                     sequence += 1L
                     latestBySyncId[
                         event.syncId
@@ -4053,6 +4199,7 @@ class CloudSyncManager(
                         event.modifiedBy
                 )
 
+                applySharedFence(db,book,event,true)
                 if (
                     event.operation !=
                     "DELETE"
@@ -4204,6 +4351,12 @@ class CloudSyncManager(
     /** Reuse this account's registered cloud device identity for scoped buys. */
     internal fun simplePurchaseDeviceId(): String? =
         session()?.let { serverDeviceId(it) }
+
+    internal fun unifiedSharingDeviceId(client:UnifiedSharingClient):String {
+        val current=requireSession()
+        check(client.sameSession(current)) { "共享操作登录身份已变化" }
+        return serverDeviceId(current)
+    }
 
     private fun serverDeviceId(
         session: CloudSession
@@ -4545,7 +4698,8 @@ class CloudSyncManager(
         val rowVersion: Long,
         val operation: String,
         val payload: JSONObject,
-        val modifiedBy: String
+        val modifiedBy: String,
+        val sharedBusinessFence: JSONObject? = null
     )
 
     private data class PullBatch(
@@ -4575,7 +4729,7 @@ class CloudSyncManager(
                     "/api/v1/sync/pull" +
                         "?book_id=$encodedBook" +
                         "&since=$since" +
-                        "&limit=200",
+                        "&limit=200&shared_fence_v96=true",
                 body = null,
                 token = session.token
             ) as JSONObject
@@ -4621,7 +4775,8 @@ class CloudSyncManager(
                                 item.optString(
                                     "modified_by_device_id",
                                     ""
-                                )
+                                ),
+                            sharedBusinessFence = if(item.has("shared_business_fence")) item.getJSONObject("shared_business_fence") else null
                         )
                     )
                 }

@@ -1,0 +1,110 @@
+package com.tianxian.fruit.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.tianxian.fruit.sync.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.util.UUID
+
+/** RC15: edit the original, not an imported aggregate. Server-confirmed only.
+ * The existing local-first ordinary ledger editor is unchanged. */
+@Composable
+internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant,day:String,
+    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={}) {
+    val context=LocalContext.current.applicationContext
+    val runtime=remember(context) { SharedImportRecoveryRuntime.get(context) }
+    var snapshot by remember(client,grant,day,row.id,row.version) { mutableStateOf<SharedEditSnapshot?>(null) }
+    var drafts by remember(client,grant,day,row.id,row.version) { mutableStateOf<List<SharedEditCollector>>(emptyList()) }
+    var busy by remember(client,grant,day,row.id,row.version) { mutableStateOf(false) }
+    var message by remember(client,grant,day,row.id,row.version) { mutableStateOf("") }
+    val scope=rememberCoroutineScope()
+    fun activeBook():LedgerBook? = runtime.ledgerManager.currentBook().takeIf {
+        client.sameSession(runtime.cloud.session()) && it.cloudEnabled && it.permission=="OWNER" &&
+            it.cloudBookId==client.book && it.id==client.book && !V69ReadOnlyPolicy.isDedicated(it.name)
+    }
+    fun normalized(value:String):String? = if(value.matches(Regex("(0|[1-9][0-9]{0,6})([.][0-9]{0,2})?")))
+        runCatching { BigDecimal(value.removeSuffix(".")).setScale(2).toPlainString() }.getOrNull() else null
+    fun normalizedDrafts():List<SharedEditCollector>? {
+        val out=mutableListOf<SharedEditCollector>()
+        for(d in drafts) out+=d.copy(wechat=normalized(d.wechat)?:return null,
+            alipay=normalized(d.alipay)?:return null,cash=normalized(d.cash)?:return null)
+        return out
+    }
+    if(!enabled || grant.access!=SharingAccess.EDIT || activeBook()==null) return
+    if(snapshot==null) {
+        TextButton(enabled=!busy,onClick={
+            if(activeBook()!=null) {
+                busy=true;onBusyChange(true);message=""
+                scope.launch {
+                    try {
+                        val original=withContext(Dispatchers.IO) {
+                            check(activeBook()!=null)
+                            client.readSharedEdit(grant,day,row,runtime.cloud.unifiedSharingDeviceId(client))
+                        }
+                        if(activeBook()!=null) {snapshot=original;drafts=original.collectors}
+                    } catch(e:CancellationException) {throw e}
+                    catch(_:Exception) {message="暂不能修改原始营业，请刷新授权、营业版本或核对历史结算"}
+                    finally {busy=false;onBusyChange(false)}
+                }
+            }
+        }) { Text(if(busy) "正在核对…" else "修改原始营业") }
+    } else {
+        val old=snapshot!!
+        Text("原始收款明细 · 原营业额 ${old.revenue}",style=MaterialTheme.typography.titleSmall)
+        drafts.forEachIndexed { index,c ->
+            Text(c.name,style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(value=c.wechat,onValueChange={v->drafts=drafts.mapIndexed{i,d->if(i==index)d.copy(wechat=v.take(10)) else d}},
+                    enabled=!busy,singleLine=true,label={Text("微信")},modifier=Modifier.weight(1f))
+                OutlinedTextField(value=c.alipay,onValueChange={v->drafts=drafts.mapIndexed{i,d->if(i==index)d.copy(alipay=v.take(10)) else d}},
+                    enabled=!busy,singleLine=true,label={Text("支付宝")},modifier=Modifier.weight(1f))
+                OutlinedTextField(value=c.cash,onValueChange={v->drafts=drafts.mapIndexed{i,d->if(i==index)d.copy(cash=v.take(10)) else d}},
+                    enabled=!busy,singleLine=true,label={Text("现金")},modifier=Modifier.weight(1f))
+            }
+        }
+        val normalized=normalizedDrafts()
+        val total=normalized?.flatMap{listOf(it.wechat,it.alipay,it.cash)}
+            ?.fold(BigDecimal.ZERO){a,b->a+BigDecimal(b)}
+        if(total!=null) Text("修改后原营业额 ${total.setScale(2).toPlainString()}")
+        Text("保存后由服务器同时更新关联入账；任何账本受保护时整笔拒绝。",style=MaterialTheme.typography.bodySmall)
+        Row {
+            TextButton(enabled=!busy,onClick={snapshot=null;drafts=emptyList();message=""}) {Text("取消")}
+            TextButton(enabled=!busy && normalized!=null && normalized!=old.collectors && total!=null && total.signum()>0,
+                onClick={
+                    val outgoing=normalized?:return@TextButton
+                    if(activeBook()==null) return@TextButton
+                    val operation=UUID.randomUUID().toString()
+                    busy=true;onBusyChange(true);message=""
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                check(activeBook()!=null)
+                                client.commitSharedEdit(grant,day,old,outgoing,runtime.cloud.unifiedSharingDeviceId(client),operation)
+                                // Do not insert or modify local aggregate rows here.
+                                activeBook()?.let { runtime.cloud.scheduleAutoSync(it) }
+                            }
+                            snapshot=null;drafts=emptyList()
+                            if(activeBook()!=null) {message="原始营业已更新";onChanged()}
+                        } catch(e:CancellationException) {throw e}
+                        catch(_:Exception) {
+                            // An uncertain POST must never be silently repeated.
+                            // Refresh original version/readback before another edit.
+                            snapshot=null;drafts=emptyList()
+                            message="操作未确认，请先刷新共享营业核对；不会自动重试"
+                            activeBook()?.let { runtime.cloud.scheduleAutoSync(it) }
+                        } finally {busy=false;onBusyChange(false)}
+                    }
+                }) {Text(if(busy)"正在保存…" else "保存原始营业")}
+        }
+    }
+    if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if(message.isNotBlank()) Text(message,style=MaterialTheme.typography.bodySmall)
+}

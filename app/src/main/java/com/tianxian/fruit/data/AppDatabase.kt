@@ -2355,6 +2355,7 @@ class AppDatabase(
         db: SQLiteDatabase
     ) {
         super.onOpen(db)
+        if (!db.isReadOnly) ensureV96BusinessFence(db)
 
         if (
             tableExists(
@@ -12487,6 +12488,68 @@ class AppDatabase(
         return changed
     }
 
+    // Local-only versioned evidence. Old/offline/absent responses never clear it.
+    private fun ensureV96BusinessFence(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS v96_shared_business_fence(ledger_id TEXT NOT NULL, business_day TEXT NOT NULL, store_sync_id TEXT NOT NULL, record_sync_id TEXT NOT NULL, fence_version INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(ledger_id,business_day,store_sync_id))")
+        if (!columnExists(db,"v96_shared_business_fence","fence_version"))
+            db.execSQL("ALTER TABLE v96_shared_business_fence ADD COLUMN fence_version INTEGER NOT NULL DEFAULT 0")
+        if (!columnExists(db,"v96_shared_business_fence","active"))
+            db.execSQL("ALTER TABLE v96_shared_business_fence ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+    }
+
+    private fun v96FenceIdentity(expectedLedger:String,day:String,storeSyncId:String):String {
+        require(ledgerId == expectedLedger && java.time.LocalDate.parse(day).toString() == day)
+        require(storeSyncId.isNotBlank() && storeSyncId.length <= 80 && storeSyncId == storeSyncId.trim())
+        return UUID.nameUUIDFromBytes(("store_daily_record|" + day + "|" + storeSyncId).toByteArray(Charsets.UTF_8)).toString()
+    }
+
+    internal fun rememberV96SharedPosition(expectedLedger:String,day:String,storeSyncId:String,version:Long=0L) {
+        require(version>=0)
+        val sid=v96FenceIdentity(expectedLedger,day,storeSyncId)
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("INSERT OR IGNORE INTO v96_shared_business_fence(ledger_id,business_day,store_sync_id,record_sync_id,fence_version,active) VALUES(?,?,?,?,?,1)",
+                arrayOf(ledgerId,day,storeSyncId,sid,version.toString()))
+            db.execSQL("UPDATE v96_shared_business_fence SET active=1,fence_version=? WHERE ledger_id=? AND business_day=? AND store_sync_id=? AND record_sync_id=? AND (fence_version<? OR (fence_version=? AND active=1))",
+                arrayOf(version.toString(),ledgerId,day,storeSyncId,sid,version.toString(),version.toString()))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
+    // A release must accompany the exact server UPSERT, already present locally,
+    // with no pending local edit or conflict. Preserve the version as a replay fence.
+    internal fun releaseV96SharedPosition(expectedLedger:String,day:String,storeSyncId:String,record:String,version:Long):Boolean {
+        require(version>0 && record==v96FenceIdentity(expectedLedger,day,storeSyncId))
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val synced=db.rawQuery("SELECT 1 FROM store_daily_record WHERE sync_id=? AND date=? AND store_sync_id=? AND row_version=? AND deleted=0 AND sync_status=0 LIMIT 1",
+                arrayOf(record,day,storeSyncId,version.toString())).use{it.moveToFirst()}
+            val pending=db.rawQuery("SELECT 1 FROM sync_change_log WHERE table_name='store_daily_record' AND record_sync_id=? AND uploaded=0 LIMIT 1",arrayOf(record)).use{it.moveToFirst()}
+            val conflict=db.rawQuery("SELECT 1 FROM sync_conflict WHERE table_name='store_daily_record' AND record_sync_id=? LIMIT 1",arrayOf(record)).use{it.moveToFirst()}
+            if(synced && !pending && !conflict){
+                db.execSQL("UPDATE v96_shared_business_fence SET active=0,fence_version=? WHERE ledger_id=? AND business_day=? AND store_sync_id=? AND record_sync_id=? AND fence_version<?",
+                    arrayOf(version.toString(),ledgerId,day,storeSyncId,record,version.toString()))
+            }
+            db.setTransactionSuccessful()
+            return synced && !pending && !conflict
+        }finally{db.endTransaction()}
+    }
+
+    private fun v96LocationProtected(db: SQLiteDatabase, day: String, storeSyncId: String): Boolean =
+        tableExists(db,"v96_shared_business_fence") && db.rawQuery(
+            "SELECT 1 FROM v96_shared_business_fence WHERE ledger_id=? AND business_day=? AND store_sync_id=? AND active=1 LIMIT 1",
+            arrayOf(ledgerId,day,storeSyncId)).use { it.moveToFirst() }
+
+    private fun v96RecordProtected(db: SQLiteDatabase, id: Long): Boolean =
+        tableExists(db,"v96_shared_business_fence") && db.rawQuery(
+            "SELECT 1 FROM store_daily_record d JOIN v96_shared_business_fence f ON f.ledger_id=? AND f.active=1 AND (f.record_sync_id=d.sync_id OR (f.business_day=d.date AND (f.store_sync_id=d.store_sync_id OR EXISTS (SELECT 1 FROM store s WHERE s.id=d.store_id AND s.sync_id=f.store_sync_id)))) WHERE d.id=? LIMIT 1",
+            arrayOf(ledgerId,id.toString())).use { it.moveToFirst() }
+
+    internal fun isV96SharedBusinessProtected(id: Long): Boolean =
+        v96RecordProtected(readableDatabase,id)
+
     fun saveStoreDailyRecord(
         recordId: Long? = null,
         date: String,
@@ -12812,6 +12875,11 @@ class AppDatabase(
 
         db.beginTransaction()
         try {
+            // Check inside the same transaction as the original financial edit.
+            if ((targetId != null && v96RecordProtected(db,targetId)) ||
+                v96LocationProtected(db,date,stableStoreSyncId)) {
+                return StoreDailySaveResult(false,"共享营业汇总受保护，请通过营业共享分项操作")
+            }
             val values = ContentValues().apply {
                 put("date", date)
                 put("store_id", freshStore.id)
@@ -12924,6 +12992,7 @@ class AppDatabase(
         val db = writableDatabase
         db.beginTransaction()
         val deleted = try {
+            if (v96RecordProtected(db,id)) return false
             val now = System.currentTimeMillis()
             val changed = db.update("store_daily_record", ContentValues().apply {
                 put("deleted", 1)

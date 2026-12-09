@@ -157,6 +157,21 @@ internal object CustomerCloudBridge {
         else -> "DEFAULT"
     }
 
+    /** RC17G: explicit financial operation only. Do not overwrite unsynced
+     * customer evidence or business edits; use the existing customer serial lock.
+     * Never call the ordinary cloud sync monitor from this block. */
+    internal fun <T> withCleanOvernightEdit(context:Context,db:AppDatabase,bookId:String,operation:()->T):T =
+        CustomerSyncSerialPolicy.forBook(bookId) {
+            check(db.ledgerId==bookId && db.getPendingSyncChangeCount()==0 && db.getSyncConflictCount()==0) {
+                "请先同步本机营业及账务修改"
+            }
+            check(pending(context,db,bookId,1,includeCollector=true,includeAnalysis=true,
+                includeSettings=true,includeSourceLinks=true,includeOvernight=true,includeCashDeduction=true).isEmpty()) {
+                "请先同步本机客流及凌晨收款修改"
+            }
+            operation()
+        }
+
     private fun pending(
         context: Context, db: AppDatabase, bookId: String, limit: Int,
         includeCollector: Boolean = true,

@@ -1431,7 +1431,7 @@ fun TianXianApp(
                             page = AppPage.MORE
                         }
                     )
-                    AppPage.INVENTORY ->
+                    AppPage.INVENTORY -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.INVENTORY) {
                         InventoryScreen(
                             db = db,
                             dataVersion = pageDataVersion,
@@ -1442,7 +1442,8 @@ fun TianXianApp(
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
-                    AppPage.PURCHASE -> {
+                    }
+                    AppPage.PURCHASE -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.PURCHASE) {
                         if (canPurchaseEdit) PurchaseScreen(
                             db = db,
                             dataVersion =
@@ -1487,7 +1488,7 @@ fun TianXianApp(
                                 notifyDataChanged()
                             }
                         )
-                    AppPage.SESSION ->
+                    AppPage.SESSION -> UnifiedSharingHost(purchaseCloudSession, liveCurrentBook, com.tianxian.fruit.sync.SharingModule.BUSINESS) {
                         SessionScreen(
                             db = db,
                             dataVersion = pageDataVersion,
@@ -1522,6 +1523,7 @@ fun TianXianApp(
                                 page = AppPage.MORE
                             }
                         )
+                    }
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
                             db = db,
@@ -11463,6 +11465,11 @@ private fun SessionScreen(
     }
 
     fun loadRecord(r: StoreDailyRecord) {
+        if (db.isV96SharedBusinessProtected(r.id)) {
+            message = "共享营业汇总受保护，请展开本人／共享营业分项操作"
+            isError = true
+            return
+        }
         editingRecordId = r.id
         editingRecordDate = r.date
         onWorkDateChange(r.date)
@@ -12040,6 +12047,10 @@ private fun SessionScreen(
                 dataVersion = dataVersion,
                 showPurchaseBusinessHistory = true
             )
+        }
+
+        item {
+            SharedBusinessMainPanel(db, cloudSyncManager.session(), currentBook, date, dataVersion, onRequestLeave)
         }
 
         if (hasImportedBusinessPayments) {
@@ -13098,7 +13109,9 @@ private fun SessionScreen(
                 isError = false
                 onChanged()
             } else {
-                message = "删除失败：记录不存在"
+                message = if (db.isV96SharedBusinessProtected(r.id))
+                    "共享营业汇总受保护，不能直接删除"
+                else "删除失败：记录不存在"
                 isError = true
             }
             deleteRecord = null
@@ -16115,6 +16128,7 @@ private fun MoreScreen(
                     SettingsSection(
                         "经营数据"
                     ) {
+                        UnifiedSharingEntryPoint(cloudSyncManager.session(), currentBook, null)
                         var hasPrevious = false
 
                         if (
