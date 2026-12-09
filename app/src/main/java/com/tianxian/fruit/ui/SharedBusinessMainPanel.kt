@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
 private data class MainSharedSource(val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String)
 private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?,
     val sources:List<MainSharedSource>)
-private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null)
-private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean)
+private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null,val ownLifecycle:Boolean=false)
+private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean)
 
 /** RC17 closeout: posted amounts and existing isolated operations in the main table, on explicit request.
  * These amounts are already included in the local ledger when synced; never add
@@ -84,6 +84,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                     check(targets.size<=24) { "共享位置较多，请在共享管理中逐个核对" }
                 }
                 val editSupported=grants.any{it.access==SharingAccess.EDIT} && client.isolatedSharedEditSupported()
+                val ownLifecycleSupported=client.isolatedOwnLifecycleSupported()
                 MainSharedReport(targets.entries.sortedBy{it.value}.map { (id,name) ->
                     check(stillActive())
                     val summary=try { client.readOwnSummary(day,id,device) }
@@ -94,7 +95,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         db.rememberV96SharedPosition(client.book,day,id,summary.version)
                     }
                     MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
-                },unresolved,editSupported)
+                },unresolved,editSupported,ownLifecycleSupported)
             }
             if(stillActive()) report=next
         } catch(e:CancellationException){throw e}
@@ -128,6 +129,11 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                                 onRequestLeave { if(stillActive()) action=MainSharedAction(p) }
                             }) {Text("新增本人营业")}
                         }
+                        if(s.hasOwn && s.current && r.ownLifecycleSupported) {
+                            TextButton(enabled=!busy && action==null,onClick={
+                                onRequestLeave { if(stillActive()) action=MainSharedAction(p,ownLifecycle=true) }
+                            }) {Text("修改／删除本人营业")}
+                        }
                     }
                     if(r.editSupported && p.sources.any{it.grant.access==SharingAccess.EDIT}) {
                         p.sources.filter{it.grant.access==SharingAccess.EDIT}.forEach{source->
@@ -151,11 +157,15 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
             }
             AlertDialog(
                 onDismissRequest={if(!actionBusy)close()},
-                title={Text(chosen.position.name+" · "+if(chosen.source==null)"新增本人营业" else "原始共享营业")},
+                title={Text(chosen.position.name+" · "+when{chosen.ownLifecycle->"本人营业";chosen.source==null->"新增本人营业";else->"原始共享营业"})},
                 text={
                     Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState())){
                         val source=chosen.source
-                        if(source==null){
+                        if(chosen.ownLifecycle){
+                            chosen.position.summary?.let{s->
+                                SharedOwnLifecyclePanel(client,day,chosen.position.id,s,onChanged=close,onBusyChange={actionBusy=it})
+                            }
+                        }else if(source==null){
                             Text("仅录入本人实际营业，不得包含共享金额。请先核对最新入账。",style=MaterialTheme.typography.bodySmall)
                             SharedOwnPositionPanel(client,day,chosen.position.id,chosen.position.name,true,
                                 onChanged=close,onBusyChange={actionBusy=it})
