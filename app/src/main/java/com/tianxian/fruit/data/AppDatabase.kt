@@ -12578,6 +12578,14 @@ class AppDatabase(
     internal fun isV96SharedBusinessProtected(id: Long): Boolean =
         v96RecordProtected(readableDatabase,id)
 
+    /** Exact local identity for shared-list de-duplication; never match by name or amount. */
+    internal fun businessRecordSyncIdentity(id: Long): String =
+        readableDatabase.rawQuery(
+            "SELECT sync_id FROM store_daily_record WHERE id=? AND deleted=0 LIMIT 1",
+            arrayOf(id.toString())
+        ).use { c -> if(c.moveToFirst()) c.str("sync_id") else "" }
+
+
     fun saveStoreDailyRecord(
         recordId: Long? = null,
         date: String,
