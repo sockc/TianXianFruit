@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tianxian.fruit.sync.*
+import com.tianxian.fruit.data.AppDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,7 +24,7 @@ private data class MainSharedReport(val positions:List<MainSharedPosition>,val u
  * These amounts are already included in the local ledger when synced; never add
  * them to todayRecords, derive a new sale, or silently alter a receipt draft. */
 @Composable
-internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:String,dataVersion:Int,
+internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:LedgerBook,day:String,dataVersion:Int,
     onRequestLeave:((()->Unit)->Unit)) {
     val client=remember(session,book.id,book.cloudBookId,book.permission,book.name,book.cloudEnabled) {
         if(session==null || !book.cloudEnabled || book.permission!="OWNER" ||
@@ -88,6 +89,10 @@ internal fun SharedBusinessMainPanel(session:CloudSession?,book:LedgerBook,day:S
                     val summary=try { client.readOwnSummary(day,id,device) }
                     catch(e:CancellationException){throw e}
                     catch(_:Exception){null}
+                    if(summary!=null){
+                        check(stillActive())
+                        db.rememberV96SharedPosition(client.book,day,id)
+                    }
                     MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id})
                 },unresolved,editSupported)
             }
