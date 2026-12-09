@@ -4007,6 +4007,12 @@ class CloudSyncManager(
             }
         }
 
+        // V100 replacement plans share the existing durable V64 status.
+        // Never acknowledge a partial corrected-day readback or stale plan.
+        if (db.v64FinanceCorrection().dates.isNotEmpty()) {
+            val correction = refreshV64FinanceCorrection(session, db, book)
+            db.requireV100FinanceReadback(correction)
+        }
         db.setServerCursor(
             cursor
         )
