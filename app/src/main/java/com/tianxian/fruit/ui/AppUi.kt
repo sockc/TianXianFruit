@@ -11471,6 +11471,23 @@ private fun SessionScreen(
         businessBaselineFingerprint = currentBusinessFingerprint()
     }
 
+    // An outgoing shared original uses the same source transaction as the
+    // authorized receiving account. A local unsent row keeps ordinary editing.
+    fun routeSharedSource(r:StoreDailyRecord,deleting:Boolean):Boolean {
+        if(!dailySharedBusiness.canEdit || db.isV96SharedBusinessProtected(r.id) ||
+            db.getPendingSyncChangeCount(setOf("store_daily_record"))!=0 ||
+            db.getSyncConflictCount()!=0) return false
+        val grant=dailySharedBusiness.outgoing.sortedBy{it.recipient}.firstOrNull()?:return false
+        val store=db.getStoreSyncId(r.storeId)
+        if(store.isBlank())return false
+        val sid=db.businessRecordSyncIdentity(r.id)
+        val expected=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+r.date+"|"+store).toByteArray(Charsets.UTF_8)).toString()
+        if(sid!=expected)return false
+        val sourceRow=com.tianxian.fruit.sync.SharedBusinessRow(sid,r.storeName,"0.00",0L,false)
+        directSharedAction=DailySharedBusinessEntry(grant,sourceRow,"本人营业",r.date,null,true) to deleting
+        return true
+    }
+
     fun loadRecord(r: StoreDailyRecord) {
         if (db.isV96SharedBusinessProtected(r.id)) {
             sharedRecordAction = r to false
@@ -12191,9 +12208,9 @@ private fun SessionScreen(
                 Card(
                     modifier=Modifier.fillMaxWidth().combinedClickable(
                         onClick={onRequestLeave{
-                            protectHistoricalAction(entry.day,"修改 ${entry.day} · ${row.store} 营业记录"){
+                            if(entry.canEdit) protectHistoricalAction(entry.day,"修改 ${entry.day} · ${row.store} 营业记录"){
                                 directSharedAction=entry to false
-                            }
+                            } else directSharedAction=entry to false
                         }},
                         onLongClick={
                             if(entry.canEdit)
@@ -12235,7 +12252,7 @@ private fun SessionScreen(
                             onRequestLeave {
                                 protectHistoricalAction(record.date,
                                     "修改 ${record.date} · ${record.storeName} 营业记录") {
-                                    loadRecord(record)
+                                    if(!routeSharedSource(record,false))loadRecord(record)
                                 }
                             }
                         },
@@ -12244,7 +12261,7 @@ private fun SessionScreen(
                                 protectHistoricalAction(record.date,
                                     "删除 ${record.date} · ${record.storeName} 营业记录") {
                                     if (db.isV96SharedBusinessProtected(record.id)) sharedRecordAction = record to true
-                                    else deleteRecord = record
+                                    else if(!routeSharedSource(record,true)) deleteRecord = record
                                 }
                             }
                         }
@@ -12882,7 +12899,7 @@ private fun SessionScreen(
                                                 record.date,
                                                 "修改 ${record.date} · ${record.storeName} 营业记录"
                                             ) {
-                                                loadRecord(record)
+                                                if(!routeSharedSource(record,false))loadRecord(record)
                                             }
                                         }
                                     },
@@ -12893,7 +12910,7 @@ private fun SessionScreen(
                                                 "删除 ${record.date} · ${record.storeName} 营业记录"
                                             ) {
                                                 if (db.isV96SharedBusinessProtected(record.id)) sharedRecordAction = record to true
-                                                else deleteRecord = record
+                                                else if(!routeSharedSource(record,true)) deleteRecord = record
                                             }
                                         }
                                     }
@@ -13172,7 +13189,9 @@ private fun SessionScreen(
 
     directSharedAction?.let { (entry,deleting) ->
         val sharedClient=dailySharedBusiness.client
-        val stillGranted=dailySharedBusiness.rows.any{it.grant==entry.grant && it.row.id==entry.row.id && it.canEdit==entry.canEdit}
+        val stillGranted=if(entry.grant.source==currentBook.cloudBookId)
+            dailySharedBusiness.canEdit && entry.grant in dailySharedBusiness.outgoing
+        else dailySharedBusiness.rows.any{it.grant==entry.grant && it.row.id==entry.row.id && it.canEdit==entry.canEdit}
         if(sharedClient!=null && stillGranted){
             DirectSharedBusinessDialog(sharedClient,entry,deleting,onClose={
                 directSharedAction=null
@@ -13184,7 +13203,7 @@ private fun SessionScreen(
     }
     sharedRecordAction?.let { (r,deleting) ->
         SharedBusinessRecordDialog(cloudSyncManager.session(),currentBook,r.date,
-            db.getStoreSyncId(r.storeId),r.storeName,deleting,onClose={sharedRecordAction=null})
+            db.getStoreSyncId(r.storeId),r.storeName,deleting,onClose={sharedRecordAction=null;sharedRefresh++})
     }
 
     deleteRecord?.let { r ->
