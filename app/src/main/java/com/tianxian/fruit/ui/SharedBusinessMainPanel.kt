@@ -18,7 +18,7 @@ private data class MainSharedSource(val grant:UnifiedGrant,val row:SharedBusines
 private data class MainSharedPosition(val name:String,val id:String,val summary:SharedOwnSummary?,
     val sources:List<MainSharedSource>,val pending:List<String> = emptyList())
 private data class MainSharedAction(val position:MainSharedPosition,val source:MainSharedSource?=null,val ownLifecycle:Boolean=false,val overnight:Boolean=false,val originalOvernight:Boolean=false)
-private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean,val overnightSupported:Boolean,val outgoingPositions:List<MainSharedPosition>)
+private data class MainSharedReport(val positions:List<MainSharedPosition>,val unresolved:Int,val editSupported:Boolean,val ownLifecycleSupported:Boolean,val overnightSupported:Boolean,val outgoingPositions:List<MainSharedPosition>,val currentDay:Boolean)
 
 /** RC17 closeout: posted amounts and existing isolated operations in the main table, on explicit request.
  * These amounts are already included in the local ledger when synced; never add
@@ -90,7 +90,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         } else {
                             val reasons=proof?.reasons.orEmpty().map{client.postingReason(it)}
                             pending.getOrPut(id){mutableListOf()}.add(row.store+" "+row.revenue+" · 尚未入账"+
-                                if(reasons.isEmpty()) "，等待同步" else "："+reasons.joinToString("、"))
+                                (if(reasons.isEmpty()) "，等待同步" else "："+reasons.joinToString("、")))
                         }
                     }
                     check(targets.size<=24) { "共享位置较多，请在共享管理中逐个核对" }
@@ -125,7 +125,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                         db.rememberV96SharedPosition(client.book,day,id,summary.version)
                     }
                     MainSharedPosition(name,id,summary,sourceRows[id].orEmpty().distinctBy{it.grant.source to it.row.id},pending[id].orEmpty())
-                },unresolved,editSupported,ownLifecycleSupported,overnightSupported,outgoing)
+                },unresolved,editSupported,ownLifecycleSupported,overnightSupported,outgoing,serverDay==day)
             }
             if(stillActive()) {
                 report=next
@@ -137,8 +137,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                     // A pure shared position with exactly one editable source needs no extra selection.
                     if(p!=null && summary!=null && !summary.hasOwn && summary.current && source!=null && p.pending.isEmpty())
                         action=MainSharedAction(p,source)
-                    else if(p!=null && summary!=null && summary.hasOwn && summary.current && next.ownLifecycleSupported && !focusDelete)
-                        action=MainSharedAction(p,ownLifecycle=true)
+                    // Mixed positions must explicitly select own or shared; never infer deletion/edit scope.
                 }
             }
         } catch(e:CancellationException){throw e}
@@ -169,7 +168,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                             Text("合计 ${s.total}",style=MaterialTheme.typography.bodySmall)
                         }
                         if(!s.current)Text("来源已有变化，以上仅为已入账金额",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                        if(!s.hasOwn && s.current && s.collectors.isNotEmpty()) {
+                        if(r.currentDay && !s.hasOwn && s.current && s.collectors.isNotEmpty()) {
                             TextButton(enabled=!busy && action==null,onClick={
                                 onRequestLeave { if(stillActive()) action=MainSharedAction(p) }
                             }) {Text("新增本人营业")}
