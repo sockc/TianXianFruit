@@ -32,6 +32,9 @@ internal data class BusinessPostingPreview(val preferenceRevision:Long,val rows:
 
 internal data class SharedBusinessSyncPage(val updated:Int,val held:Int,val nextStore:String?)
 
+internal data class SharedEditCollector(val id:String,val name:String,val wechat:String,val alipay:String,val cash:String)
+internal data class SharedEditSnapshot(val rowId:String,val version:Long,val collectors:List<SharedEditCollector>,val revenue:String)
+
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
     companion object {
@@ -282,6 +285,62 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         require(cursor==null || (data.size==10 && cursor==data.last().first && cursor!=after))
         return SharedBusinessSyncPage(data.count{it.second in setOf("committed","retracted")},
             data.count{it.second !in setOf("committed","retracted","unchanged","closed_pure_shared")},cursor)
+    }
+
+    fun sameSession(current:CloudSession?):Boolean = current==session
+    fun isolatedSharedEditSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_isolated_edit") && !c.optBoolean("business_edit")
+    }
+    private fun editBody(g:UnifiedGrant,day:String,rowId:String,deviceId:String):JSONObject {
+        businessQuery(g)
+        require(g.access==SharingAccess.EDIT && rowId.length in 1..80 && deviceId.length in 8..64 &&
+            java.time.LocalDate.parse(day).toString()==day)
+        return JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision)
+            .put("day",day).put("original_record_id",rowId).put("device_id",deviceId)
+    }
+    private fun checkEditScope(j:JSONObject,g:UnifiedGrant,day:String,rowId:String) {
+        require(j.getBoolean("isolated_only") && canonical(j.getString("source"))==g.source &&
+            canonical(j.getString("recipient"))==book && j.getLong("grant_revision")==g.revision &&
+            j.getString("day")==day && j.getString("original_record_id")==rowId)
+    }
+    fun readSharedEdit(g:UnifiedGrant,day:String,row:SharedBusinessRow,deviceId:String):SharedEditSnapshot {
+        val j=request("POST","$prefix/business/isolated-shared-edit-read",editBody(g,day,row.id,deviceId))
+        checkEditScope(j,g,day,row.id)
+        require(j.getLong("row_version")==row.version)
+        val collectors=rows(j.getJSONArray("collectors")) { c ->
+            SharedEditCollector(c.getString("partner_sync_id"),c.getString("name"),c.getString("wechat_income"),
+                c.getString("alipay_income"),c.getString("cash_income")).also {
+                require(it.id.length in 1..80)
+                listOf(it.wechat,it.alipay,it.cash).forEach { amount -> checkedEditMoney(amount) }
+            }
+        }
+        require(collectors.size in 1..12 && collectors.distinctBy{it.id}.size==collectors.size)
+        val revenue=j.getString("revenue")
+        require(checkedEditMoney(revenue)==collectors.flatMap{listOf(it.wechat,it.alipay,it.cash)}
+            .fold(java.math.BigDecimal.ZERO){total,amount->total+checkedEditMoney(amount)}.setScale(2))
+        return SharedEditSnapshot(row.id,row.version,collectors,revenue)
+    }
+    private fun checkedEditMoney(value:String):java.math.BigDecimal {
+        require(value.matches(Regex("(0|[1-9][0-9]{0,6})\\.[0-9]{2}")))
+        return java.math.BigDecimal(value)
+    }
+    fun commitSharedEdit(g:UnifiedGrant,day:String,old:SharedEditSnapshot,collectors:List<SharedEditCollector>,
+                         deviceId:String,operation:String):Long {
+        require(collectors.map{it.id}==old.collectors.map{it.id} && collectors.size in 1..12 && old.version>0)
+        val total=collectors.flatMap{listOf(it.wechat,it.alipay,it.cash)}
+            .fold(java.math.BigDecimal.ZERO){sum,amount->sum+checkedEditMoney(amount)}.setScale(2)
+        require(total.signum()>0)
+        val body=editBody(g,day,old.rowId,deviceId).put("row_version",old.version)
+            .put("operation_id",canonical(operation)).put("collectors",JSONArray().also { array ->
+                collectors.forEach { c -> array.put(JSONObject().put("partner_sync_id",c.id)
+                    .put("wechat_income",c.wechat).put("alipay_income",c.alipay).put("cash_income",c.cash)) }
+            })
+        val j=request("POST","$prefix/business/isolated-shared-edit-commit",body)
+        checkEditScope(j,g,day,old.rowId)
+        require(j.getBoolean("isolated_shared_edit") && j.getString("status") in setOf("committed","already_committed") &&
+            canonical(j.getString("operation_id"))==canonical(operation) && checkedEditMoney(j.getString("revenue"))==total)
+        return j.getLong("row_version").also { require(it==old.version+1L) }
     }
 
 }
