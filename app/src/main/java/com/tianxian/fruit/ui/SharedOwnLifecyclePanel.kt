@@ -31,7 +31,7 @@ internal fun SharedOwnLifecyclePanel(client:UnifiedSharingClient,day:String,stor
     var attempted by remember(client,day,store,expected.version){mutableStateOf(false)}
     fun activeBook():LedgerBook?=runtime.ledgerManager.currentBook().takeIf{
         client.sameSession(runtime.cloud.session()) && it.cloudEnabled && it.permission=="OWNER" &&
-            it.id==client.book && it.cloudBookId==client.book && it.name.startsWith("iOS_TEST_")
+            it.id==client.book && it.cloudBookId==client.book && !V69ReadOnlyPolicy.isDedicated(it.name)
     }
     fun normalize(v:String):String?=if(v.matches(Regex("(0|[1-9][0-9]{0,6})([.][0-9]{0,2})?")))
         runCatching{BigDecimal(v.removeSuffix(".")).setScale(2).toPlainString()}.getOrNull() else null
@@ -54,7 +54,7 @@ internal fun SharedOwnLifecyclePanel(client:UnifiedSharingClient,day:String,stor
             try{
                 withContext(Dispatchers.IO){
                     check(activeBook()!=null)
-                    client.commitOwnLifecycle(day,store,runtime.ledgerManager.deviceId,old,delete,rows,e,o,c){activeBook()!=null}
+                    client.commitOwnLifecycle(day,store,runtime.cloud.unifiedSharingDeviceId(client),old,delete,rows,e,o,c){activeBook()!=null}
                     activeBook()?.let{runtime.cloud.scheduleAutoSync(it)}
                 }
                 if(activeBook()!=null)onChanged()
@@ -71,7 +71,7 @@ internal fun SharedOwnLifecyclePanel(client:UnifiedSharingClient,day:String,stor
         try{
             val next=withContext(Dispatchers.IO){
                 check(activeBook()!=null)
-                client.readOwnLifecycle(day,store,runtime.ledgerManager.deviceId,expected)
+                client.readOwnLifecycle(day,store,runtime.cloud.unifiedSharingDeviceId(client),expected)
             }
             if(activeBook()!=null){
                 current=next;drafts=next.collectors
