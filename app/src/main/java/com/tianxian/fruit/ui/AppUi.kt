@@ -12196,7 +12196,7 @@ private fun SessionScreen(
                             }
                         }},
                         onLongClick={
-                            if(entry.grant.access==com.tianxian.fruit.sync.SharingAccess.EDIT)
+                            if(entry.canEdit)
                                 onRequestLeave{protectHistoricalAction(entry.day,"删除 ${entry.day} · ${row.store} 营业记录"){
                                     directSharedAction=entry to true
                                 }}
@@ -12217,7 +12217,7 @@ private fun SessionScreen(
                             else->"引用状态待确认"
                         }
                         Text("共享 · "+entry.label+" · "+referenceLabel+
-                            if(entry.grant.access==com.tianxian.fruit.sync.SharingAccess.VIEW) " · 仅查看" else "",
+                            (if(!entry.canEdit) " · 仅查看" else ""),
                             style=MaterialTheme.typography.bodySmall,color=Color.DarkGray)
                     }
                 }
@@ -13172,7 +13172,7 @@ private fun SessionScreen(
 
     directSharedAction?.let { (entry,deleting) ->
         val sharedClient=dailySharedBusiness.client
-        val stillGranted=dailySharedBusiness.rows.any{it.grant==entry.grant && it.row.id==entry.row.id}
+        val stillGranted=dailySharedBusiness.rows.any{it.grant==entry.grant && it.row.id==entry.row.id && it.canEdit==entry.canEdit}
         if(sharedClient!=null && stillGranted){
             DirectSharedBusinessDialog(sharedClient,entry,deleting,onClose={
                 directSharedAction=null
