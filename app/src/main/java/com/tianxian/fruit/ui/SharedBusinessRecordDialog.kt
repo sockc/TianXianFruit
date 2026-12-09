@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 
 private data class RecordSource(val grant:UnifiedGrant,val row:SharedBusinessRow,val label:String)
 private data class RecordParts(val summary:SharedOwnSummary,val sources:List<RecordSource>,
-    val canEdit:Boolean,val canOwn:Boolean,val canPromote:Boolean,val canOvernight:Boolean)
+    val canEdit:Boolean,val canOwn:Boolean,val canPromote:Boolean,val canOvernight:Boolean,val deletePreviewOnly:Boolean=false)
 
 /** Open from the ordinary row. Only a mixed row needs component selection.
  * Never write the aggregate to SQLite or infer edit permission from a mapping. */
@@ -71,9 +71,14 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                 }
                 check(sources.distinctBy{it.grant.source to it.row.id}.size==sources.size)
                 check(sources.size==summary.sources){"共享来源已有变化，请先同步"}
-                check(summary.current){"共享来源已有变化，请先同步"}
-                RecordParts(summary,sources,client.directBusinessCapabilities().second,client.isolatedOwnLifecycleSupported(),
-                    currentDay && client.isolatedPromotionSupported(),currentDay && client.isolatedOvernightEditSupported())
+                val canEdit=client.directBusinessCapabilities().second
+                val only=sources.singleOrNull()
+                val deletePreviewOnly=!summary.current && only!=null && canEdit &&
+                    LegacySharedDeletePreviewPolicy.allowed(deleting, !currentDay, summary, only.grant, only.row, store)
+                check(summary.current || deletePreviewOnly){"共享来源已有变化，修改需先完成核对；历史纯共享删除由服务器独立核对"}
+                RecordParts(summary,sources,canEdit,!deletePreviewOnly && client.isolatedOwnLifecycleSupported(),
+                    !deletePreviewOnly && currentDay && client.isolatedPromotionSupported(),
+                    !deletePreviewOnly && currentDay && client.isolatedOvernightEditSupported(),deletePreviewOnly)
             }
             if(active()){
                 parts=next
@@ -103,8 +108,10 @@ internal fun SharedBusinessRecordDialog(session:CloudSession?,book:LedgerBook,da
                     val s=selected
                     if(s!=null){
                         Text("共享营业 · "+s.label,style=MaterialTheme.typography.bodySmall)
+                        if(p.deletePreviewOnly) Text("历史入账与当前配置存在差异。仅可核对并申请删除原始营业，不会重新分配历史收款人；最终由服务器校验。",
+                            color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                         SharedOriginalEditor(c,s.grant,day,s.row,true,onChanged=onClose,
-                            onBusyChange={editorBusy=it},startDelete=deleting)
+                            onBusyChange={editorBusy=it},startDelete=deleting,deletePreviewOnly=p.deletePreviewOnly)
                     }else if(own){
                         SharedOwnLifecyclePanel(c,day,store,p.summary,onChanged=onClose,
                             onBusyChange={editorBusy=it},startDelete=deleting)

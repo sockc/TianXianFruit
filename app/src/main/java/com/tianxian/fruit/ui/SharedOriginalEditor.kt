@@ -18,7 +18,7 @@ import java.util.UUID
  * The existing local-first ordinary ledger editor is unchanged. */
 @Composable
 internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant,day:String,
-    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={},startDelete:Boolean=false) {
+    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={},startDelete:Boolean=false,deletePreviewOnly:Boolean=false) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context) { SharedImportRecoveryRuntime.get(context) }
     var snapshot by remember(client,grant,day,row.id,row.version) { mutableStateOf<SharedEditSnapshot?>(null) }
@@ -50,13 +50,15 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                         val original=withContext(Dispatchers.IO) {
                             check(activeBook()!=null)
                             val original=client.readSharedEdit(grant,day,row,runtime.cloud.unifiedSharingDeviceId(client))
+                            if(deletePreviewOnly) check(startDelete && original.version==row.version &&
+                                java.math.BigDecimal(original.revenue).compareTo(java.math.BigDecimal(row.revenue))==0){"原始营业金额或版本变化"}
                             original to client.sharedOriginalLifecycleSupported()
                         }
                         if(activeBook()!=null) {snapshot=original.first;drafts=original.first.collectors;deleteSupported=original.second;confirmDelete=startDelete && original.second}
                     } catch(e:CancellationException) {throw e}
                     catch(e:CloudApiException) {message=when(e.statusCode){
                         404 -> "该营业尚未共享入账或共享授权已变化"
-                        409 -> "营业版本、凌晨收款或结算保护未通过核对，请刷新"
+                        409 -> e.message ?: "营业版本、凌晨收款或结算保护未通过核对，请刷新"
                         else -> "读取原始营业失败（HTTP "+e.statusCode+"）"
                     }}
                     catch(_:Exception) {message="读取原始营业失败，请检查网络后刷新"}
@@ -64,14 +66,15 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                 }
             }
     }
-    LaunchedEffect(client,grant,day,row.id,row.version,startDelete){readOriginal()}
+    LaunchedEffect(client,grant,day,row.id,row.version,startDelete,deletePreviewOnly){readOriginal()}
     if(snapshot==null) {
         if(!busy && message.isNotBlank()) TextButton(onClick={readOriginal()}) {Text("重试")}
     } else {
         val old=snapshot!!
         Text("原始收款明细 · 原营业额 ${old.revenue}",style=MaterialTheme.typography.titleSmall)
         if(old.deleteOnly) Text("该笔关联凌晨来源。修改请使用原始凌晨收款修正入口；此处仅支持安全删除，保留真实凌晨收款。",style=MaterialTheme.typography.bodySmall)
-        if(!old.deleteOnly) drafts.forEachIndexed { index,c ->
+        if(deletePreviewOnly) Text("仅删除核对模式，不提供修改金额或收款人的操作。",style=MaterialTheme.typography.bodySmall)
+        if(!old.deleteOnly && !deletePreviewOnly) drafts.forEachIndexed { index,c ->
             Text(c.name,style=MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                 OutlinedTextField(value=c.wechat,onValueChange={v->drafts=drafts.mapIndexed{i,d->if(i==index)d.copy(wechat=v.take(10)) else d}},
@@ -85,11 +88,11 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
         val normalized=normalizedDrafts()
         val total=normalized?.flatMap{listOf(it.wechat,it.alipay,it.cash)}
             ?.fold(BigDecimal.ZERO){a,b->a+BigDecimal(b)}
-        if(!old.deleteOnly && total!=null) Text("修改后原营业额 ${total.setScale(2).toPlainString()}")
+        if(!old.deleteOnly && !deletePreviewOnly && total!=null) Text("修改后原营业额 ${total.setScale(2).toPlainString()}")
         Text("保存后由服务器同时更新关联入账；任何账本受保护时整笔拒绝。",style=MaterialTheme.typography.bodySmall)
         Row {
             TextButton(enabled=!busy,onClick={snapshot=null;drafts=emptyList();message="";confirmDelete=false}) {Text("取消")}
-            if(!old.deleteOnly) TextButton(enabled=!busy && !confirmDelete && normalized!=null && normalized!=old.collectors && total!=null && total.signum()>0,
+            if(!old.deleteOnly && !deletePreviewOnly) TextButton(enabled=!busy && !confirmDelete && normalized!=null && normalized!=old.collectors && total!=null && total.signum()>0,
                 onClick={
                     val outgoing=normalized?:return@TextButton
                     if(activeBook()==null) return@TextButton
@@ -143,7 +146,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                             catch(e:Exception){
                                 snapshot=null;drafts=emptyList();confirmDelete=false
                                 message=if(e is CloudApiException && e.statusCode==409)
-                                    "删除未通过版本或财务保护核对，请刷新"
+                                    "删除未通过核对（HTTP 409）："+(e.message ?: "请核对财务及原始记录")
                                     else "删除结果未确认，请先同步核对；不会自动重试"
                                 activeBook()?.let{runtime.cloud.scheduleAutoSync(it)}
                             }finally{busy=false;onBusyChange(false)}
