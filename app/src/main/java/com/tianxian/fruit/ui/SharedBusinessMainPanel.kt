@@ -86,15 +86,23 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                 val editSupported=grants.any{it.access==SharingAccess.EDIT} && client.isolatedSharedEditSupported()
                 val ownLifecycleSupported=client.isolatedOwnLifecycleSupported()
                 val overnightSupported=client.isolatedOvernightEditSupported()
-                // Only the original owner's current local positions are candidates.
-                // The server read still requires an exact bound original and proof.
-                val outgoing=if(overnightSupported && center.grants.any{
+                val outgoingGrants=center.grants.filter{
                     it.source==client.book && it.module==SharingModule.BUSINESS && it.state=="ACTIVE"
-                })db.getDailyRecords(day).filter{!db.isV96SharedBusinessProtected(it.id)}.mapNotNull{record->
-                    db.getStoreSyncId(record.storeId).takeIf{it.isNotBlank()}?.let{
-                        MainSharedPosition(record.storeName,it,null,emptyList())
-                    }
-                }.distinctBy{it.id} else emptyList()
+                }
+                val ownerEditSupported=outgoingGrants.isNotEmpty() && client.sharedOriginalLifecycleSupported()
+                // Local position is only an identity hint, not evidence of posting.
+                // The V100 read checks the exact source receipt and current row version.
+                val outgoing=if((ownerEditSupported || overnightSupported) && outgoingGrants.isNotEmpty())
+                    db.getDailyRecords(day).filter{!db.isV96SharedBusinessProtected(it.id)}.mapNotNull{record->
+                        db.getStoreSyncId(record.storeId).takeIf{it.isNotBlank()}?.let{store->
+                            val id=java.util.UUID.nameUUIDFromBytes(("store_daily_record|"+day+"|"+store).toByteArray(Charsets.UTF_8)).toString()
+                            val candidates=if(ownerEditSupported) outgoingGrants.map{g->
+                                MainSharedSource(g,SharedBusinessRow(id,record.storeName,"0.00",0L,false),
+                                    center.labels[g.recipient] ?: "接收账本 …"+g.recipient.takeLast(8))
+                            } else emptyList()
+                            MainSharedPosition(record.storeName,store,null,candidates)
+                        }
+                    }.distinctBy{it.id} else emptyList()
                 MainSharedReport(targets.entries.sortedBy{it.value}.map { (id,name) ->
                     check(stillActive())
                     val summary=try { client.readOwnSummary(day,id,device) }
@@ -113,7 +121,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
         finally{busy=false}
     }
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-        TextButton(enabled=action==null,onClick={expanded=!expanded}){Text(if(expanded)"收起共享营业分项" else "查看本人／共享营业分项")}
+        TextButton(enabled=action==null,onClick={expanded=!expanded}){Text(if(expanded)"收起共享营业管理" else "本人／共享营业管理")}
         if(expanded) TextButton(enabled=!busy && action==null,onClick={reload++}){Text("刷新")}
     }
     if(expanded) {
@@ -161,13 +169,21 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
             }
             if(r.outgoingPositions.isNotEmpty()){
                 HorizontalDivider()
-                Text("本人已共享的原始营业 · 凌晨来源修正",style=MaterialTheme.typography.titleSmall)
+                Text("本人原始营业 · 共享管理",style=MaterialTheme.typography.titleSmall)
                 r.outgoingPositions.forEach{p->
-                    TextButton(enabled=!busy && action==null,onClick={
-                        onRequestLeave{if(stillActive())action=MainSharedAction(p,overnight=true,originalOvernight=true)}
-                    }){Text(p.name+" · 修正原始凌晨收款")}
+                    key("outgoing",p.id) {
+                        Text(p.name,style=MaterialTheme.typography.titleSmall)
+                        p.sources.forEach{source->
+                            TextButton(enabled=!busy && action==null,onClick={
+                                onRequestLeave{if(stillActive())action=MainSharedAction(p,source)}
+                            }){Text("修改／删除原始营业 · "+source.label)}
+                        }
+                        if(r.overnightSupported) TextButton(enabled=!busy && action==null,onClick={
+                            onRequestLeave{if(stillActive())action=MainSharedAction(p,overnight=true,originalOvernight=true)}
+                        }){Text("修正原始凌晨收款")}
+                    }
                 }
-                Text("仅原账本所有者可操作；实际已入账及来源身份由服务器核对。",style=MaterialTheme.typography.bodySmall)
+                Text("是否已入账由服务器核对；修改或删除原始营业将联动所有已入账账本。",style=MaterialTheme.typography.bodySmall)
             }
             if(r.unresolved>0)Text("${r.unresolved} 条来源尚需映射或核对",style=MaterialTheme.typography.bodySmall)
         }
@@ -198,7 +214,7 @@ internal fun SharedBusinessMainPanel(db:AppDatabase,session:CloudSession?,book:L
                             SharedOwnPositionPanel(client,day,chosen.position.id,chosen.position.name,true,
                                 onChanged=close,onBusyChange={actionBusy=it})
                         }else{
-                            Text(source.label+" · "+source.row.store,style=MaterialTheme.typography.bodySmall)
+                            Text((if(source.grant.source==client.book)"接收方：" else "来源：")+source.label+" · "+source.row.store,style=MaterialTheme.typography.bodySmall)
                             SharedOriginalEditor(client,source.grant,day,source.row,true,
                                 onChanged=close,onBusyChange={actionBusy=it})
                         }
