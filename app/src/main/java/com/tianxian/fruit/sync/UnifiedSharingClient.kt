@@ -38,7 +38,7 @@ internal data class SharedEditCollector(val id:String,val name:String,val wechat
 internal data class SharedEditSnapshot(val rowId:String,val version:Long,val collectors:List<SharedEditCollector>,val revenue:String,val deleteOnly:Boolean=false)
 
 internal data class SharedOwnSummary(val version:Long,val hasOwn:Boolean,val own:String,val shared:String,val total:String,
-    val current:Boolean,val sources:Int,val collectors:List<SharedBusinessTarget>)
+    val current:Boolean,val sources:Int,val collectors:List<SharedBusinessTarget>,val closedReference:Boolean=false)
 
 internal class UnifiedSharingClient(private val session:CloudSession, bookId:String) {
     val book = canonical(bookId)
@@ -592,6 +592,14 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         return result.getLong("row_version").also{require(it==old.version+1)}
     }
 
+    fun referenceWithdrawalSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_formal_v96") && c.optBoolean("business_reference_withdraw_v101")
+    }
+    fun closedReferenceOwnSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_formal_v96") && c.optBoolean("business_closed_own_v101")
+    }
     fun isolatedPromotionSupported():Boolean {
         val c=request("GET","$prefix/capabilities")
         return c.optInt("version")==2 && c.optBoolean("business_isolated_promote") && !c.optBoolean("business_posting")
@@ -612,8 +620,12 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         val hasOwn=j.getBoolean("has_own")
         require(collectors.size<=100 && collectors.distinctBy{it.id}.size==collectors.size &&
             (!hasOwn || collectors.isEmpty()) && (hasOwn || checkedEditMoney(own).signum()==0))
+        val closed=j.optBoolean("closed_reference",false)
+        val count=j.getInt("source_count")
+        if(closed) require(count==0 && !hasOwn && checkedEditMoney(total).signum()==0 && checkedEditMoney(shared).signum()==0 && j.getBoolean("up_to_date"))
+        else require(count in 1..24)
         return SharedOwnSummary(j.getLong("target_version").also{require(it>0)},hasOwn,own,shared,total,
-            j.getBoolean("up_to_date"),j.getInt("source_count").also{require(it in 1..24)},collectors)
+            j.getBoolean("up_to_date"),count,collectors,closed)
     }
     fun promoteOwn(day:String,store:String,device:String,old:SharedOwnSummary,collectors:List<SharedEditCollector>,
                    expense:String,opening:String,closing:String,start:String,end:String,stillActive:()->Boolean):Long {

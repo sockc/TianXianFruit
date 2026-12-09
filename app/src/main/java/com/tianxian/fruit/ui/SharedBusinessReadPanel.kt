@@ -25,6 +25,8 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     var effective by remember(client,grant) { mutableStateOf("") }
     var editSupported by remember(client,grant) { mutableStateOf(false) }
     var promotionSupported by remember(client,grant) { mutableStateOf(false) }
+    var withdrawalSupported by remember(client,grant) { mutableStateOf(false) }
+    var confirmDisable by remember(client,grant) { mutableStateOf(false) }
     var working by remember(client,grant) { mutableStateOf(false) }
     var error by remember(client,grant) { mutableStateOf("") }
     val scope=rememberCoroutineScope()
@@ -39,6 +41,8 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         preview=null
         editSupported=false
         promotionSupported=false
+        withdrawalSupported=false
+        confirmDisable=false
         error=""
         scope.launch {
             try {
@@ -54,7 +58,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                         check(v.rows.map{it.id to it.version}.toSet()==dayData.rows.map{it.id to it.version}.toSet())
                         p to v
                     } else null
-                    Triple(dayData,mapData,plan) to Pair(grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported(),client.isolatedPromotionSupported())
+                    Triple(dayData,mapData,plan) to Triple(grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported(),client.isolatedPromotionSupported(),client.referenceWithdrawalSupported())
                 }
                 report=result.first.first
                 mappings=result.first.second
@@ -62,6 +66,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                 preview=result.first.third?.second
                 editSupported=result.second.first
                 promotionSupported=result.second.second
+                withdrawalSupported=result.second.third
                 effective=preference?.effectiveDay.orEmpty()
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) {
@@ -102,18 +107,25 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         }
         preference?.let { pref ->
             HorizontalDivider()
-            Text(if(promotionSupported) "自动入账设置（隔离测试）" else "自动入账预设（尚不执行入账）",style=MaterialTheme.typography.titleSmall)
-            Text(if(pref.enabled) "预设已开启" else "预设已关闭")
+            Text(if(withdrawalSupported) "引用共享营业参与结算" else if(promotionSupported) "自动入账设置（隔离测试）" else "自动入账预设（尚不执行入账）",style=MaterialTheme.typography.titleSmall)
+            Text(if(pref.enabled) "引用设置已开启" else "引用设置已关闭")
             OutlinedTextField(value=effective,onValueChange={effective=it.take(10)},
                 enabled=enabled && !working,label={Text("生效日期")},singleLine=true)
             Row {
                 TextButton(enabled=enabled && !working,onClick={
                     val selected=effective
                     read{client.savePostingPreference(grant,pref,true,selected)}
-                }) {Text("保存开启预设")}
+                }) {Text(if(withdrawalSupported) "开启引用" else "保存开启预设")}
                 TextButton(enabled=enabled && !working && pref.enabled,onClick={
-                    read{client.savePostingPreference(grant,pref,false,pref.effectiveDay)}
-                }) {Text("关闭预设")}
+                    if(withdrawalSupported)confirmDisable=true
+                    else read{client.savePostingPreference(grant,pref,false,pref.effectiveDay)}
+                }) {Text(if(withdrawalSupported) "关闭引用" else "关闭预设")}
+            }
+            if(confirmDisable && withdrawalSupported){
+                AlertDialog(onDismissRequest={confirmDisable=false},title={Text("关闭结算引用？")},
+                    text={Text("撤回当前营业日的共享入账，保留本人营业及历史账务。已付款或受保护的记录可能阻止操作；查看及修改权限不变。")},
+                    confirmButton={TextButton(onClick={confirmDisable=false;read{client.savePostingPreference(grant,pref,false,pref.effectiveDay)}}){Text("确认关闭")}},
+                    dismissButton={TextButton(onClick={confirmDisable=false}){Text("取消")}})
             }
             preview?.let { p ->
                 Text("入账预检：${p.rows.count{it.clear}}/${p.rows.size} 条无已知拦截项")
@@ -137,7 +149,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                 }
                 if(p.blocked>0) Text("${p.blocked} 条原始记录未通过读取校验")
             }
-            Text(if(promotionSupported) "设置保存后由后台同步执行；实际金额以位置入账核对为准。" else "仅保存接收方设置；不产生营业额，不修改结算。",style=MaterialTheme.typography.bodySmall)
+            Text(if(withdrawalSupported) "开启后由后台同步入账；关闭时由服务器核对并撤回当天已引用金额。查看及修改权限独立，历史账务不自动撤回。" else if(promotionSupported) "设置保存后由后台同步执行；实际金额以位置入账核对为准。" else "仅保存接收方设置；不产生营业额，不修改结算。",style=MaterialTheme.typography.bodySmall)
         }
         mappings?.let { data ->
             HorizontalDivider()
