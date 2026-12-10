@@ -4640,6 +4640,24 @@ class CloudSyncManager(
         )
     }
 
+    // Read-only cross-ledger business protocol. Never calls the ordinary sync writer.
+    internal fun sharedBusinessResetRequest(expected: CloudSession, method: String,
+        endpoint: String, body: JSONObject? = null): JSONObject {
+        fun checked(): CloudSession {
+            val actual = requireSession()
+            if (sharedBusinessSessionKey(actual) == null ||
+                sharedBusinessSessionKey(actual) != sharedBusinessSessionKey(expected))
+                throw CloudApiException(401, "账号已切换")
+            return actual
+        }
+        require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
+            (method == "POST" && endpoint in setOf("/invite", "/decision")))
+        val actual = checked()
+        val result = requestJson(actual.baseUrl, method, "/api/v1/shared-business-reset" + endpoint, body, actual.token)
+        checked()
+        return result as JSONObject
+    }
+
     private fun requireSession():
         CloudSession =
         session()
