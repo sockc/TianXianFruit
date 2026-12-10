@@ -57,7 +57,8 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val stale: Boolean = false, val editEnabled: Boolean = false, val serverDay: String = "",
     val issue: String = "", val nightEnabled:Boolean=false, val historyEnabled:Boolean=false,
     val visibilityEnabled:Boolean=false, val ownVisibility:Visibility.OwnState?=null,
-    val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="")
+    val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="",
+    val initialVisibilityEnabled:Boolean=false)
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
@@ -115,12 +116,13 @@ private class SnapshotCache(context: Context, identity: String, private val book
         catch (e: Exception) { f.failWrite(stream); throw e }
     }
     private fun ownFile(day:String)=AtomicFile(File(dir,"own/${Policy.day(day)}.json"))
-    fun storeOwn(day:String,raw:JSONObject) {
+    fun storeOwn(day:String,raw:JSONObject,initialEnabled:Boolean) {
         // Confirmed response only. Keep this namespace separate from received sales.
         Visibility.ownState(raw,book,day)
         val f=ownFile(day);val parent=requireNotNull(f.baseFile.parentFile)
         check(parent.exists() || parent.mkdirs())
         val payload=JSONObject().put("verified_at",java.time.Instant.now().toString()).put("state",raw)
+            .put("initial_visibility_push_enabled",initialEnabled)
         val stream=f.startWrite()
         try { stream.write(payload.toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
         catch(e:Exception) { f.failWrite(stream);throw e }
@@ -131,6 +133,11 @@ private class SnapshotCache(context: Context, identity: String, private val book
         require(age in 0L..900L)
         Visibility.ownState(payload.getJSONObject("state"),book,day)
     }.getOrNull()
+    fun cachedInitialCapability(day:String):Boolean = runCatching {
+        val payload=JSONObject(ownFile(day).readFully().toString(Charsets.UTF_8))
+        val age=java.time.Duration.between(java.time.Instant.parse(payload.getString("verified_at")),java.time.Instant.now()).seconds
+        age in 0L..900L && payload.optBoolean("initial_visibility_push_enabled",false)
+    }.getOrDefault(false)
     fun removeOwn(day:String) { ownFile(day).delete() }
     fun clear() { dir.deleteRecursively() }
     fun prune(active: Map<String, Long>) {
@@ -154,6 +161,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private var lastOwn:Visibility.OwnState?=null
     private var prefetchCursor=0
     private var deltaEnabled=false
+    private var initialEnabled=false
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
@@ -166,7 +174,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val fresh=it.filter { snapshotFresh(it,900) }
             val own=cache.cachedOwn(day)
             queueStatus(Display(available = fresh.isNotEmpty() || own!=null, snapshots = fresh, stale = true, historyEnabled=fresh.isNotEmpty(),
-                ownVisibility=own,visibilityEnabled=own!=null))
+                ownVisibility=own,visibilityEnabled=own!=null,initialVisibilityEnabled=own!=null && cache.cachedInitialCapability(day)))
         } else Display()
     }
     fun queue(intent:VisibilityIntent)=synchronized(cache.lock) {
@@ -181,7 +189,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val raw=get("/visibility?book=$book&day=$day")
         val state=Visibility.ownState(raw,book,day)
         if(!stillSignedIn()) { cache.clear();throw CloudApiException(401,"账号已切换") }
-        runCatching { cache.storeOwn(day,raw) }
+        runCatching { cache.storeOwn(day,raw,initialEnabled) }
         return state
     }
     private fun fetchHistory(g:Grant,day:String):Snapshot {
@@ -268,6 +276,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         val history = clock0500 && response.optBoolean("history_enabled",false) && response.optBoolean("visibility_enabled",false)
         deltaEnabled=history && response.optBoolean("history_delta_enabled",false)
+        initialEnabled=history && response.optBoolean("initial_visibility_push_enabled",false)
         val current = Policy.shouldPull(day, serverDay) && day == BusinessDayClock.currentDay()
         fun authorized(g:Grant,d:String)=if(history) Visibility.mayPull(d,serverDay,g.state=="ACTIVE",g.periods) else current && d==day
         cache.prune(active.mapValues { it.value.revision })
@@ -303,7 +312,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
-            visibilityEnabled=history,ownVisibility=own)
+            visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null)
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
         require(state.book==book)
@@ -390,7 +399,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit,
     val ownVisibility:Visibility.OwnState?=null, val visibilityEnabled:Boolean=false,
     val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Unit={_,_->},
-    val visibilityIntents:List<VisibilityIntent> = emptyList())
+    val visibilityIntents:List<VisibilityIntent> = emptyList(),val initialVisibilityEnabled:Boolean=false)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -820,7 +829,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 val row=own?.records?.firstOrNull { it.recordId==id }
                 if(own!=null && row!=null && !busy && display.visibilityIntents.none { it.record==id && it.day==own.day })
                     enqueueVisibility(VisibilityIntent(bookId,own.day,id,enabled,row.revision))
-            }, visibilityIntents=display.visibilityIntents)
+            }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled)
     }
 }
 
