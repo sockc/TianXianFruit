@@ -527,6 +527,9 @@ class CloudSyncManager(
             .remove(KEY_SYSTEM_ROLE)
             .remove("shared_import_login_epoch_v212")
             .apply()
+        // Received share caches are disposable. Never remove durable pending-write journals on logout.
+        runCatching { java.io.File(appContext.noBackupFilesDir,"shared-business-v107-visibility").deleteRecursively() }
+        runCatching { java.io.File(appContext.noBackupFilesDir,"shared-business-v2").deleteRecursively() }
     }
 
     fun verifyLogin(): CloudSession {
@@ -1614,6 +1617,7 @@ class CloudSyncManager(
             )
         }
 
+        check(conflict.tableName!="store_daily_record" || db.initialBusinessShare(conflict.recordSyncId)==null) { "初始共享上传待核对，禁止普通冲突覆盖" }
         val snapshot = db.getSyncUploadSnapshot(conflictChange)
             ?: throw IllegalStateException("本机记录已经不存在")
         val localPayload = snapshot.payload
@@ -4311,6 +4315,37 @@ class CloudSyncManager(
         val selectionChanged: Boolean = false
     )
 
+    /** Read-only evidence lookup. Do not advance the normal pull cursor or apply any event here.
+     * A proof confirms the business write only. The owner must review the current sharing state. */
+    private fun proveInitialBusinessWrite(session:CloudSession,book:LedgerBook,
+        request:JSONObject,proofCursor:Long):Boolean {
+        val identity=sharedBusinessSessionKey(session) ?: return false
+        check(request.getString("book_id")==book.id && request.getString("device_id")==sharedBusinessResetDeviceId(session))
+        var cursor=proofCursor
+        val encoded=URLEncoder.encode(book.id,"UTF-8")
+        repeat(12) {
+            check(sharedBusinessSessionKey(requireSession())==identity)
+            val page=requestJson(session.baseUrl,"GET","/api/v1/sync/pull?book_id=$encoded&since=$cursor&limit=500",null,session.token) as JSONObject
+            check(page.getString("book_id")==book.id && sharedBusinessSessionKey(requireSession())==identity)
+            val events=page.getJSONArray("events")
+            check(events.length()<=500)
+            var last=cursor
+            for(i in 0 until events.length()) {
+                val e=events.getJSONObject(i)
+                val eventCursor=e.getLong("cursor")
+                check(eventCursor>last)
+                last=eventCursor
+                if(InitialBusinessShareUploadPolicy.exactEvent(request,e.getString("table_name"),
+                    e.getString("sync_id"),e.getLong("row_version"),e.getString("operation"),
+                    e.getJSONObject("payload"),e.getString("modified_by_device_id"))) return true
+            }
+            if(!page.getBoolean("has_more")) return false
+            check(last>cursor && page.getLong("next_cursor")==last)
+            cursor=last
+        }
+        return false
+    }
+
     private fun pushBatch(
         session: CloudSession,
         db: AppDatabase,
@@ -4325,10 +4360,46 @@ class CloudSyncManager(
     ): PushBatchResult {
         check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执未确认，禁止普通分表上传" }
         val changes = JSONArray()
-        val snapshots = pending.map { change ->
+        val candidates = pending.map { change ->
             db.getSyncUploadSnapshot(change)
                 ?: throw IllegalStateException("待同步记录不存在：${change.tableName}")
         }.filter { canPushChange(cloudBook, it.change) }
+        val initialIndex=candidates.indexOfFirst { s -> s.change.tableName=="store_daily_record" && db.initialBusinessShare(s.change.recordSyncId)!=null }
+        if(initialIndex==0) {
+            check(book.permission=="OWNER" && cloudBook.id==book.id && book.cloudBookId==book.id) { "初始共享账本权限变化，原请求保留" }
+            val s=candidates.first()
+            val identity=sharedBusinessSessionKey(session) ?: throw CloudApiException(401,"初始共享身份需重新核对")
+            val actual=requireSession()
+            check(sharedBusinessSessionKey(actual)==identity) { "初始共享账号已切换" }
+            val device=sharedBusinessResetDeviceId(session)
+            val intent=db.sealInitialBusinessShare(s,book.id,identity,device)
+                ?: return PushBatchResult(emptyList(),emptyList(),selectionChanged=true)
+            val request=JSONObject(requireNotNull(intent.request))
+            // No ordinary UPSERT fallback. A never-sent deletion can only upload its sealed tombstone.
+            val path=InitialBusinessShareUploadPolicy.route(request,intent.recordId,intent.choice.enabled)
+            val safeToReplay=InitialBusinessShareUploadPolicy.mayReplay(s.change.operation=="DELETE",
+                path==InitialBusinessShareUploadPolicy.ATOMIC_PATH,intent.choice.enabled)
+            var recovered=false
+            if(!safeToReplay) {
+                // An enabled request may have committed before a local deletion. Never replay it.
+                recovered=proveInitialBusinessWrite(session,book,request,intent.proofCursor)
+                check(recovered) { "已删除营业的初始共享结果未知，未找到确切回执，禁止重放开启共享" }
+            } else {
+                try {
+                    val result=requestJson(session.baseUrl,"POST",path,request,session.token) as JSONObject
+                    check(InitialBusinessShareUploadPolicy.exactReceipt(request,result)) { "初始共享回执未确认，保留原请求" }
+                } catch(error:CloudApiException) {
+                    if(error.statusCode!=409 || !proveInitialBusinessWrite(session,book,request,intent.proofCursor)) throw error
+                    recovered=true
+                }
+            }
+            check(sharedBusinessSessionKey(requireSession())==identity) { "账号已切换，初始共享原请求仍保留" }
+            // Recovered event acknowledges only the original business, never asserts the current share flag.
+            db.finishInitialBusinessShare(intent,review=recovered)
+            return PushBatchResult(intent.localIds,emptyList(),selectionChanged=candidates.size!=1)
+        }
+        // Preserve queue order. Unmarked records before a marked row may use ordinary upload.
+        val snapshots=if(initialIndex>0) candidates.take(initialIndex) else candidates
         if (snapshots.isEmpty()) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
         // Recheck actual membership at the legacy dispatch boundary. A newly
         // complete order must be reconsidered in the atomic selection loop.
@@ -4661,8 +4732,8 @@ class CloudSyncManager(
                 throw CloudApiException(401, "账号已切换")
             return actual
         }
-        require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")))
+        require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility")) ||
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta")))
         val actual = checked()
         if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")) {
             val device = sharedBusinessResetDeviceId(expected)

@@ -837,6 +837,20 @@ fun TianXianApp(
     var workDate by remember(currentBook.id) {
         mutableStateOf(LocalDate.now().toString())
     }
+    // Automatic business-page rollover must not change the selected date of purchase/settlement.
+    // Explicit date selection continues to link the business pages as before.
+    var businessWorkDate by remember(currentBook.id) {
+        mutableStateOf(BusinessDayClock.currentDay())
+    }
+    var followedBusinessDay by remember(currentBook.id) {
+        mutableStateOf(businessWorkDate)
+    }
+    var businessEditorActive by remember(currentBook.id) { mutableStateOf(false) }
+    fun selectWorkDate(newDate: String) {
+        workDate = newDate
+        businessWorkDate = newDate
+        followedBusinessDay = BusinessDayClock.currentDay()
+    }
     var moreTarget by remember {
         mutableStateOf(
             MorePage.MENU
@@ -987,6 +1001,24 @@ fun TianXianApp(
                 action
             )
         }
+
+    val protectBusinessHistoricalAction: (String, String, () -> Unit) -> Unit =
+        { recordDate, description, action ->
+            historySecurityGate.runBusiness(recordDate, description, action)
+        }
+
+    LaunchedEffect(currentBook.id) {
+        while (true) {
+            val currentDay = BusinessDayClock.currentDay()
+            val blocked = page == AppPage.SESSION &&
+                (businessEditorActive || editGuardDirty || showUnsavedDialog || historySecurityGate.pending != null)
+            if (!blocked) {
+                businessWorkDate = BusinessDayClock.rollover(businessWorkDate, followedBusinessDay, currentDay, false)
+                followedBusinessDay = currentDay
+            }
+            delay(1000)
+        }
+    }
 
     val ledgerUiSettingsManager =
         remember {
@@ -1438,7 +1470,7 @@ fun TianXianApp(
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
@@ -1448,7 +1480,7 @@ fun TianXianApp(
                             dataVersion =
                                 pageDataVersion,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = {
                                 notifyDataChanged(purchasePriority = true)
                             },
@@ -1471,7 +1503,7 @@ fun TianXianApp(
                             cloudSyncManager = cloudSyncManager
                         ) else if (purchaseCloudSession != null) {
                             DailySharedPurchaseOnlyScreen(purchaseCloudSession, liveCurrentBook, workDate,
-                                cloudSyncManager, onDate = { newDate -> requestLeave { workDate = newDate } })
+                                cloudSyncManager, onDate = { newDate -> requestLeave { selectWorkDate(newDate) } })
                         }
                     }
                     AppPage.PLAN ->
@@ -1493,13 +1525,14 @@ fun TianXianApp(
                             dataVersion = pageDataVersion,
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
-                            workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            workDate = businessWorkDate,
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
                             onRequestLeave = { action -> requestLeave(action) },
+                            onRolloverBlockedChange = { businessEditorActive = it },
                             protectHistoricalAction =
-                                protectHistoricalAction,
+                                protectBusinessHistoricalAction,
                             onOpenHistory = {
                                 requestLeave {
                                     historyTarget = HistorySection.BUSINESS
@@ -1527,7 +1560,7 @@ fun TianXianApp(
                             db = db,
                             dataVersion = pageDataVersion,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             protectHistoricalAction = protectHistoricalAction,
                             onV64Rebuild = { day -> withContext(Dispatchers.IO) {
                                 cloudSyncManager.rebuildV64Finance(db, liveCurrentBook, day)
@@ -11178,6 +11211,7 @@ private fun SessionScreen(
     onChanged: () -> Unit,
     onEditGuardChange: (Boolean, String, (() -> Boolean)?, (() -> Unit)?) -> Unit,
     onRequestLeave: ((() -> Unit) -> Unit),
+    onRolloverBlockedChange: (Boolean) -> Unit,
     protectHistoricalAction:
         (String, String, () -> Unit) -> Unit,
     onOpenHistory: () -> Unit,
@@ -11188,6 +11222,8 @@ private fun SessionScreen(
     val date = workDate
     val sharedSessionKey = cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }
     val sharedEditGate = remember(currentBook.id, date, sharedSessionKey) { SharedBusinessInlineGate() }
+    var initialShareOverride by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<Boolean?>(null) }
+    var confirmedInitialShare by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<BusinessInitialShareChoice?>(null) }
     val stores = remember(dataVersion) { db.getStores() }
     val partners = remember(dataVersion) { db.getPartners() }
 
@@ -11438,10 +11474,12 @@ private fun SessionScreen(
             append(';')
         }
         append("overnightTick=").append(overnightTick)
+        append("|initialShare=").append(initialShareOverride)
     }
 
     fun clearForm(keepDate: Boolean = true) {
-        if (!keepDate) onWorkDateChange(LocalDate.now().toString())
+        initialShareOverride=null
+        if (!keepDate) onWorkDateChange(BusinessDayClock.currentDay())
         editingRecordId = null
         editingRecordDate = null
         historicalStoreName = ""
@@ -11470,6 +11508,7 @@ private fun SessionScreen(
     }
 
     fun loadRecord(r: StoreDailyRecord) {
+        initialShareOverride=null
         editingRecordId = r.id
         editingRecordDate = r.date
         onWorkDateChange(r.date)
@@ -11872,6 +11911,15 @@ private fun SessionScreen(
             return false
         }
 
+        val newIdentity=editingRecordId==null && !db.hasBusinessIdentity(date,requestedStore)
+        val initialChoice=if(newIdentity && sharedSessionKey!=null && currentBook.permission=="OWNER" && currentBook.cloudEnabled && currentBook.cloudBookId==currentBook.id) {
+            initialShareOverride?.let { BusinessInitialShareChoice(currentBook.id,sharedSessionKey,date,it) } ?: confirmedInitialShare
+        } else null
+        if(initialShareOverride!=null && initialChoice==null) {
+            message="原营业身份已存在或共享权限变化，请取消初始共享设置后保存，再从营业记录设置共享"
+            isError=true
+            return false
+        }
         val result = db.saveStoreDailyRecord(
             recordId = editingRecordId,
             date = date,
@@ -11890,7 +11938,8 @@ private fun SessionScreen(
             newCustomer = newNow,
             oldCustomer = oldNow,
             actualStartTime = actualStartTime,
-            actualEndTime = actualEndTime
+            actualEndTime = actualEndTime,
+            initialShare = initialChoice
         )
         message = result.message
         isError = !result.success
@@ -11941,7 +11990,7 @@ private fun SessionScreen(
     // On a day with no records, the local form is visible without pressing "new".
     // Protect amounts/customer input in that form before opening a shared editor too.
     val implicitLocalDraftHasInput = todayRecords.isEmpty() && editingRecordId == null &&
-        !newBusinessFormExpanded && (receiptRows.size > 1 ||
+        !newBusinessFormExpanded && (initialShareOverride!=null || receiptRows.size > 1 ||
             receiptRows.any { row -> listOf(row.wechat, row.alipay, row.cash).any { it.isNotBlank() } } ||
             listOf(expense, openingStock, closingStock, newCustomer, oldCustomer).any { it.isNotBlank() })
     val businessDirtyNow = implicitLocalDraftHasInput ||
@@ -11986,8 +12035,15 @@ private fun SessionScreen(
             if (businessDirtyNow) ({ latestBusinessDiscard.value() }) else null
         )
     }
+    SideEffect {
+        onRolloverBlockedChange(businessDirtyNow || editingRecordId != null || newBusinessFormExpanded ||
+            sharedEditGate.active || sharedEditGate.busy || deleteRecord != null || pendingBusinessSupplement != null)
+    }
     DisposableEffect(Unit) {
-        onDispose { onEditGuardChange(false, "营业录入", null, null) }
+        onDispose {
+            onRolloverBlockedChange(false)
+            onEditGuardChange(false, "营业录入", null, null)
+        }
     }
 
     val (computedRows, computedError) = effectiveReceiptRows()
@@ -12041,6 +12097,26 @@ private fun SessionScreen(
             }
         })
     val renderSharedBusiness = sharedBusinessSection.content
+    val ownerShareState=sharedBusinessSection.ownVisibility
+    val maySetInitialShare=sharedBusinessSection.initialVisibilityEnabled && ownerShareState!=null && sharedSessionKey!=null &&
+        currentBook.permission=="OWNER" && currentBook.cloudEnabled && currentBook.cloudBookId==currentBook.id
+    val initialDefault=if(maySetInitialShare && ownerShareState!=null && ownerShareState.day==date)
+        date==ownerShareState.serverDay && ownerShareState.currentDefaultEnabled else false
+    SideEffect {
+        confirmedInitialShare=if(maySetInitialShare && sharedSessionKey!=null && ownerShareState?.day==date)
+            BusinessInitialShareChoice(currentBook.id,sharedSessionKey,date,initialDefault) else null
+    }
+    val ownVisibilityIds=remember(dataVersion,date,todayRecords) {
+        todayRecords.associate { it.id to db.businessVisibilitySyncId(it.id,it.date) }
+    }
+    val ownInitialShares=remember(dataVersion,date,todayRecords,sharedBusinessSection.ownVisibility) {
+        ownVisibilityIds.mapValues { (_,sid)->sid?.let { db.initialBusinessShare(it) } }
+    }
+    val initialShareReviewIds=remember(dataVersion,date,sharedSessionKey,ownVisibilityIds,sharedBusinessSection.ownVisibility) {
+        ownVisibilityIds.values.filterNotNull().filter { sid ->
+            sharedSessionKey!=null && db.initialBusinessShareNeedsReview(sid,currentBook.id,sharedSessionKey)
+        }.toSet()
+    }
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12255,6 +12331,38 @@ private fun SessionScreen(
                                     FontWeight.Bold,
                                 maxLines = 1
                             )
+                            val initial=ownInitialShares[record.id]
+                            if(initial!=null) {
+                                val canChange=initial.request==null && sharedSessionKey!=null &&
+                                    initial.choice.sessionKey==sharedSessionKey && initial.choice.book==currentBook.id &&
+                                    currentBook.permission=="OWNER" && currentBook.cloudBookId==currentBook.id
+                                BusinessRecordVisibilityToggle(initial.choice.enabled,canChange,
+                                    pendingLabel=if(initial.request==null) "待同步" else "待确认",
+                                    onChange={ enabled ->
+                                        if(sharedSessionKey!=null && db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sharedSessionKey,enabled)) {
+                                            message="共享设置已在本机保存，待营业同步"
+                                            isError=false
+                                        } else {
+                                            message="营业已进入上传确认，请核对后再修改共享"
+                                            isError=true
+                                        }
+                                        onChanged()
+                                    })
+                                Spacer(Modifier.width(6.dp))
+                            } else if(sharedBusinessSection.visibilityEnabled) {
+                                val sid=ownVisibilityIds[record.id]
+                                val visibility=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==sid }
+                                if(visibility==null) Text("待核对共享",style=MaterialTheme.typography.labelSmall,
+                                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                else {
+                                    val pending=sharedBusinessSection.visibilityIntents.firstOrNull { it.record==sid && it.day==record.date }
+                                    BusinessRecordVisibilityToggle(pending?.enabled ?: visibility.enabled,
+                                        !sharedBusinessSection.visibilityBusy && pending==null,
+                                        pendingLabel=if(pending==null) "" else if(pending.error.isEmpty()) "待同步" else "需核对",
+                                        onChange={ sharedBusinessSection.onRecordShare(visibility.recordId,it) })
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Text(
                                 "营业额 ${money(record.revenue)}",
                                 color =
@@ -12264,6 +12372,18 @@ private fun SessionScreen(
                             )
                         }
 
+                        val reviewSid=ownVisibilityIds[record.id]?.takeIf { it in initialShareReviewIds }
+                        if(reviewSid!=null) {
+                            val actual=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==reviewSid }
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text("原营业上传已核对，请确认实际共享状态",modifier=Modifier.weight(1f),
+                                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                                TextButton(enabled=actual!=null && sharedSessionKey!=null && sharedBusinessSection.visibilityOnline,onClick={
+                                    if(sharedSessionKey!=null) db.clearInitialBusinessShareReview(reviewSid,currentBook.id,sharedSessionKey)
+                                    onChanged()
+                                }) { Text("已核对") }
+                            }
+                        }
                         val receiptSummary =
                             if (record.receiptSplits.isNotEmpty()) {
                                 record.receiptSplits
@@ -12454,6 +12574,15 @@ private fun SessionScreen(
             }
         }
 
+        val canShowInitialShare=editingRecordId==null && selectedStore!=null && !db.hasBusinessIdentity(date,selectedStore) && maySetInitialShare
+        if(canShowInitialShare || initialShareOverride!=null) item {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text("新营业共享",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                BusinessRecordVisibilityToggle(initialShareOverride ?: initialDefault,canShowInitialShare,
+                    onChange={ initialShareOverride=it })
+                if(initialShareOverride!=null) TextButton(onClick={initialShareOverride=null}) { Text("恢复默认") }
+            }
+        }
         if (receiptRows.size > 1) {
             item {
                 Row(
@@ -13156,7 +13285,7 @@ private fun SessionScreen(
                 isError = false
                 onChanged()
             } else {
-                message = "删除失败：记录不存在"
+                message = if(db.initialBusinessShareDeleteBlocked(r.id,r.date)) "共享上传正在确认，请先同步核对后再删除" else "删除失败：记录不存在"
                 isError = true
             }
             deleteRecord = null

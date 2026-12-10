@@ -58,6 +58,38 @@ class SharedBusinessOrdinaryEditTest {
         assertEquals(0,java.math.BigDecimal("1000").compareTo(d.total()))
     }
 
+    @Test fun defaultMoneyFormattingPreservesCentsAndZeroVsBlank() {
+        assertEquals("400",sharedMoneyInput("400.00"))
+        assertEquals("0",sharedMoneyInput("0.00"))
+        assertEquals("128.5",sharedMoneyInput("128.50"))
+        assertEquals("15.25",sharedMoneyInput("15.25"))
+        assertEquals("",sharedMoneyInput(""))
+        val d=SharedBusinessEditDraft(preview(previous="50.00"))
+        assertEquals("350",d.collectors[0].wechat)
+        assertEquals("300",d.collectors[0].alipay)
+        assertEquals("100",d.collectors[0].cash)
+        assertEquals("0",d.expense)
+        assertEquals("50",d.overnight.getValue("collector").previous.values[0])
+        assertEquals("",d.overnight.getValue("collector").following.values[0])
+        assertFalse(d.overnight.getValue("collector").changed())
+        d.collectors[0]=d.collectors[0].copy(cash="128.50")
+        assertEquals("128.50",d.collectors[0].cash)
+        val body=requireNotNull(d.request())
+        assertFalse(body.has("overnight_changes"))
+        assertEquals(0,java.math.BigDecimal(body.getJSONArray("collectors").getJSONObject(0).getString("cash")).compareTo(java.math.BigDecimal("128.50")))
+    }
+
+    @Test fun negotiatedClockStaysInExactRequestAndCannotSilentlyRebase() {
+        val p=preview().put("day_clock","0500")
+        val d=SharedBusinessEditDraft(p)
+        d.collectors[0]=d.collectors[0].copy(cash="200")
+        assertEquals("0500",requireNotNull(d.request()).getString("day_clock"))
+        assertFalse(requireNotNull(d.request()).has("overnight_changes"))
+        val legacy=JSONObject(p.toString()).apply { remove("day_clock") }
+        assertFalse(d.refreshProof(legacy))
+        assertFalse(requireNotNull(SharedBusinessEditDraft(legacy).request()).has("day_clock"))
+    }
+
     @Test fun nonfinancialEditAlsoOmitsOvernightPayload() {
         val d=SharedBusinessEditDraft(preview())
         d.newCount="3"

@@ -58,6 +58,9 @@ internal data class SharedEditCollector(val id: String, val name: String, val we
     val alipay: String, val cash: String)
 private fun JSONArray.asObjects() = (0 until length()).map { getJSONObject(it) }
 private fun normalizedMoney(text: String) = text.ifBlank { "0" }
+// Display only: preserve exact nonzero cents and never normalize active user input.
+internal fun sharedMoneyInput(raw: String): String = if (raw.isBlank()) raw else
+    runCatching { BigDecimal(raw).stripTrailingZeros().toPlainString() }.getOrDefault(raw)
 private fun validMoney(text: String): Boolean = runCatching {
     val value = normalizedMoney(text)
     require(value.matches(Regex("[0-9]{1,7}(?:\\.[0-9]{1,2})?")))
@@ -68,7 +71,7 @@ private val sharedChannels = listOf("wechat","alipay","cash")
 
 internal class SharedMorningDraft(private val original: JSONObject, val editable:Boolean, val reason:String) {
     val values = mutableStateListOf<String>().apply {
-        addAll(sharedChannels.map { if (original.getBoolean(it+"_recorded")) original.getString(it) else "" })
+        addAll(sharedChannels.map { if (original.getBoolean(it+"_recorded")) sharedMoneyInput(original.getString(it)) else "" })
     }
     fun valid() = values.all(::validMoney)
     fun amounts(): List<BigDecimal> = values.map { BigDecimal(normalizedMoney(it)) }
@@ -147,7 +150,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
         addAll(data.getJSONArray("collectors").asObjects().map {
             val id=it.getString("partner_sync_id")
             val raw=overnight[id]?.original ?: it
-            val c=SharedEditCollector(id,it.getString("name"),raw.getString("wechat"),raw.getString("alipay"),raw.getString("cash"))
+            val c=SharedEditCollector(id,it.getString("name"),sharedMoneyInput(raw.getString("wechat")),sharedMoneyInput(raw.getString("alipay")),sharedMoneyInput(raw.getString("cash")))
             if (overnight.containsKey(id)) {
                 val net=overnight.getValue(id).net(c)
                 require(net!=null && net.indices.all { i -> net[i].compareTo(BigDecimal(it.getString(sharedChannels[i])))==0 }) {
@@ -163,7 +166,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
     }
     val overnightOnly: Boolean get() = data.optBoolean("overnight_only",false)
     val partners: List<JSONObject> get() = data.getJSONArray("partners").asObjects()
-    var expense by mutableStateOf(data.getString("expense"))
+    var expense by mutableStateOf(sharedMoneyInput(data.getString("expense")))
     var payer by mutableStateOf(data.getString("payer_sync_id"))
     var start by mutableStateOf(data.getString("start"))
     var end by mutableStateOf(data.getString("end"))
@@ -175,7 +178,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
     // Never silently rebase user-entered values onto another version.
     fun refreshProof(next: JSONObject): Boolean {
         val keys = listOf("source","recipient","original_record_id","day","device_id",
-            "grant_revision","edit_revision","row_version","store_name","linked","collectors",
+            "grant_revision","edit_revision","row_version","store_name","linked","collectors","day_clock",
             "expense","payer_sync_id","start","end","new_customer","old_customer","overnight","overnight_only")
         if (keys.any { data.optString(it) != next.optString(it) }) return false
         if (payer.isNotBlank() && next.getJSONArray("partners").asObjects()
@@ -221,6 +224,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
         val body = JSONObject()
         for (k in listOf("source","recipient","original_record_id","day","device_id","proof")) body.put(k,data.getString(k))
         for (k in listOf("grant_revision","edit_revision","row_version")) body.put(k,data.getLong(k))
+        if (data.has("day_clock")) body.put("day_clock",data.getString("day_clock"))
         body.put("operation_id",UUID.randomUUID().toString())
             .put("collectors",JSONArray().apply { adjusted.forEach { c ->
                 put(JSONObject().put("partner_sync_id",c.id).put("wechat",normalizedMoney(c.wechat))

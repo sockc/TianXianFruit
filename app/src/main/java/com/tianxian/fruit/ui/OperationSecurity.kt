@@ -96,9 +96,13 @@ internal class OperationSecurityManager(
 
     fun shouldVerify(
         date: String,
-        description: String
+        description: String,
+        businessOperation: Boolean = false
     ): Boolean {
-        val today = LocalDate.now().toString()
+        // Only the explicitly scoped business editor uses the extended operating day.
+        // Other dates and modules retain their existing natural-day security policy.
+        val naturalToday = LocalDate.now().toString()
+        val today = if (businessOperation && date == BusinessDayClock.currentDay()) date else naturalToday
         val isDelete = description.contains("删除")
         val isProfitDistribution = description.contains("利润分配")
         val forcedLockedOperation =
@@ -216,11 +220,25 @@ internal class HistorySecurityGate(
         date: String,
         description: String,
         action: () -> Unit
+    ) = runScoped(date, description, false, action)
+
+    fun runBusiness(
+        date: String,
+        description: String,
+        action: () -> Unit
+    ) = runScoped(date, description, true, action)
+
+    private fun runScoped(
+        date: String,
+        description: String,
+        businessOperation: Boolean,
+        action: () -> Unit
     ) {
         val verificationRequired =
             manager.shouldVerify(
                 date = date,
-                description = description
+                description = description,
+                businessOperation = businessOperation
             )
         if (!verificationRequired || System.currentTimeMillis() < unlockedUntil) {
             action()
