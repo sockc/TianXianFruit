@@ -1612,9 +1612,14 @@ fun TianXianApp(
                 pendingLeaveAction = null
             },
             title = { Text("有未保存的修改") },
-            text = { Text("${editGuardLabel}尚未保存。是否保存后离开？") },
+            text = {
+                Text(if (editGuardLabel == "共享营业编辑")
+                    if (editGuardDiscard == null) "共享营业正在核对或保存，请先返回编辑区域。"
+                    else "共享营业需要在编辑区域确认保存。可以继续编辑，或退出当前编辑；已发送的未确认请求仍会保留。"
+                else "${editGuardLabel}尚未保存。是否保存后离开？")
+            },
             confirmButton = {
-                TextButton(
+                if (editGuardLabel != "共享营业编辑") TextButton(
                     onClick = {
                         val ok = editGuardSave?.invoke() ?: true
                         if (ok) finishPendingLeave()
@@ -1623,7 +1628,7 @@ fun TianXianApp(
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = {
+                    if (editGuardLabel != "共享营业编辑" || editGuardDiscard != null) TextButton(onClick = {
                         editGuardDiscard?.invoke()
                         finishPendingLeave()
                     }) { Text("不保存") }
@@ -11181,6 +11186,7 @@ private fun SessionScreen(
     onOpenCustomerAnalysis: (String, Long?) -> Unit
 ) {
     val date = workDate
+    val sharedEditGate = remember(currentBook.id, date, cloudSyncManager.session()?.username) { SharedBusinessInlineGate() }
     val stores = remember(dataVersion) { db.getStores() }
     val partners = remember(dataVersion) { db.getPartners() }
 
@@ -11753,6 +11759,7 @@ private fun SessionScreen(
     }
 
     fun saveBusinessEdits(): Boolean {
+        if (sharedEditGate.active) return false
         if (
             editingRecordId != null &&
             editingRecordDate != null &&
@@ -11958,8 +11965,14 @@ private fun SessionScreen(
 
     val latestBusinessSave = rememberUpdatedState<() -> Boolean>({ saveBusinessEdits() })
     val latestBusinessDiscard = rememberUpdatedState<() -> Unit>({ discardBusinessEdits() })
-    LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded) {
-        onEditGuardChange(
+    LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded,
+        sharedEditGate.active, sharedEditGate.busy) {
+        if (sharedEditGate.active) {
+            // Remote saves require a confirmed response. The synchronous local save-and-leave
+            // callback must never report an unconfirmed shared operation as successful.
+            onEditGuardChange(true, "共享营业编辑", null,
+                if (sharedEditGate.busy) null else ({ sharedEditGate.close() }))
+        } else onEditGuardChange(
             businessDirtyNow,
             if (editingRecordId != null) "营业记录修改" else "营业录入",
             if (businessDirtyNow) ({ latestBusinessSave.value() }) else null,
@@ -12013,7 +12026,13 @@ private fun SessionScreen(
         else todayRecords.filter { it.id != editId } + todayRecords.filter { it.id == editId }
     }
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
-    val renderSharedBusiness = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date)
+    val renderSharedBusiness = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
+        sharedEditGate, onRequestEdit = { action ->
+            onRequestLeave {
+                discardBusinessEdits()
+                action()
+            }
+        })
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12108,7 +12127,7 @@ private fun SessionScreen(
                         store = weatherStore,
                         currentBook = currentBook,
                         cloudSyncManager = cloudSyncManager,
-                        onOpenDetail = onOpenWeather
+                        onOpenDetail = { day, location -> onRequestLeave { onOpenWeather(day, location) } }
                     )
                 }
             }
@@ -12311,7 +12330,9 @@ private fun SessionScreen(
                 todayRecords.isEmpty() ||
                 newBusinessFormExpanded
 
-        if (!showBusinessEntryForm) {
+        if (sharedEditGate.active) {
+            // The shared form owns the editing slot. Local data and its save path remain separate.
+        } else if (!showBusinessEntryForm) {
             item {
                 OutlinedButton(
                     onClick = {
@@ -27851,7 +27872,7 @@ private fun CollectorSelector(partners: List<PartnerOption>, selectedId: Long?, 
 }
 
 @Composable
-private fun CompactSelectButton(
+internal fun CompactSelectButton(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
@@ -29146,7 +29167,7 @@ private fun CompactDateSelector(
 }
 
 @Composable
-private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
+internal fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
@@ -29290,7 +29311,7 @@ private fun PurchaseDefaultNumberField(
 }
 
 @Composable
-private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
+internal fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
@@ -29341,7 +29362,7 @@ private fun CompactBasicField(
 }
 
 @Composable
-private fun CompactReadOnlyField(
+internal fun CompactReadOnlyField(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
@@ -29544,7 +29565,7 @@ private fun FruitEditDialog(
 }
 
 @Composable
-private fun StoreTimePickerField(
+internal fun StoreTimePickerField(
     label: String,
     value: String,
     isEndTime: Boolean,

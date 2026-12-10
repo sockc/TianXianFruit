@@ -38,7 +38,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("private fun SharedBusinessRecordCard",UI)
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
-        self.assertIn('if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
+        self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
         self.assertIn('if (selectedDay != Policy.today()) return {}',UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
@@ -46,3 +46,22 @@ class SharedEditTest(unittest.TestCase):
         for field in ("wechat_income","alipay_income","cash_income","expense","actual_start_time","actual_end_time"):
             self.assertIn(field,UI)
         self.assertNotIn("collapsed by remember",UI)
+
+    def test_inline_form_uses_local_controls_and_keeps_draft(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertNotIn("SharedBusinessEditDialog(",UI)
+        self.assertNotIn("AlertDialog(",EDIT)
+        self.assertIn("SharedBusinessInlineEditor(",UI)
+        self.assertIn("gate.draft = SharedBusinessEditDraft(loaded)",UI)
+        self.assertIn("var draft by mutableStateOf<SharedBusinessEditDraft?>",EDIT)
+        self.assertIn("if (sharedEditGate.active) return false",page)
+        self.assertIn('onEditGuardChange(true, "共享营业编辑", null,',page)
+        self.assertIn("if (sharedEditGate.busy) null",page)
+        for control in ("CompactNumberField","CompactIntegerField","StoreTimePickerField","CompactSelectButton","CompactReadOnlyField"):
+            self.assertIn("internal fun "+control+"(",page)
+            self.assertIn(control+"(",EDIT)
+        self.assertIn("requester.bringIntoView()",UI)
+        self.assertIn("gate.complete()",UI)
+        self.assertIn("draft.refreshProof(loaded)",UI)
+        self.assertIn("data.optString(it) != next.optString(it)",EDIT)
+        self.assertIn("pendingEdit != null",UI)
