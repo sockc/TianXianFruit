@@ -20,7 +20,7 @@ internal object SharedBusinessHistoryDelta {
         val r=(0 until a.length()).map { a.getJSONObject(it) }
         return r.associateBy { it.getString("original_sync_id") }.also { require(it.size==r.size) }
     }
-    private val identity=listOf("source_book_id","recipient_book_id","business_day","grant_revision")
+    private val identity=listOf("source_book_id","recipient_book_id","business_day")
     fun known(base:JSONObject?):JSONArray = JSONArray().apply {
         if(base!=null && base.optInt("delta_protocol")==1) {
             val t=tokens(base)
@@ -31,7 +31,10 @@ internal object SharedBusinessHistoryDelta {
     fun apply(base:JSONObject?,delta:JSONObject):JSONObject {
         require(delta.getInt("delta_protocol")==1 && delta.getBoolean("complete"))
         val old=base?.takeIf { it.optInt("delta_protocol")==1 }
-        if(old!=null) require(identity.all { old.getString(it)==delta.getString(it) })
+        if(old!=null) {
+            require(identity.all { old.getString(it)==delta.getString(it) })
+            require(old.getLong("grant_revision")==delta.getLong("grant_revision"))
+        }
         val oldTokens=old?.let(::tokens).orEmpty()
         val oldRows=old?.let(::rows).orEmpty()
         require(oldTokens.keys==oldRows.keys)
