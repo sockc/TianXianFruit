@@ -178,7 +178,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
     // Never silently rebase user-entered values onto another version.
     fun refreshProof(next: JSONObject): Boolean {
         val keys = listOf("source","recipient","original_record_id","day","device_id",
-            "grant_revision","edit_revision","row_version","store_name","linked","collectors",
+            "grant_revision","edit_revision","row_version","store_name","linked","collectors","day_clock",
             "expense","payer_sync_id","start","end","new_customer","old_customer","overnight","overnight_only")
         if (keys.any { data.optString(it) != next.optString(it) }) return false
         if (payer.isNotBlank() && next.getJSONArray("partners").asObjects()
@@ -224,6 +224,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
         val body = JSONObject()
         for (k in listOf("source","recipient","original_record_id","day","device_id","proof")) body.put(k,data.getString(k))
         for (k in listOf("grant_revision","edit_revision","row_version")) body.put(k,data.getLong(k))
+        if (data.has("day_clock")) body.put("day_clock",data.getString("day_clock"))
         body.put("operation_id",UUID.randomUUID().toString())
             .put("collectors",JSONArray().apply { adjusted.forEach { c ->
                 put(JSONObject().put("partner_sync_id",c.id).put("wechat",normalizedMoney(c.wechat))
