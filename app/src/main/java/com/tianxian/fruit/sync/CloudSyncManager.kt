@@ -166,6 +166,8 @@ class CloudSyncManager(
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     // In-memory negative capability cache; no independent job or recurring request.
     private val referenceDispatchCooldown = linkedMapOf<String, Long>()
+    // Separate durable edit-protection metadata; no amount or settlement data.
+    private val referenceEditorPrefs = appContext.getSharedPreferences("business_reference_edit_fence_v108", Context.MODE_PRIVATE)
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
         SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
             prefs.getString("shared_import_login_epoch_v212", null) ?: "legacy", bookId)
@@ -3545,6 +3547,53 @@ class CloudSyncManager(
         )
     }
 
+    private fun referenceFenceKey(bookId:String)="records:"+bookId
+
+    @Synchronized
+    internal fun referenceOwnEditProtected(bookId:String,recordId:String?):Boolean =
+        recordId!=null && referenceEditorPrefs.getStringSet(referenceFenceKey(bookId),emptySet()).orEmpty().contains(recordId)
+
+    @Synchronized
+    private fun rememberReferenceFences(bookId:String,protected:Set<String>) {
+        if(protected.isEmpty())return
+        val key=referenceFenceKey(bookId)
+        val prior=referenceEditorPrefs.getStringSet(key,emptySet()).orEmpty().toSet()
+        if(!prior.containsAll(protected)) check(referenceEditorPrefs.edit().putStringSet(key,prior+protected).commit()) {
+            "共享营业编辑保护未可靠保存，暂缓营业同步"
+        }
+    }
+
+    @Synchronized
+    internal fun clearOrdinaryReferenceFence(db:AppDatabase,bookId:String,recordId:String,version:Long):Boolean {
+        val local=db.getSyncPayload("store_daily_record",recordId) ?: return false
+        if(local.optLong("row_version",-1L)!=version || db.getPendingSyncChangeCount(setOf("store_daily_record"))!=0 ||
+            db.getManualSyncConflictCount()!=0)return false
+        val key=referenceFenceKey(bookId)
+        val prior=referenceEditorPrefs.getStringSet(key,emptySet()).orEmpty().toSet()
+        return recordId !in prior || referenceEditorPrefs.edit().putStringSet(key,prior-recordId).commit()
+    }
+
+    internal fun previewReferenceOwn(expected:CloudSession,book:LedgerBook,day:String,recordId:String):SharedBusinessOwnEditorV108.Preview {
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id) {"仅账本所有者可核对引用营业"}
+        val scope=SharedBusinessOwnEditorV108.Scope(book.id,day,recordId,sharedBusinessResetDeviceId(expected))
+        val raw=sharedBusinessResetRequest(expected,"POST","/reference-own-preview",scope.body())
+        return SharedBusinessOwnEditorV108.parse(raw,scope)
+    }
+
+    @Synchronized
+    internal fun commitReferenceOwn(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        proof:SharedBusinessOwnEditorV108.Preview,action:String,form:SharedBusinessOwnEditorV108.Form?):String {
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+            proof.scope.book==book.id && proof.scope.device==sharedBusinessResetDeviceId(expected) &&
+            proof.scope.day==com.tianxian.fruit.ui.BusinessDayClock.currentDay() &&
+            referenceOwnEditProtected(book.id,proof.scope.record)) {"引用营业身份已变化，请重新核对"}
+        val local=db.getSyncPayload("store_daily_record",proof.scope.record)
+        check(local?.optLong("row_version",-1L)==proof.version &&
+            db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {"本机存在新修改或未同步营业，请先同步"}
+        val raw=sharedBusinessResetRequest(expected,"POST","/reference-own-commit",proof.commit(action,form))
+        return SharedBusinessOwnEditorV108.result(raw,proof.scope)
+    }
+
     private fun dispatchBusinessReferenceV108(expected: CloudSession, bookId: String): JSONObject? {
         val live = requireSession()
         val identity = sharedBusinessSessionKey(live) ?: return null
@@ -3867,6 +3916,10 @@ class CloudSyncManager(
                 }
             }
 
+            // A prior fence is cleared only after an exact ordinary native row is applied.
+            pull.referenceOrdinary.forEach { (sid,version) ->
+                if(referenceOwnEditProtected(book.id,sid)) clearOrdinaryReferenceFence(db,book.id,sid,version)
+            }
             count +=
                 pull.events.size
 
@@ -4688,7 +4741,8 @@ class CloudSyncManager(
         val events:
             List<PullEvent>,
         val nextCursor: Long,
-        val hasMore: Boolean
+        val hasMore: Boolean,
+        val referenceOrdinary:Map<String,Long> = emptyMap()
     )
 
     private fun pullBatch(
@@ -4711,11 +4765,14 @@ class CloudSyncManager(
                     "/api/v1/sync/pull" +
                         "?book_id=$encodedBook" +
                         "&since=$since" +
-                        "&limit=200",
+                        "&limit=200&reference_edit_fence_v108=true",
                 body = null,
                 token = session.token
             ) as JSONObject
 
+        check(response.getString("book_id")==book.id) {"同步账本身份异常"}
+        val referenceFences=SharedBusinessOwnEditorV108.fences(response)
+        referenceFences?.let { rememberReferenceFences(book.id,it.protected) }
         val array =
             response.getJSONArray(
                 "events"
@@ -4772,7 +4829,8 @@ class CloudSyncManager(
             hasMore =
                 response.getBoolean(
                     "has_more"
-                )
+                ),
+            referenceOrdinary=referenceFences?.ordinary.orEmpty()
         )
     }
 
@@ -4798,9 +4856,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")
