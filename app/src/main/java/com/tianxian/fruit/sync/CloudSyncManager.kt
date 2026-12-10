@@ -4341,22 +4341,10 @@ class CloudSyncManager(
             val intent=db.sealInitialBusinessShare(s,book.id,identity,device)
                 ?: return PushBatchResult(emptyList(),emptyList(),selectionChanged=true)
             val request=JSONObject(requireNotNull(intent.request))
-            val expected=request.getJSONArray("changes").getJSONObject(0)
-            check(request.getJSONArray("changes").length()==1 && expected.getString("sync_id")==intent.recordId &&
-                expected.getString("table_name")=="store_daily_record")
-            val initialUpsert=expected.getString("operation")=="UPSERT"
-            check(if(initialUpsert) request.has("initial_share_enabled") && request.getBoolean("initial_share_enabled")==intent.choice.enabled &&
-                expected.getJSONObject("payload").optInt("deleted",0)==0
-                else expected.getString("operation")=="DELETE" && !request.has("initial_share_enabled") &&
-                    expected.getJSONObject("payload").optInt("deleted",0)==1)
             // No ordinary UPSERT fallback. A never-sent deletion can only upload its sealed tombstone.
-            val path=if(initialUpsert) "/api/v1/sync/push-visibility-v107" else "/api/v1/sync/push"
+            val path=InitialBusinessShareUploadPolicy.route(request,intent.recordId,intent.choice.enabled)
             val result=requestJson(session.baseUrl,"POST",path,request,session.token) as JSONObject
-            val accepted=result.getJSONArray("accepted")
-            check(accepted.length()==1 && result.getJSONArray("conflicts").length()==0) { "初始共享回执未确认，保留原请求" }
-            val receipt=accepted.getJSONObject(0)
-            check(receipt.getString("table_name")=="store_daily_record" && receipt.getString("sync_id")==intent.recordId &&
-                receipt.getLong("row_version")==expected.getLong("row_version") && receipt.getString("status") in setOf("accepted","already_applied")) { "初始共享回执身份不一致" }
+            check(InitialBusinessShareUploadPolicy.exactReceipt(request,result)) { "初始共享回执未确认，保留原请求" }
             check(sharedBusinessSessionKey(requireSession())==identity) { "账号已切换，初始共享原请求仍保留" }
             db.finishInitialBusinessShare(intent)
             return PushBatchResult(intent.localIds,emptyList(),selectionChanged=candidates.size!=1)
