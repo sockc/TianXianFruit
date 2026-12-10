@@ -326,7 +326,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val mappingEnabled=history && response.optBoolean("reference_mapping_enabled",false)
         // Use the existing refresh cycle; no independent polling or cache-based financial operation.
         val mappingStates=mutableMapOf<String,Mapping.State>()
-        if(mappingEnabled && current && !stale) for(g in active.values.filter { authorized(it,serverDay) }) {
+        if(mappingEnabled && current) for(g in active.values.filter { authorized(it,serverDay) }) {
             try { mappingStates[g.source]=mappings(g,serverDay) }
             catch(e:CancellationException) { throw e }
             catch(_:Exception) { /* Unknown is not complete; management shows a retryable status. */ }
@@ -634,11 +634,12 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 if (!display.available && display.issue.isBlank()) Text("正在检查共享营业授权…", style = MaterialTheme.typography.labelSmall)
                 if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
-                if(display.referenceMappingEnabled && isCurrent && display.online && !display.stale) {
+                if(display.referenceMappingEnabled && isCurrent && display.online) {
                     val waiting=display.referenceMappings.values.sumOf { it.pending }
                     val held=display.referenceMappings.values.sumOf { it.held }
-                    if(waiting>0 || held>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
-                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔")
+                    val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
+                    if(waiting>0 || held>0 || unchecked>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
+                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔"+if(unchecked>0) " · $unchecked 个来源待同步" else "")
                     }
                 }
                 if(display.visibilityQueueError.isNotBlank()) Text(display.visibilityQueueError,color=MaterialTheme.colorScheme.error)
@@ -849,7 +850,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         if(!isCurrent) Text("请切换当前营业日配置映射",style=MaterialTheme.typography.labelSmall)
                         else key(g.source,g.revision,display.serverDay) {
                             val mappingState=display.referenceMappings[g.source]
-                            SharedBusinessMappingV108Ui(mappingState,display.online && !display.stale && !busy && !gate.active) { row,target ->
+                            SharedBusinessMappingV108Ui(mappingState,display.online && !busy && !gate.active) { row,target ->
                                 if(mappingState!=null) perform {
                                     val saved=withContext(Dispatchers.IO) { client.saveMapping(g,mappingState,row,target) }
                                     display=display.copy(referenceMappings=display.referenceMappings+(g.source to saved))
