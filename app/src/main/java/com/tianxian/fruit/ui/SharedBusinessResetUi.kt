@@ -562,11 +562,11 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Text("来源：$label")
                     Text("日期：$selectedDay")
                     Text("位置：${current.place}")
-                    Text("营业额：${current.amount.toPlainString()}")
+                    Text("营业额：${current.amount.stripTrailingZeros().toPlainString()}")
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     listOf("wechat_income" to "微信", "alipay_income" to "支付宝", "cash_income" to "现金", "expense" to "开销")
                         .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
-                            Text("$name：${current.details.getString(k)}") }
+                            Text("$name：${sharedMoneyInput(current.details.getString(k))}") }
                 } },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
         }
@@ -623,7 +623,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
 
 private val SharedBlue = Color(0xFF2468A5)
 private fun sharedMoney(value: BigDecimal): String =
-    "¥" + if (value.stripTrailingZeros().scale() <= 0) value.setScale(0).toPlainString() else value.setScale(2).toPlainString()
+    "¥" + value.stripTrailingZeros().toPlainString()
 private fun sharedDisplayMoney(details: JSONObject, key: String): String =
     if (!details.has(key) || details.isNull(key)) "—" else
         runCatching { sharedMoney(Policy.amount(details.getString(key))) }.getOrDefault("—")
