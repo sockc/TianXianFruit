@@ -44,6 +44,20 @@ class SharedBusinessOrdinaryEditTest {
         assertFalse(d.overnight.getValue("collector").changed())
     }
 
+    @Test fun repeatedOrdinaryChannelEditsStaySeparate() {
+        val d=SharedBusinessEditDraft(preview())
+        d.collectors[0]=d.collectors[0].copy(wechat="400.00")
+        assertFalse(requireNotNull(d.request()).has("overnight_changes"))
+        d.collectors[0]=d.collectors[0].copy(alipay="400.00")
+        assertFalse(requireNotNull(d.request()).has("overnight_changes"))
+        d.collectors[0]=d.collectors[0].copy(cash="200.00")
+        val body=requireNotNull(d.request())
+        assertFalse(body.has("overnight_changes"))
+        assertFalse(body.has("overnight_only"))
+        assertFalse(d.overnight.getValue("collector").changed())
+        assertEquals(0,java.math.BigDecimal("1000").compareTo(d.total()))
+    }
+
     @Test fun nonfinancialEditAlsoOmitsOvernightPayload() {
         val d=SharedBusinessEditDraft(preview())
         d.newCount="3"
