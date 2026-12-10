@@ -12112,6 +12112,11 @@ private fun SessionScreen(
     val ownInitialShares=remember(dataVersion,date,todayRecords,sharedBusinessSection.ownVisibility) {
         ownVisibilityIds.mapValues { (_,sid)->sid?.let { db.initialBusinessShare(it) } }
     }
+    val initialShareReviewIds=remember(dataVersion,date,sharedSessionKey,ownVisibilityIds,sharedBusinessSection.ownVisibility) {
+        ownVisibilityIds.values.filterNotNull().filter { sid ->
+            sharedSessionKey!=null && db.initialBusinessShareNeedsReview(sid,currentBook.id,sharedSessionKey)
+        }.toSet()
+    }
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12367,6 +12372,18 @@ private fun SessionScreen(
                             )
                         }
 
+                        val reviewSid=ownVisibilityIds[record.id]?.takeIf { it in initialShareReviewIds }
+                        if(reviewSid!=null) {
+                            val actual=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==reviewSid }
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text("原营业上传已核对，请确认实际共享状态",modifier=Modifier.weight(1f),
+                                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                                TextButton(enabled=actual!=null && sharedSessionKey!=null,onClick={
+                                    if(sharedSessionKey!=null) db.clearInitialBusinessShareReview(reviewSid,currentBook.id,sharedSessionKey)
+                                    onChanged()
+                                }) { Text("已核对") }
+                            }
+                        }
                         val receiptSummary =
                             if (record.receiptSplits.isNotEmpty()) {
                                 record.receiptSplits
@@ -13268,7 +13285,7 @@ private fun SessionScreen(
                 isError = false
                 onChanged()
             } else {
-                message = "删除失败：记录不存在"
+                message = if(db.initialBusinessShareDeleteBlocked(r.id,r.date)) "共享上传正在确认，请先同步核对后再删除" else "删除失败：记录不存在"
                 isError = true
             }
             deleteRecord = null
