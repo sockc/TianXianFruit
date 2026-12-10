@@ -31,3 +31,18 @@ class SharedEditTest(unittest.TestCase):
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
         self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result")',cloud)
+
+    def test_same_shape_shared_card_today_only(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertIn("当天营业记录 · 本人",page)
+        self.assertIn("private fun SharedBusinessRecordCard",UI)
+        self.assertIn('Text("共享", color = SharedBlue',UI)
+        self.assertIn('Text("来源：$source"',UI)
+        self.assertIn('if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
+        self.assertIn('if (selectedDay != Policy.today()) return {}',UI)
+        self.assertIn("共享记录不参与本人营业、统计或结算",UI)
+        self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
+        self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
+        for field in ("wechat_income","alipay_income","cash_income","expense","actual_start_time","actual_end_time"):
+            self.assertIn(field,UI)
+        self.assertNotIn("collapsed by remember",UI)
