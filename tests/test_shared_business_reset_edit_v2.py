@@ -73,7 +73,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
         self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
         self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
-        self.assertIn("if (!isCurrent && !display.historyEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null && display.visibilityIntents.isEmpty()) return@render",UI)
+        self.assertIn("if (!isCurrent && !display.historyEnabled && !display.visibilityEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null && display.visibilityIntents.isEmpty()) return@render",UI)
         self.assertIn("if (gate.active && !editorRendered)",UI)
         self.assertIn("已跨营业日，不能继续修改",UI)
 
@@ -171,6 +171,18 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("(0L..6L)",UI)
         self.assertIn("Visibility.mayPull(day,display.serverDay",UI)
         self.assertIn("cache.needsRefresh(g.source,d,g.revision)",UI)
+
+    def test_delta_and_confirmed_owner_cache(self):
+        self.assertIn('response.optBoolean("history_delta_enabled",false)',UI)
+        self.assertIn('SharedBusinessHistoryDelta.known(base)',UI)
+        self.assertIn('SharedBusinessHistoryDelta.apply(usableBase,delta)',UI)
+        self.assertIn('snapshot(full,book,g.source,day,g.revision)',UI)
+        self.assertIn('if(!deltaEnabled) return snapshot(get("/history-snapshot?',UI)
+        self.assertIn('Visibility.ownState(raw,book,day)',UI)
+        self.assertIn('cache.storeOwn(day,raw)',UI)
+        self.assertIn('val own=cache.cachedOwn(day)',UI)
+        self.assertIn('require(age in 0L..900L)',UI)
+        self.assertIn('cache.removeOwn(day)',UI)
 
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
