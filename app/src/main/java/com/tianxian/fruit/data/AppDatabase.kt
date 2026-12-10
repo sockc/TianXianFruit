@@ -5232,6 +5232,9 @@ class AppDatabase(
         db.beginTransaction()
 
         try {
+            if(tableName=="store_daily_record") check(BusinessInitialShareStore.read(db,syncId)==null) {
+                "初始共享上传未确认，暂不覆盖本机营业"
+            }
             // A local registration may arrive after sync preflight. Do not
             // replace a protected finance row while its local queue is dirty.
             if (tableName in V64FinanceCorrection.tables && isV64FinanceProtected(payload.optString("date"))) {
@@ -5382,6 +5385,7 @@ class AppDatabase(
                             logicalState[3] as Int == 1
 
                         if (logicalSyncId != syncId) {
+                            check(BusinessInitialShareStore.read(db,logicalSyncId)==null) { "初始共享上传未确认，暂不合并旧营业身份" }
                             // A tombstone for only one historical alias must
                             // not delete the surviving logical business row.
                             if (operation == "DELETE") {
