@@ -17,6 +17,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.math.BigDecimal
+import com.tianxian.fruit.sync.SharedBusinessOvernightPolicy
 
 /** Exact request journal, separate from all book and snapshot data. Never stores credentials. */
 internal class SharedBusinessEditJournal(context: Context, identity: String) {
@@ -59,6 +60,47 @@ private fun validMoney(text: String): Boolean = runCatching {
     BigDecimal(value) <= BigDecimal("1000000.00")
 }.getOrDefault(false)
 
+private val sharedChannels = listOf("wechat","alipay","cash")
+
+internal class SharedMorningDraft(private val original: JSONObject, val editable:Boolean, val reason:String) {
+    val values = mutableStateListOf<String>().apply {
+        addAll(sharedChannels.map { if (original.getBoolean(it+"_recorded")) original.getString(it) else "" })
+    }
+    fun valid() = values.all(::validMoney)
+    fun amounts(): List<BigDecimal> = values.map { BigDecimal(normalizedMoney(it)) }
+    fun changed(): Boolean = valid() && sharedChannels.indices.any { i ->
+        values[i].isNotBlank()!=original.getBoolean(sharedChannels[i]+"_recorded") ||
+            amounts()[i].compareTo(BigDecimal(original.getString(sharedChannels[i])))!=0
+    }
+    fun payload(): JSONObject = JSONObject().apply {
+        sharedChannels.forEachIndexed { i,k ->
+            put(k,normalizedMoney(values[i]))
+            put(k+"_recorded",values[i].isNotBlank())
+        }
+    }
+}
+
+internal class SharedOvernightDraft(val original:JSONObject) {
+    val id = original.getString("partner_sync_id")
+    val flags = sharedChannels.map { original.getBoolean("deduct_"+it) }
+    val previous = SharedMorningDraft(original.getJSONObject("previous"),original.getBoolean("previous_editable"),original.optString("previous_reason"))
+    val following = SharedMorningDraft(original.getJSONObject("following"),original.getBoolean("following_editable"),original.optString("following_reason"))
+    fun net(c:SharedEditCollector):List<BigDecimal>? {
+        val raw=listOf(c.wechat,c.alipay,c.cash)
+        if (!raw.all(::validMoney) || !previous.valid() || !following.valid()) return null
+        return SharedBusinessOvernightPolicy.adjusted(raw.map { BigDecimal(normalizedMoney(it)) },previous.amounts(),following.amounts(),flags)
+    }
+    fun changed()=previous.changed() || following.changed()
+    fun change(c:SharedEditCollector):JSONObject = JSONObject().apply {
+        put("partner_sync_id",id)
+        put("previous_revision",original.getLong("previous_revision"))
+        put("following_revision",original.getLong("following_revision"))
+        put("wechat",normalizedMoney(c.wechat));put("alipay",normalizedMoney(c.alipay));put("cash",normalizedMoney(c.cash))
+        if (previous.changed()) { require(previous.editable);put("previous",previous.payload()) }
+        if (following.changed()) { require(following.editable);put("following",following.payload()) }
+    }
+}
+
 /** Editor state belongs to the business page, not a lazy list item. */
 internal class SharedBusinessInlineGate {
     var target by mutableStateOf<Pair<String,String>?>(null)
@@ -82,11 +124,27 @@ internal class SharedBusinessInlineGate {
 internal class SharedBusinessEditDraft(preview: JSONObject) {
     var data by mutableStateOf(JSONObject(preview.toString()))
         private set
+    // V105 returns no overnight array. Keep its original net-input contract.
+    // V106 returns verified natural-day rows, so the same compact controls accept raw receipts.
+    private val overnightRows = data.optJSONArray("overnight")?.asObjects().orEmpty()
+    val overnight = overnightRows.associate { it.getString("partner_sync_id") to SharedOvernightDraft(it) }
     val collectors = mutableStateListOf<SharedEditCollector>().apply {
         addAll(data.getJSONArray("collectors").asObjects().map {
-            SharedEditCollector(it.getString("partner_sync_id"),it.getString("name"),
-                it.getString("wechat"),it.getString("alipay"),it.getString("cash"))
+            val id=it.getString("partner_sync_id")
+            val raw=overnight[id]?.original ?: it
+            val c=SharedEditCollector(id,it.getString("name"),raw.getString("wechat"),raw.getString("alipay"),raw.getString("cash"))
+            if (overnight.containsKey(id)) {
+                val net=overnight.getValue(id).net(c)
+                require(net!=null && net.indices.all { i -> net[i].compareTo(BigDecimal(it.getString(sharedChannels[i])))==0 }) {
+                    "凌晨来源与原营业金额不一致"
+                }
+            }
+            c
         })
+    }
+    init {
+        require(overnightRows.size==overnight.size)
+        require(overnight.isEmpty() || (data.optBoolean("linked") && overnight.keys==collectors.map { it.id }.toSet()))
     }
     val partners: List<JSONObject> get() = data.getJSONArray("partners").asObjects()
     var expense by mutableStateOf(data.getString("expense"))
@@ -102,7 +160,7 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
     fun refreshProof(next: JSONObject): Boolean {
         val keys = listOf("source","recipient","original_record_id","day","device_id",
             "grant_revision","edit_revision","row_version","store_name","linked","collectors",
-            "expense","payer_sync_id","start","end","new_customer","old_customer")
+            "expense","payer_sync_id","start","end","new_customer","old_customer","overnight")
         if (keys.any { data.optString(it) != next.optString(it) }) return false
         if (payer.isNotBlank() && next.getJSONArray("partners").asObjects()
                 .none { it.getString("partner_sync_id") == payer }) return false
@@ -110,18 +168,30 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
         return true
     }
 
+    fun net(c:SharedEditCollector):List<BigDecimal>? {
+        val morning=overnight[c.id]
+        if (morning!=null) return morning.net(c)
+        val values=listOf(c.wechat,c.alipay,c.cash)
+        return if (values.all(::validMoney)) values.map { BigDecimal(normalizedMoney(it)) } else null
+    }
     fun total(): BigDecimal? {
-        val values = collectors.flatMap { listOf(it.wechat,it.alipay,it.cash) }
-        if (!values.all(::validMoney)) return null
-        return values.fold(BigDecimal.ZERO) { sum, v -> sum + BigDecimal(normalizedMoney(v)) }
+        val rows=collectors.map { net(it) ?: return null }
+        return rows.flatten().fold(BigDecimal.ZERO) { sum,v -> sum+v }
     }
 
     fun request(): JSONObject? {
         warning = ""
         val all = collectors.flatMap { listOf(it.wechat,it.alipay,it.cash) }
         if (!(all + expense).all(::validMoney)) { warning = "金额须为非负数字，最多两位小数"; return null }
-        if (collectors.any { BigDecimal(normalizedMoney(it.wechat))+BigDecimal(normalizedMoney(it.alipay))+BigDecimal(normalizedMoney(it.cash)) <= BigDecimal.ZERO }) {
-            warning = "每位原收款人至少一项收入"; return null
+        val adjusted=collectors.map { c ->
+            val values=net(c)
+            if (values==null) { warning="请检查凌晨金额及扣减，调整后收入不得为负"; return null }
+            if (values.reduce(BigDecimal::add)<=BigDecimal.ZERO) { warning="每位原收款人至少一项收入";return null }
+            if (!values.all { validMoney(it.toPlainString()) }) { warning="调整后金额超出范围";return null }
+            c.copy(wechat=values[0].toPlainString(),alipay=values[1].toPlainString(),cash=values[2].toPlainString())
+        }
+        if (overnight.values.any { (!it.previous.editable && it.previous.changed()) || (!it.following.editable && it.following.changed()) }) {
+            warning="凌晨来源受到保护，不能保存修改";return null
         }
         if (BigDecimal(normalizedMoney(expense)) > BigDecimal.ZERO && payer.isBlank()) { warning = "请选择费用付款人"; return null }
         val n = newCount.ifBlank { "0" }.toIntOrNull(); val o = oldCount.ifBlank { "0" }.toIntOrNull()
@@ -136,11 +206,13 @@ internal class SharedBusinessEditDraft(preview: JSONObject) {
         for (k in listOf("source","recipient","original_record_id","day","device_id","proof")) body.put(k,data.getString(k))
         for (k in listOf("grant_revision","edit_revision","row_version")) body.put(k,data.getLong(k))
         body.put("operation_id",UUID.randomUUID().toString())
-            .put("collectors",JSONArray().apply { collectors.forEach { c ->
+            .put("collectors",JSONArray().apply { adjusted.forEach { c ->
                 put(JSONObject().put("partner_sync_id",c.id).put("wechat",normalizedMoney(c.wechat))
                     .put("alipay",normalizedMoney(c.alipay)).put("cash",normalizedMoney(c.cash)))
             } }).put("expense",normalizedMoney(expense)).put("payer_sync_id",payer).put("start",start).put("end",end)
             .put("new_customer",n).put("old_customer",o)
+        val changes=collectors.mapNotNull { c -> overnight[c.id]?.takeIf { it.changed() }?.change(c) }
+        if (changes.isNotEmpty()) body.put("overnight_changes",JSONArray().apply { changes.forEach { put(it) } })
         return body
     }
 }
@@ -187,8 +259,23 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                                 InlineMoneyField("支付宝",c.alipay,Modifier.weight(1f),unlocked) { draft.collectors[i] = draft.collectors[i].copy(alipay=it) }
                                 InlineMoneyField("现金",c.cash,Modifier.weight(1f),unlocked) { draft.collectors[i] = draft.collectors[i].copy(cash=it) }
                             }
-                            if (data.optBoolean("linked")) Text("凌晨收款：系统核对原自然日来源，保留原凌晨金额",
+                            val morning=draft.overnight[c.id]
+                            if (morning!=null) {
+                                SharedMorningFields("当日凌晨",morning.previous,unlocked)
+                                SharedMorningFields("次日凌晨",morning.following,unlocked)
+                                val net=draft.net(c)
+                                Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.Bottom) {
+                                    Text("调整后",modifier=Modifier.weight(1.25f),style=MaterialTheme.typography.labelSmall,color=InlineBlue)
+                                    sharedChannels.indices.forEach { j ->
+                                        CompactReadOnlyField(listOf("微信","支付宝","现金")[j],inlineMoney(net?.get(j)),Modifier.weight(1f))
+                                    }
+                                }
+                                Text("原自然日收款 - 已确认扣减的当日凌晨 + 次日凌晨；留空表示未登记，0表示已确认无收款。",
+                                    style=MaterialTheme.typography.labelSmall,color=InlineBlue)
+                            } else if (data.optBoolean("linked")) Text("凌晨收款：当前服务端仅支持自动核对，暂不能单独修改",
                                 style = MaterialTheme.typography.labelSmall, color = InlineBlue)
+                            else Text("原记录缺少可核实的自然日来源，凌晨修改暂不可用",
+                                style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -244,4 +331,15 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
 @Composable private fun InlineMoneyField(label:String,value:String,modifier:Modifier,enabled:Boolean,onChange:(String)->Unit) {
     if (enabled) CompactNumberField(label,value,onChange,modifier,nextField=true)
     else CompactReadOnlyField(label,value,modifier)
+}
+
+@Composable private fun SharedMorningFields(label:String,draft:SharedMorningDraft,unlocked:Boolean) {
+    Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.Bottom) {
+        Text(label,modifier=Modifier.weight(1.25f),style=MaterialTheme.typography.labelSmall,color=InlineBlue)
+        listOf("微信","支付宝","现金").forEachIndexed { i,channel ->
+            InlineMoneyField(channel,draft.values[i],Modifier.weight(1f),unlocked && draft.editable) { draft.values[i]=it }
+        }
+    }
+    if (!draft.editable) Text(draft.reason.ifBlank { "该凌晨来源暂不可修改" },
+        style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
 }

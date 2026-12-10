@@ -85,3 +85,16 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("editingRecordId != null",form)
         self.assertIn("display.snapshots.any { it.rows.isNotEmpty() }",UI)
         self.assertIn("SharedBusinessSection(hasRecords, render)",UI)
+
+    def test_overnight_additive_protocol_and_existing_recovery(self):
+        self.assertIn('data.optJSONArray("overnight")',EDIT)
+        self.assertIn('SharedBusinessOvernightPolicy.adjusted(',EDIT)
+        self.assertIn('body.put("overnight_changes"',EDIT)
+        self.assertIn('if (changes.isNotEmpty())',EDIT)
+        self.assertIn('previous_revision',EDIT)
+        self.assertIn('following_revision',EDIT)
+        self.assertIn('unlocked && draft.editable',EDIT)
+        self.assertIn('SharedMorningFields("当日凌晨"',EDIT)
+        self.assertIn('SharedMorningFields("次日凌晨"',EDIT)
+        self.assertIn("draft.refreshProof(loaded)",UI)
+        self.assertIn('journal.save(request)',UI)
