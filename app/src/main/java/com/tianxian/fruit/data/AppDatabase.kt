@@ -2355,6 +2355,7 @@ class AppDatabase(
         db: SQLiteDatabase
     ) {
         super.onOpen(db)
+        if (!db.isReadOnly) BusinessInitialShareStore.ensure(db)
 
         if (
             tableExists(
@@ -4340,6 +4341,49 @@ class AppDatabase(
         val localChangeIds: List<Long>
     )
 
+    internal fun initialBusinessShare(sid:String):BusinessInitialShareIntent? =
+        BusinessInitialShareStore.read(readableDatabase,sid)
+
+    /** Freeze exact request before I/O. Retries must not rebuild it from edited data. */
+    internal fun sealInitialBusinessShare(snapshot:SyncUploadSnapshot,book:String,sessionKey:String,device:String):BusinessInitialShareIntent? {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val change=snapshot.change
+            check(change.tableName=="store_daily_record")
+            val intent=BusinessInitialShareStore.read(db,change.recordSyncId) ?: return null
+            check(intent.choice.book==book && intent.choice.sessionKey==sessionKey) { "共享初始操作账号或设备已变化，请核对原账号" }
+            check(change.operation=="UPSERT") { "已封存的初始共享营业被删除，需要核对原上传结果" }
+            val existing=intent.request
+            if(existing!=null) {
+                val request=JSONObject(existing)
+                check(request.getString("book_id")==book && request.getString("device_id")==device)
+                db.setTransactionSuccessful()
+                return intent
+            }
+            val current=getSyncPayload(change.tableName,change.recordSyncId) ?: return null
+            if(current.optLong("row_version")!=change.rowVersion || current.optLong("updated_at")!=snapshot.payload.optLong("updated_at")) return null
+            check(current.optString("date")==intent.choice.day && current.optInt("deleted",0)==0)
+            val request=JSONObject().put("book_id",book).put("device_id",device)
+                .put("initial_share_enabled",intent.choice.enabled)
+                .put("changes",JSONArray().put(JSONObject().put("table_name",change.tableName)
+                    .put("sync_id",change.recordSyncId).put("row_version",change.rowVersion)
+                    .put("operation","UPSERT").put("payload",snapshot.payload)))
+            val sealed=BusinessInitialShareStore.seal(db,intent,request,snapshot.localChangeIds)
+            db.setTransactionSuccessful()
+            return sealed
+        } finally { db.endTransaction() }
+    }
+
+    internal fun finishInitialBusinessShare(intent:BusinessInitialShareIntent) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            BusinessInitialShareStore.finish(db,intent)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     internal fun getSyncUploadSnapshot(change: SyncChangeRecord): SyncUploadSnapshot? {
         val db = writableDatabase
         db.beginTransaction()
@@ -4900,6 +4944,7 @@ class AppDatabase(
         val db = writableDatabase
         db.beginTransaction()
         try {
+            check(conflict.tableName!="store_daily_record" || BusinessInitialShareStore.read(db,conflict.recordSyncId)==null) { "初始共享上传待核对，禁止覆盖原请求" }
             val payload = runCatching { JSONObject(conflict.serverPayload) }.getOrDefault(JSONObject())
             val reviewedLocal = runCatching { JSONObject(conflict.localPayload) }.getOrDefault(JSONObject())
             val currentLocal = getSyncPayload(conflict.tableName, conflict.recordSyncId)
@@ -12511,7 +12556,8 @@ class AppDatabase(
         newCustomer: Int,
         oldCustomer: Int,
         actualStartTime: String = store.defaultStartTime,
-        actualEndTime: String = store.defaultEndTime
+        actualEndTime: String = store.defaultEndTime,
+        initialShare: BusinessInitialShareChoice? = null
     ): StoreDailySaveResult {
         val editingOld = recordId?.let { getStoreDailyRecordById(it) }
 
@@ -12780,6 +12826,9 @@ class AppDatabase(
             }
 
         val targetId = recordId ?: reusableDeletedId
+        if (initialShare != null && (targetId != null || initialShare.book != ledgerId || initialShare.day != date)) {
+            return StoreDailySaveResult(false, "原营业已存在或共享身份变化，请保存营业后单独设置共享")
+        }
         val oldRecord = when {
             editingOld != null -> editingOld
             targetId != null -> db.rawQuery(
@@ -12879,6 +12928,8 @@ class AppDatabase(
                 savedId = targetId
             }
 
+            if (initialShare != null) BusinessInitialShareStore.insert(db,deterministicRecordSyncId,initialShare)
+
             // Derived results must never block source-data edits.
             // If money/profit-driving fields changed, old profit distribution
             // and old cash settlement are stale, so soft-delete them.
@@ -12925,6 +12976,10 @@ class AppDatabase(
         }
     }
 
+    private fun businessVisibilitySyncIdIncludingDeleted(db:SQLiteDatabase,id:Long):String? =
+        db.rawQuery("SELECT sync_id FROM store_daily_record WHERE id=?",arrayOf(id.toString()))
+            .use { c -> if(c.moveToFirst()) c.getString(0) else null }
+
     fun deleteStoreDailyRecord(id: Long): Boolean {
         val old = getStoreDailyRecordById(id) ?: return false
         val db = writableDatabase
@@ -12939,6 +12994,7 @@ class AppDatabase(
             if (changed <= 0) {
                 false
             } else {
+                businessVisibilitySyncIdIncludingDeleted(db,id)?.let { BusinessInitialShareStore.cancelUnsent(db,it) }
                 invalidateProfitDistributionForDate(db, old.date)
                 invalidateCashSettlementForDate(db, old.date)
                 updateBusinessScoreActualOutcome(db, old.date, old.storeId)
