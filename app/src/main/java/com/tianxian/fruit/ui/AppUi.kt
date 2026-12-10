@@ -74,6 +74,7 @@ import com.tianxian.fruit.sync.CloudAuditInfo
 import com.tianxian.fruit.sync.CloudBookInfo
 import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
 import com.tianxian.fruit.sync.CustomerCloudBridge
 import com.tianxian.fruit.sync.CustomerCashConflictStore
 import com.tianxian.fruit.sync.WeatherAlert
@@ -11256,6 +11257,10 @@ private fun SessionScreen(
 
     var editingRecordId by remember { mutableStateOf<Long?>(null) }
     var editingRecordDate by remember { mutableStateOf<String?>(null) }
+    var referencePreview by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf<ReferenceOwnEditor.Preview?>(null) }
+    var referenceOriginal by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf<StoreDailyRecord?>(null) }
+    var referenceBusy by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf(false) }
+    val referenceScopeNow=rememberUpdatedState(Triple(currentBook.id,date,sharedSessionKey))
     var newBusinessFormExpanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
@@ -11430,6 +11435,8 @@ private fun SessionScreen(
     }
 
     fun effectiveReceiptRows(): Pair<List<ReceiptDraftRow>, String?> {
+        // Already verified native net amounts: no second overnight adjustment.
+        if(referencePreview!=null)return receiptRows.toList() to null
         val currentStore = storeId ?: return receiptRows.toList() to null
         val seen = mutableSetOf<Long>()
         return receiptRows.map { row ->
@@ -11478,6 +11485,8 @@ private fun SessionScreen(
     }
 
     fun clearForm(keepDate: Boolean = true) {
+        referencePreview=null
+        referenceOriginal=null
         initialShareOverride=null
         if (!keepDate) onWorkDateChange(BusinessDayClock.currentDay())
         editingRecordId = null
@@ -11507,7 +11516,7 @@ private fun SessionScreen(
         businessBaselineFingerprint = currentBusinessFingerprint()
     }
 
-    fun loadRecord(r: StoreDailyRecord) {
+    fun loadRecordLocal(r: StoreDailyRecord,referenceNet:Boolean=false) {
         initialShareOverride=null
         editingRecordId = r.id
         editingRecordDate = r.date
@@ -11626,7 +11635,8 @@ private fun SessionScreen(
         actualStartTime = r.actualStartTime.ifBlank { recordStore?.defaultStartTime ?: "16:00" }
         actualEndTime = r.actualEndTime.ifBlank { recordStore?.defaultEndTime ?: "24:00" }
         legacyNetRowIds.clear()
-        receiptRows.indices.forEach { index ->
+        if(referenceNet)legacyNetRowIds.addAll(receiptRows.map { it.rowId })
+        else receiptRows.indices.forEach { index ->
             val saved = receiptRows[index]
             val partner = saved.partnerId
             val source = partner?.let { pid ->
@@ -11671,6 +11681,71 @@ private fun SessionScreen(
         isError = missingMultiReceipt
         newBusinessFormExpanded = true
         businessBaselineFingerprint = currentBusinessFingerprint()
+    }
+
+    fun referenceId(r:StoreDailyRecord)=db.businessVisibilitySyncId(r.id,r.date)
+    fun isReferenceRecord(r:StoreDailyRecord)=cloudSyncManager.referenceOwnEditProtected(currentBook.id,referenceId(r))
+    fun referenceScopeValid()=referenceScopeNow.value==Triple(currentBook.id,date,sharedSessionKey) &&
+        cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }==sharedSessionKey
+    fun loadRecord(r:StoreDailyRecord) {
+        if(referenceBusy)return
+        if(!isReferenceRecord(r)) {
+            referencePreview=null;referenceOriginal=null
+            loadRecordLocal(r)
+            return
+        }
+        val sid=referenceId(r)
+        val session=cloudSyncManager.session()
+        if(sid==null || session==null || sharedSessionKey==null || r.date!=date ||
+            r.date!=BusinessDayClock.currentDay() || currentBook.permission!="OWNER") {
+            message="引用营业受保护，仅当前营业日的账本所有者可联网编辑本人部分"
+            isError=true
+            return
+        }
+        referenceBusy=true
+        businessFormScrollScope.launch {
+            try {
+                val p=withContext(Dispatchers.IO) {
+                    val result=cloudSyncManager.previewReferenceOwn(session,currentBook,r.date,sid)
+                    check(db.getSyncPayload("store_daily_record",sid)?.optLong("row_version",-1L)==result.version &&
+                        db.getPendingSyncChangeCount(setOf("store_daily_record"))==0 &&
+                        db.getManualSyncConflictCount()==0) {"本机营业版本未同步，请先同步"}
+                    if(!result.managed)check(cloudSyncManager.clearOrdinaryReferenceFence(db,currentBook.id,sid,result.version)) {"普通营业身份待核对"}
+                    result
+                }
+                if(!referenceScopeValid())return@launch
+                if(!p.managed) {
+                    referencePreview=null;referenceOriginal=null
+                    loadRecordLocal(r)
+                } else {
+                    val byStable=db.getCustomerCollectorPartnerIds()
+                    fun partner(stable:String):PartnerOption {
+                        val id=byStable[stable] ?: error("收款人资料尚未同步")
+                        check(byStable.values.count { it==id }==1) {"收款人身份不唯一"}
+                        return db.getPartnerById(id) ?: error("收款人资料已失效")
+                    }
+                    val own=p.form
+                    val splits=own?.collectors.orEmpty().map { row ->
+                        val person=partner(row.stableId)
+                        val w=row.wechat.toDouble();val a=row.alipay.toDouble();val cash=row.cash.toDouble()
+                        ReceiptSplitRecord(person.id,person.name,w+a+cash,w,a,cash)
+                    }
+                    val payer=own?.payer?.let(::partner)
+                    val projected=r.copy(receiptSplits=splits,revenue=splits.sumOf { it.amount },
+                        wechatIncome=splits.sumOf { it.wechatIncome },alipayIncome=splits.sumOf { it.alipayIncome },
+                        cashIncome=splits.sumOf { it.cashIncome },expense=own?.expense?.toDouble() ?: 0.0,
+                        expensePayerId=payer?.id ?: 0L,expensePayerName=payer?.name ?: "未指定",
+                        openingStockValue=own?.opening?.toDouble() ?: 0.0,stockLeftValue=own?.closing?.toDouble() ?: 0.0,
+                        actualStartTime=own?.start.orEmpty(),actualEndTime=own?.end.orEmpty())
+                    referencePreview=p;referenceOriginal=r
+                    loadRecordLocal(projected,referenceNet=true)
+                    message="仅编辑本人营业，已引用的营业保持不变"
+                    isError=false
+                }
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){if(referenceScopeValid()){message=e.message?.take(160) ?: "引用营业核对失败，未改写原营业";isError=true}}
+            finally {if(referenceScopeValid())referenceBusy=false}
+        }
     }
 
     fun applySupplementElectronicTotals(
@@ -11799,7 +11874,43 @@ private fun SessionScreen(
     }
 
     fun saveBusinessEdits(): Boolean {
-        if (sharedEditGate.active) return false
+        if (sharedEditGate.active || referenceBusy) return false
+        val ownProof=referencePreview
+        if(ownProof!=null) {
+            val original=referenceOriginal ?: return false
+            val session=cloudSyncManager.session() ?: return false
+            try {
+                check(referenceScopeValid() && original.id==editingRecordId && storeId==original.storeId && date==original.date &&
+                    newCustomer.toIntOrNull()==original.newCustomer && oldCustomer.toIntOrNull()==original.oldCustomer) { "引用营业暂不支持变更位置、日期或客户人数" }
+                val stable=db.getCustomerCollectorPartnerIds().entries.groupBy { it.value }
+                fun stableId(id:Long?):String=stable[id]?.singleOrNull()?.key ?: error("收款人身份尚未同步")
+                val rows=receiptRows.map { row ->
+                    val w=ReferenceOwnEditor.money(row.wechat);val a=ReferenceOwnEditor.money(row.alipay);val c=ReferenceOwnEditor.money(row.cash)
+                    if(listOf(w,a,c).all { it=="0.00" })null
+                    else ReferenceOwnEditor.Collector(stableId(row.partnerId),w,a,c)
+                }.filterNotNull()
+                val e=ReferenceOwnEditor.money(expense)
+                val form=ReferenceOwnEditor.Form(rows,e,if(e=="0.00")null else stableId(expensePayerId),
+                    ReferenceOwnEditor.money(openingStock),ReferenceOwnEditor.money(closingStock),actualStartTime,actualEndTime)
+                form.json() // validate before issuing an asynchronous write
+                referenceBusy=true
+                businessFormScrollScope.launch {
+                    try {
+                        withContext(Dispatchers.IO){cloudSyncManager.commitReferenceOwn(session,currentBook,db,ownProof,"save",form)}
+                        if(referenceScopeValid()) {
+                            clearForm();newBusinessFormExpanded=false
+                            message="本人营业已确认保存，原同步将更新合计";isError=false;onChanged()
+                        }
+                    } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                    catch(e:Exception){if(referenceScopeValid()){message="本人营业保存未确认："+(e.message?.take(120) ?: "请同步后核对");isError=true}}
+                    finally {if(referenceScopeValid())referenceBusy=false}
+                }
+            } catch(e:Exception){message=e.message?.take(160) ?: "本人营业输入有误";isError=true}
+            return false // never claim synchronous local success for an unconfirmed remote edit
+        }
+        if(todayRecords.any { r -> (r.id==editingRecordId || (editingRecordId==null && r.storeId==storeId)) && isReferenceRecord(r) }) {
+            message="该位置含共享营业，请点击原营业记录编辑本人部分";isError=true;return false
+        }
         if (
             editingRecordId != null &&
             editingRecordDate != null &&
@@ -12022,8 +12133,10 @@ private fun SessionScreen(
     val latestBusinessSave = rememberUpdatedState<() -> Boolean>({ saveBusinessEdits() })
     val latestBusinessDiscard = rememberUpdatedState<() -> Unit>({ discardBusinessEdits() })
     LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded,
-        sharedEditGate.active, sharedEditGate.busy) {
-        if (sharedEditGate.active) {
+        sharedEditGate.active, sharedEditGate.busy, referenceBusy, referencePreview) {
+        if(referenceBusy || referencePreview!=null) {
+            onEditGuardChange(true,"本人营业编辑",null,if(referenceBusy)null else ({ latestBusinessDiscard.value() }))
+        } else if (sharedEditGate.active) {
             // Remote saves require a confirmed response. The synchronous local save-and-leave
             // callback must never report an unconfirmed shared operation as successful.
             onEditGuardChange(true, "共享营业编辑", null,
@@ -12037,7 +12150,7 @@ private fun SessionScreen(
     }
     SideEffect {
         onRolloverBlockedChange(businessDirtyNow || editingRecordId != null || newBusinessFormExpanded ||
-            sharedEditGate.active || sharedEditGate.busy || deleteRecord != null || pendingBusinessSupplement != null)
+            sharedEditGate.active || sharedEditGate.busy || referenceBusy || referencePreview!=null || deleteRecord != null || pendingBusinessSupplement != null)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -12513,7 +12626,7 @@ private fun SessionScreen(
                         Modifier.fillMaxWidth(),
                         controlHeightDp = 40
                     ) {
-                        storeMenu = true
+                        if(referencePreview==null && !referenceBusy)storeMenu = true
                     }
 
                     DropdownMenu(
@@ -12628,6 +12741,7 @@ private fun SessionScreen(
                     overnightTick = overnightTick + dataVersion,
                     // A non-owner location's saved net figure must never
                     // offer to add the same collector morning a second time.
+                    allowOvernight = referencePreview==null,
                     legacyNet = row.rowId in legacyNetRowIds &&
                         (row.partnerId?.let(::collectorOwnsAdjustment) == true),
                     overnightState = row.partnerId?.let { partnerId ->
@@ -12849,6 +12963,7 @@ private fun SessionScreen(
                 }
                 Button(
                     onClick = { saveBusinessEdits() },
+                    enabled = !referenceBusy,
                     modifier = Modifier.weight(2f).height(44.dp),
                     contentPadding = PaddingValues(vertical = 5.dp)
                 ) {
@@ -13182,6 +13297,9 @@ private fun SessionScreen(
                             pendingBusinessSupplement = null
                             pendingBusinessSupplementRecordId = null
                             onRequestLeave {
+                                if(isReferenceRecord(targetRecord)) {
+                                    message="引用营业暂不支持账单补录，原营业未改写";isError=true;return@onRequestLeave
+                                }
                                 loadRecord(
                                     targetRecord
                                 )
@@ -13276,10 +13394,32 @@ private fun SessionScreen(
 
     deleteRecord?.let { r ->
         ConfirmDelete(
-            "删除 ${r.date} ${r.storeName} 的营业记录？删除后该日旧利润分配/资金结算也会自动作废。",
+            if(isReferenceRecord(r)) "仅删除 ${r.storeName} 的本人营业？共享营业保留。"
+            else "删除 ${r.date} ${r.storeName} 的营业记录？删除后该日旧利润分配/资金结算也会自动作废。",
             { deleteRecord = null }
         ) {
-            if (db.deleteStoreDailyRecord(r.id)) {
+            if(isReferenceRecord(r)) {
+                val sid=referenceId(r);val session=cloudSyncManager.session()
+                if(!referenceBusy && sid!=null && session!=null && referenceScopeValid() && r.date==date &&
+                    r.date==BusinessDayClock.currentDay() && currentBook.permission=="OWNER") {
+                    referenceBusy=true
+                    businessFormScrollScope.launch {
+                        try {
+                            val result=withContext(Dispatchers.IO) {
+                                val proof=cloudSyncManager.previewReferenceOwn(session,currentBook,r.date,sid)
+                                check(proof.managed && proof.form!=null) {"没有本人营业可删除，请重新核对"}
+                                cloudSyncManager.commitReferenceOwn(session,currentBook,db,proof,"delete",null)
+                            }
+                            if(referenceScopeValid()) {
+                                if(editingRecordId==r.id)clearForm()
+                                message="本人营业已删除，共享营业保留";isError=false;onChanged()
+                            }
+                        } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(e:Exception){if(referenceScopeValid()){message=e.message?.take(160) ?: "删除未确认，请同步核对";isError=true}}
+                        finally {if(referenceScopeValid())referenceBusy=false}
+                    }
+                } else {message="引用营业受保护，请联网核对当前营业日";isError=true}
+            } else if (db.deleteStoreDailyRecord(r.id)) {
                 if (editingRecordId == r.id) clearForm()
                 message = "营业记录已删除；该日需重新核对利润分配/结算，若收款人仍在其他位置营业，也需检查凌晨扣减归属"
                 isError = false
@@ -13307,6 +13447,7 @@ private fun ReceiptSplitDraftRow(
     overnightTick: Int,
     legacyNet: Boolean,
     overnightState: OvernightInlineState?,
+    allowOvernight:Boolean=true,
     onOvernightChanged: () -> Unit,
     onWechatToggle: () -> Unit,
     onAlipayToggle: () -> Unit,
@@ -13421,6 +13562,7 @@ private fun ReceiptSplitDraftRow(
             // "昨日凌晨" is tied to the SELECTED natural date, not the
             // previous business date. On Nov 15 it is Nov 15 00:00+ money
             // earned by the Nov 14 shift (NOT Nov 14 00:00+).
+            if(allowOvernight) {
             val yesterday = overnightState?.previous
             val hasYesterday = listOf(
                 yesterday?.amount("WECHAT"),yesterday?.amount("ALIPAY"),
@@ -13477,6 +13619,7 @@ private fun ReceiptSplitDraftRow(
             if(overnightState?.hasConflict==true) {
                 Text("同一收款人跨多个位置：凌晨只扣减一次，营业额请按位置分别填写",
                     fontSize=10.sp,color=Color(0xFF996A00))
+            }
             }
         }
     }
