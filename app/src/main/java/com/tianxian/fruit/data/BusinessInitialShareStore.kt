@@ -58,9 +58,10 @@ internal object BusinessInitialShareStore {
         }
         check(db.delete(TABLE,"record_id=?",arrayOf(intent.recordId))==1)
     }
-    fun cancelUnsent(db:SQLiteDatabase,sid:String) {
+    fun changeUnsealed(db:SQLiteDatabase,sid:String,book:String,sessionKey:String,enabled:Boolean):Boolean {
         check(db.inTransaction())
-        // Once sealed, an unknown server outcome must be reconciled, not discarded.
-        db.delete(TABLE,"record_id=? AND request_json IS NULL",arrayOf(sid))
+        return db.update(TABLE,ContentValues().apply { put("enabled",if(enabled) 1 else 0) },
+            "record_id=? AND book=? AND session_key=? AND request_json IS NULL",
+            arrayOf(sid,book,sessionKey))==1
     }
 }
