@@ -4640,7 +4640,8 @@ class CloudSyncManager(
         )
     }
 
-    // Read-only cross-ledger business protocol. Never calls the ordinary sync writer.
+    // Independent cross-ledger business protocol. Never calls the ordinary sync writer.
+    internal fun sharedBusinessResetDeviceId(): String = ledgerManager.deviceId
     internal fun sharedBusinessResetRequest(expected: CloudSession, method: String,
         endpoint: String, body: JSONObject? = null): JSONObject {
         fun checked(): CloudSession {
@@ -4651,7 +4652,7 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result")))
         val actual = checked()
         val result = requestJson(actual.baseUrl, method, "/api/v1/shared-business-reset" + endpoint, body, actual.token)
         checked()
