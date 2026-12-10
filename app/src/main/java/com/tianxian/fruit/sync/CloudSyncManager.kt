@@ -1614,6 +1614,7 @@ class CloudSyncManager(
             )
         }
 
+        check(conflict.tableName!="store_daily_record" || db.initialBusinessShare(conflict.recordSyncId)==null) { "初始共享上传待核对，禁止普通冲突覆盖" }
         val snapshot = db.getSyncUploadSnapshot(conflictChange)
             ?: throw IllegalStateException("本机记录已经不存在")
         val localPayload = snapshot.payload
@@ -4325,10 +4326,38 @@ class CloudSyncManager(
     ): PushBatchResult {
         check(!atomicPurchaseJournal.has(book.id)) { "原子采购回执未确认，禁止普通分表上传" }
         val changes = JSONArray()
-        val snapshots = pending.map { change ->
+        val candidates = pending.map { change ->
             db.getSyncUploadSnapshot(change)
                 ?: throw IllegalStateException("待同步记录不存在：${change.tableName}")
         }.filter { canPushChange(cloudBook, it.change) }
+        val initialIndex=candidates.indexOfFirst { s -> s.change.tableName=="store_daily_record" && db.initialBusinessShare(s.change.recordSyncId)!=null }
+        if(initialIndex==0) {
+            check(book.permission=="OWNER" && cloudBook.id==book.id && book.cloudBookId==book.id) { "初始共享账本权限变化，原请求保留" }
+            val s=candidates.first()
+            val identity=sharedBusinessSessionKey(session) ?: throw CloudApiException(401,"初始共享身份需重新核对")
+            val actual=requireSession()
+            check(sharedBusinessSessionKey(actual)==identity) { "初始共享账号已切换" }
+            val device=sharedBusinessResetDeviceId(session)
+            val intent=db.sealInitialBusinessShare(s,book.id,identity,device)
+                ?: return PushBatchResult(emptyList(),emptyList(),selectionChanged=true)
+            val request=JSONObject(requireNotNull(intent.request))
+            val expected=request.getJSONArray("changes").getJSONObject(0)
+            check(request.getJSONArray("changes").length()==1 && expected.getString("sync_id")==intent.recordId &&
+                expected.getString("table_name")=="store_daily_record" && expected.getString("operation")=="UPSERT" &&
+                request.getBoolean("initial_share_enabled")==intent.choice.enabled)
+            // An unconfirmed initial operation must NEVER fall back to ordinary push.
+            val result=requestJson(session.baseUrl,"POST","/api/v1/sync/push-visibility-v107",request,session.token) as JSONObject
+            val accepted=result.getJSONArray("accepted")
+            check(accepted.length()==1 && result.getJSONArray("conflicts").length()==0) { "初始共享回执未确认，保留原请求" }
+            val receipt=accepted.getJSONObject(0)
+            check(receipt.getString("table_name")=="store_daily_record" && receipt.getString("sync_id")==intent.recordId &&
+                receipt.getLong("row_version")==expected.getLong("row_version") && receipt.getString("status") in setOf("accepted","already_applied")) { "初始共享回执身份不一致" }
+            check(sharedBusinessSessionKey(requireSession())==identity) { "账号已切换，初始共享原请求仍保留" }
+            db.finishInitialBusinessShare(intent)
+            return PushBatchResult(intent.localIds,emptyList(),selectionChanged=candidates.size!=1)
+        }
+        // Preserve queue order. Unmarked records before a marked row may use ordinary upload.
+        val snapshots=if(initialIndex>0) candidates.take(initialIndex) else candidates
         if (snapshots.isEmpty()) return PushBatchResult(emptyList(), emptyList(), selectionChanged = true)
         // Recheck actual membership at the legacy dispatch boundary. A newly
         // complete order must be reconsidered in the atomic selection loop.
