@@ -167,7 +167,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val request = JSONObject().put("source", g.source).put("recipient", book)
             .put("grant_revision", g.revision).put("edit_revision", g.editRevision)
             .put("original_record_id", sale.id).put("row_version", sale.details.getLong("row_version"))
-            .put("day", day).put("device_id", cloud.sharedBusinessResetDeviceId())
+            .put("day", day).put("device_id", cloud.sharedBusinessResetDeviceId(session))
         val result = cloud.sharedBusinessResetRequest(session, "POST", "/edit-preview", request)
         for (k in listOf("source", "recipient", "original_record_id", "day"))
             require(result.getString(k) == request.getString(k))
@@ -177,7 +177,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         JSONObject(result.toString()).put("device_id", request.getString("device_id"))
     }
     fun submit(request: JSONObject, lookup: Boolean): JSONObject = synchronized(cache.lock) {
-        require(request.getString("recipient") == book && request.getString("device_id") == cloud.sharedBusinessResetDeviceId())
+        require(request.getString("recipient") == book && request.getString("device_id") == cloud.sharedBusinessResetDeviceId(session))
         val result = cloud.sharedBusinessResetRequest(session, "POST", if (lookup) "/edit-result" else "/edit-commit", request)
         require(result.getString("operation_id") == request.getString("operation_id"))
         if (lookup && result.getString("status") == "not_found") return@synchronized result
@@ -254,7 +254,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 try { mutex.withLock { action() } }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    error = (e as? CloudApiException)?.message?.take(160) ?: "网络异常，操作未确认，请刷新后重试"
+                    val message = (e as? CloudApiException)?.message
+                    error = if (message?.contains("Background device identity unavailable") == true)
+                        "设备身份校验失败，请重新验证云端账号"
+                    else message?.take(160) ?: "网络异常，操作未确认，请刷新后重试"
                     try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }

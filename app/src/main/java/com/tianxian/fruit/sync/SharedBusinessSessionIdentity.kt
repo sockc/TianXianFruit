@@ -18,3 +18,7 @@ internal fun sharedBusinessSessionKey(session: CloudSession): String? = runCatch
 
 internal fun sharedBusinessSessionUnexpired(session: CloudSession): Boolean =
     runCatching { (sharedBusinessClaims(session)?.getLong("exp") ?: 0L) > System.currentTimeMillis() / 1000 }.getOrDefault(false)
+
+// This is a local consistency check only, not a substitute for server signature validation.
+internal fun sharedBusinessTokenDeviceId(session: CloudSession): String? =
+    sharedBusinessClaims(session)?.optString("did")?.takeIf { it.isNotBlank() }
