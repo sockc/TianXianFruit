@@ -37,20 +37,23 @@ import java.math.BigDecimal
 import java.security.MessageDigest
 
 private data class Grant(val source: String, val recipient: String, val sourceName: String,
-    val recipientName: String, val state: String, val revision: Long)
+    val recipientName: String, val state: String, val revision: Long,
+    val editAllowed: Boolean, val editRevision: Long)
 private data class Target(val id: String, val label: String)
 private data class Sale(val id: String, val place: String, val amount: BigDecimal, val details: JSONObject)
 private data class Snapshot(val source: String, val label: String, val day: String,
     val revision: Long, val rows: List<Sale>, val omitted: Int, val raw: JSONObject)
 private data class Display(val available: Boolean = false, val online: Boolean = false,
     val grants: List<Grant> = emptyList(), val snapshots: List<Snapshot> = emptyList(),
-    val stale: Boolean = false)
+    val stale: Boolean = false, val editEnabled: Boolean = false, val serverDay: String = "",
+    val issue: String = "")
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
     Policy.uuid(o.getString("recipient_book_id")), o.optString("source_account_name", o.getString("source_name")),
     o.optString("recipient_account_name", o.getString("recipient_name")), o.getString("state"),
-    o.getLong("revision").also { require(it > 0) })
+    o.getLong("revision").also { require(it > 0) },
+    o.optBoolean("edit_allowed", false), o.optLong("edit_revision", 0L))
 private fun snapshot(o: JSONObject, book: String, source: String, day: String, revision: Long): Snapshot {
     require(o.getInt("protocol") == 1 && o.getBoolean("complete") &&
         o.getBoolean("read_only") && !o.getBoolean("settlement_eligible"))
@@ -117,11 +120,11 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
     fun refresh(day: String): Display = synchronized(cache.lock) { refreshLocked(day) }
     private fun refreshLocked(day: String): Display {
-        if (!stillSignedIn()) return Display()
+        if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
         val response = try { get("/grants?book=$book") }
         catch (e: Exception) {
-            if (denied(e) || !stillSignedIn()) { cache.clear(); return Display() }
-            return cached(day)
+            if (denied(e) || !stillSignedIn()) { cache.clear(); return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
+            return cached(day).copy(issue = "网络异常，请重试")
         }
         val grants: List<Grant>
         val serverDay: String
@@ -130,7 +133,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             require(grants.all { it.source == book || it.recipient == book })
             serverDay = Policy.day(response.getString("business_day"))
         } catch (e: Exception) {
-            return cached(day)
+            return cached(day).copy(issue = "服务器共享响应异常")
         }
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         cache.prune(active.mapValues { it.value.revision })
@@ -151,7 +154,39 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if (!stillSignedIn()) return Display()
         val rows = cache.list(day).filter { Policy.canDisplay(it.revision, active[it.source]?.revision) }
             .map { it.copy(label = active.getValue(it.source).sourceName) }
-        return Display(true, true, grants, rows, stale)
+        return Display(true, true, grants, rows, stale, response.optBoolean("edit_enabled", false), serverDay)
+    }
+    fun consent(g: Grant, allow: Boolean) = synchronized(cache.lock) {
+        require(g.source == book && g.state == "ACTIVE")
+        cloud.sharedBusinessResetRequest(session, "POST", "/edit-consent", JSONObject()
+            .put("source", g.source).put("recipient", g.recipient).put("expected_revision", g.revision)
+            .put("expected_edit_revision", g.editRevision).put("allow_edit", allow))
+    }
+    fun preview(g: Grant, sale: Sale, day: String): JSONObject = synchronized(cache.lock) {
+        require(g.recipient == book && g.editAllowed && g.editRevision > 0 && day == Policy.today())
+        val request = JSONObject().put("source", g.source).put("recipient", book)
+            .put("grant_revision", g.revision).put("edit_revision", g.editRevision)
+            .put("original_record_id", sale.id).put("row_version", sale.details.getLong("row_version"))
+            .put("day", day).put("device_id", cloud.sharedBusinessResetDeviceId())
+        val result = cloud.sharedBusinessResetRequest(session, "POST", "/edit-preview", request)
+        for (k in listOf("source", "recipient", "original_record_id", "day"))
+            require(result.getString(k) == request.getString(k))
+        for (k in listOf("grant_revision", "edit_revision", "row_version"))
+            require(result.getLong(k) == request.getLong(k))
+        require(result.getString("proof").matches(Regex("[0-9a-f]{64}")))
+        JSONObject(result.toString()).put("device_id", request.getString("device_id"))
+    }
+    fun submit(request: JSONObject, lookup: Boolean): JSONObject = synchronized(cache.lock) {
+        require(request.getString("recipient") == book && request.getString("device_id") == cloud.sharedBusinessResetDeviceId())
+        val result = cloud.sharedBusinessResetRequest(session, "POST", if (lookup) "/edit-result" else "/edit-commit", request)
+        require(result.getString("operation_id") == request.getString("operation_id"))
+        if (lookup && result.getString("status") == "not_found") return@synchronized result
+        require(result.getString("status") in setOf("committed", "already_committed") &&
+            result.getBoolean("shared_business_reset_edit_v2"))
+        for (k in listOf("source", "recipient", "original_record_id", "day"))
+            require(result.getString(k) == request.getString(k))
+        require(result.getLong("row_version") == request.getLong("row_version") + 1)
+        result
     }
     fun targets(): List<Target> = get("/targets?book=$book").getJSONArray("targets").objects()
         .map { Target(Policy.uuid(it.getString("book_id")), it.getString("account_name") + " · " + it.getString("book_name")) }
@@ -167,13 +202,15 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String): @Composable () -> Unit {
-    val session = cloud.session() ?: return {}
-    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) return {}
-    val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull() ?: return {}
-    if (runCatching { Policy.day(selectedDay) }.isFailure) return {}
+    val session = cloud.session() ?: return { SharedBusinessUnavailable("请先登录云端账号") }
+    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
+        return { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
+    val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
+        ?: return { SharedBusinessUnavailable("云端账本身份异常") }
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return { SharedBusinessUnavailable("营业日期异常") }
     val context = LocalContext.current
     val owner = context as? LifecycleOwner
-    val identity = (sharedBusinessSessionKey(session) ?: return {}) + "\n" + bookId
+    val identity = (sharedBusinessSessionKey(session) ?: return { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
     return key(identity, selectedDay) {
         val client = remember(identity) { ResetClient(cloud, session, bookId,
             SnapshotCache(context.applicationContext, identity, bookId)) }
@@ -185,8 +222,19 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
         var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
+        val journal = remember(identity) { SharedBusinessEditJournal(context.applicationContext, identity) }
+        var edit by remember { mutableStateOf<JSONObject?>(null) }
+        var pendingEdit by remember { mutableStateOf<JSONObject?>(null) }
+        var journalReady by remember { mutableStateOf(false) }
+        var journalError by remember { mutableStateOf("") }
+        var editNote by remember { mutableStateOf("") }
+        var rejected by remember { mutableStateOf(false) }
         var collapsed by remember { mutableStateOf(emptySet<String>()) }
         LaunchedEffect(client, selectedDay) {
+            try {
+                pendingEdit = withContext(Dispatchers.IO) { journal.read() }
+                journalReady = true
+            } catch (e: Exception) { journalError = "未确认操作日志无法读取，请勿重复提交" }
             display = withContext(Dispatchers.IO) { client.cached(selectedDay) }
             while (true) {
                 if (owner == null || owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -205,8 +253,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             scope.launch {
                 try { mutex.withLock { action() } }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
-                    error = "操作未确认，请刷新授权后重试"
+                catch (e: Exception) {
+                    error = (e as? CloudApiException)?.message?.take(160) ?: "网络异常，操作未确认，请刷新后重试"
                     try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }
@@ -217,8 +265,37 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             withContext(Dispatchers.IO) { client.change(source, recipient, revision, action) }
             display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
         }
+        fun saveEdit(request: JSONObject) = perform {
+            withContext(Dispatchers.IO) { journal.save(request) }
+            pendingEdit = request
+            edit = null
+            rejected = false
+            try {
+                withContext(Dispatchers.IO) { client.submit(request, false) }
+                withContext(Dispatchers.IO) { journal.clear() }
+                pendingEdit = null
+                editNote = "修改成功，正在刷新来源记录"
+                display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+            } catch (e: CloudApiException) {
+                rejected = e.statusCode in setOf(409, 422)
+                throw e
+            }
+        }
+        fun recoverEdit(retry: Boolean) = perform {
+            val request = pendingEdit ?: return@perform
+            val result = withContext(Dispatchers.IO) { client.submit(request, true) }
+            if (result.getString("status") == "not_found") {
+                if (!retry) { editNote = "服务端尚无确认结果；可以重试原请求，不会创建第二笔"; return@perform }
+                try { withContext(Dispatchers.IO) { client.submit(request, false) } }
+                catch (e: CloudApiException) { rejected = e.statusCode in setOf(409,422); throw e }
+            }
+            withContext(Dispatchers.IO) { journal.clear() }
+            pendingEdit = null
+            rejected = false
+            editNote = "原修改已确认"
+            display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+        }
         val render: @Composable () -> Unit = render@{
-        if (!display.available) return@render
         Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -231,6 +308,26 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         perform { targets = withContext(Dispatchers.IO) { client.targets() } }
                     }) { Text("管理") }
                 }
+                if (display.issue.isNotBlank()) Text(display.issue, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error)
+                if (!display.available && display.issue.isBlank()) Text("正在检查共享营业授权…", style = MaterialTheme.typography.labelSmall)
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
+                if (editNote.isNotBlank()) Text(editNote, style = MaterialTheme.typography.labelSmall)
+                if (pendingEdit != null) {
+                    Text("有一笔未确认的共享修改", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(enabled = !busy, onClick = { recoverEdit(false) }) { Text("核对结果") }
+                        TextButton(enabled = !busy, onClick = { recoverEdit(true) }) { Text("重试原请求") }
+                        if (rejected) TextButton(enabled = !busy, onClick = { perform {
+                            val request = pendingEdit ?: return@perform
+                            val r = withContext(Dispatchers.IO) { client.submit(request, true) }
+                            require(r.getString("status") == "not_found")
+                            withContext(Dispatchers.IO) { journal.clear() }
+                            pendingEdit = null; rejected = false; editNote = "原请求已被拒绝，请重新打开记录"
+                        } }) { Text("结束失败操作") }
+                    }
+                }
                 val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
                 if (pending > 0) Text("有 $pending 个待接受邀请", style = MaterialTheme.typography.labelSmall)
                 if (display.snapshots.isEmpty()) Text("暂无共享营业记录", style = MaterialTheme.typography.bodySmall)
@@ -239,13 +336,14 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Row(Modifier.fillMaxWidth().clickable {
                         collapsed = if (s.source in collapsed) collapsed - s.source else collapsed + s.source
                     }, verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.label + " · " + s.rows.size + "笔", modifier = Modifier.weight(1f),
+                        val canEdit = display.editEnabled && display.grants.any { it.source == s.source && it.recipient == bookId && it.editAllowed }
+                        Text(s.label + " · " + s.rows.size + "笔" + if (canEdit) " · 可修改" else "", modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.Medium)
                         Text(total.setScale(2).toPlainString(), color = MaterialTheme.colorScheme.primary)
                         Text(if (s.source in collapsed) "  ▾" else "  ▴")
                     }
                     if (s.source !in collapsed) s.rows.forEach { sale ->
-                        Row(Modifier.fillMaxWidth().clickable { detail = s.source to sale.id }.padding(vertical = 5.dp),
+                        Row(Modifier.fillMaxWidth().clickable { error = ""; detail = s.source to sale.id }.padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(sale.place, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             Text(sale.amount.toPlainString(), color = MaterialTheme.colorScheme.primary)
@@ -255,7 +353,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     if (s.omitted > 0) Text("${s.omitted} 笔来源异常未显示，金额不完整",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
-                Text("仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
+                Text(if (display.editEnabled) "修改来源原记录 · 不参与本人营业、统计或结算" else "仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
             }
         }
         detail?.let { (source, saleId) ->
@@ -270,11 +368,24 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Text("日期：$selectedDay")
                     Text("位置：${current.place}")
                     Text("营业额：${current.amount.toPlainString()}")
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     listOf("wechat_income" to "微信", "alipay_income" to "支付宝", "cash_income" to "现金", "expense" to "开销")
                         .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
                             Text("$name：${current.details.getString(k)}") }
                 } },
-                confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
+                confirmButton = {
+                    val g = display.grants.firstOrNull { it.source == source && it.recipient == bookId && it.state == "ACTIVE" }
+                    if (display.editEnabled && g?.editAllowed == true && selectedDay == display.serverDay &&
+                        display.online && !display.stale && journalReady && pendingEdit == null) {
+                        TextButton(enabled = !busy, onClick = { perform {
+                            val loaded = withContext(Dispatchers.IO) { client.preview(g,current,selectedDay) }
+                            detail = null; edit = loaded
+                        } }) { Text("修改原记录") }
+                    } else TextButton(onClick = { detail = null }) { Text("关闭") }
+                }, dismissButton = { if (display.editEnabled) TextButton(onClick = { detail = null }) { Text("关闭") } })
+        }
+        edit?.let { data ->
+            SharedBusinessEditDialog(data, busy, error, onClose = { edit = null }, onSave = ::saveEdit)
         }
         if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
             title = { Text("营业共享管理") },
@@ -288,7 +399,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         if (g.state == "INVITED") {
                             TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
                             TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"DECLINE") }) { Text("拒绝") }
-                        } else TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
+                        } else {
+                            Text(if (g.editAllowed) "可修改" else "仅查看", style = MaterialTheme.typography.labelSmall)
+                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
+                        }
                     }
                 }
                 Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
@@ -302,6 +416,15 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             else -> TextButton(enabled = display.online && !busy,
                                 onClick = { change(bookId,t.id,g?.revision ?: 0L,"INVITE") }) { Text("邀请") }
                         }
+                    }
+                    if (g?.state == "ACTIVE" && display.editEnabled) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("允许对方修改我的营业", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = g.editAllowed, enabled = display.online && !busy, onCheckedChange = { allow ->
+                            perform {
+                                withContext(Dispatchers.IO) { client.consent(g,allow) }
+                                display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                            }
+                        })
                     }
                 }
                 Text("仅同步当天；单向授权，不自动反向共享。", style = MaterialTheme.typography.labelSmall)

@@ -1,0 +1,20 @@
+"""Shared business edit stays out of ordinary ledger/settlement."""
+from pathlib import Path
+import unittest
+R=Path(__file__).resolve().parents[1]
+B=R/"app/src/main/java/com/tianxian/fruit"
+UI=(B/"ui/SharedBusinessResetUi.kt").read_text()
+EDIT=(B/"ui/SharedBusinessEditDialog.kt").read_text()
+class SharedEditTest(unittest.TestCase):
+    def test_explicit_consent_and_exact_proof(self):
+        for x in ('/edit-consent','expected_edit_revision','/edit-preview','/edit-commit','/edit-result'):
+            self.assertIn(x,UI)
+        self.assertIn('g.editAllowed',UI)
+        self.assertIn('journal.save(request)',UI)
+        self.assertIn('client.submit(request, true)',UI)
+        self.assertIn('request.getLong("row_version") + 1',UI)
+        self.assertNotIn('import com.tianxian.fruit.data',EDIT)
+        self.assertIn('context.noBackupFilesDir',EDIT)
+    def test_visible_failure(self):
+        self.assertNotIn('if (!display.available) return@render',UI)
+        self.assertIn('服务器共享营业未开启或账本未授权',UI)
