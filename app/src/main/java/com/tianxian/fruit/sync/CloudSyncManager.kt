@@ -4661,7 +4661,7 @@ class CloudSyncManager(
                 throw CloudApiException(401, "账号已切换")
             return actual
         }
-        require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
+        require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot")) ||
             (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")))
         val actual = checked()
         if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")) {
