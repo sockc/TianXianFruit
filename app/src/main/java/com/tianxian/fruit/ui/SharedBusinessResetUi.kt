@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -399,7 +400,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit,
     val ownVisibility:Visibility.OwnState?=null, val visibilityEnabled:Boolean=false,
     val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Unit={_,_->},
-    val visibilityIntents:List<VisibilityIntent> = emptyList(),val initialVisibilityEnabled:Boolean=false)
+    val visibilityIntents:List<VisibilityIntent> = emptyList(),val initialVisibilityEnabled:Boolean=false,
+    val visibilityOnline:Boolean=false)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -437,6 +439,26 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var nightListed by remember { mutableStateOf(false) }
         var nightTarget by remember { mutableStateOf<NightOption?>(null) }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
+        // Network requests can stall. Expire the visible leased snapshots independently of the polling job.
+        LaunchedEffect(client, selectedDay, identity) {
+            while(true) {
+                delay(10_000)
+                val activeSession=cloud.session()
+                if(activeSession==null || sharedBusinessSessionKey(activeSession)!=sharedBusinessSessionKey(session) ||
+                    !sharedBusinessSessionUnexpired(activeSession)) {
+                    display=Display(issue="登录状态已变化，请重新核对共享")
+                    detail=null
+                } else {
+                    val visible=display.snapshots.filter { snapshotFresh(it,900) }
+                    if(visible.size!=display.snapshots.size) {
+                        display=display.copy(snapshots=visible,stale=true,online=false,
+                            issue="共享缓存已过期，请联网核对")
+                        if(detail?.let { d -> visible.none { s -> s.source==d.first && s.rows.any { it.id==d.second } } }==true)
+                            detail=null
+                    }
+                }
+            }
+        }
         LaunchedEffect(client, selectedDay) {
             try {
                 pendingEdit = withContext(Dispatchers.IO) { journal.read() }
@@ -829,7 +851,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 val row=own?.records?.firstOrNull { it.recordId==id }
                 if(own!=null && row!=null && !busy && display.visibilityIntents.none { it.record==id && it.day==own.day })
                     enqueueVisibility(VisibilityIntent(bookId,own.day,id,enabled,row.revision))
-            }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled)
+            }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled,
+            visibilityOnline=display.online && !display.stale && display.ownVisibility!=null)
     }
 }
 
@@ -839,7 +862,8 @@ internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,pend
     Row(verticalAlignment=Alignment.CenterVertically) {
         Text(pendingLabel.ifBlank { "共享" },style=MaterialTheme.typography.labelSmall,
             color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant)
-        Switch(checked=checked,onCheckedChange=onChange,enabled=enabled)
+        Switch(checked=checked,onCheckedChange=onChange,enabled=enabled,
+            modifier=Modifier.width(44.dp).height(40.dp).graphicsLayer { scaleX=0.78f;scaleY=0.78f })
     }
 }
 
