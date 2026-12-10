@@ -84,7 +84,8 @@ internal object SharedBusinessOwnEditorV108 {
         require(ids.distinct().size==ids.size)
         val o=raw.getJSONObject("reference_edit_ordinary")
         val ordinary=o.keys().asSequence().associateWith { id -> o.getLong(id).also { require(id.isNotBlank() && id.length<=80 && it>0) } }
-        require(ids.none { it in ordinary })
+        // A stale event and its exact ordinary restoration may share a page.
+        // Preserve the fence until the client verifies the ordinary row.
         return Fences(ids.toSet(),ordinary)
     }
 }
