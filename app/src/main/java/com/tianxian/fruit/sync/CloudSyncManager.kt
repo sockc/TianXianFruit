@@ -527,6 +527,9 @@ class CloudSyncManager(
             .remove(KEY_SYSTEM_ROLE)
             .remove("shared_import_login_epoch_v212")
             .apply()
+        // Received share caches are disposable. Never remove durable pending-write journals on logout.
+        runCatching { java.io.File(appContext.noBackupFilesDir,"shared-business-v107-visibility").deleteRecursively() }
+        runCatching { java.io.File(appContext.noBackupFilesDir,"shared-business-v2").deleteRecursively() }
     }
 
     fun verifyLogin(): CloudSession {
