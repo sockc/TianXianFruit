@@ -17,6 +17,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.math.BigDecimal
+import java.time.LocalDate
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import com.tianxian.fruit.sync.SharedBusinessOvernightPolicy
 
 /** Exact request journal, separate from all book and snapshot data. Never stores credentials. */
@@ -252,7 +256,7 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                 key(c.id) {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAF9)),
                         modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.Bottom) {
                                 CompactReadOnlyField("收款人", c.name, Modifier.weight(1.25f))
                                 InlineMoneyField("微信",c.wechat,Modifier.weight(1f),unlocked) { draft.collectors[i] = draft.collectors[i].copy(wechat=it) }
@@ -261,21 +265,16 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                             }
                             val morning=draft.overnight[c.id]
                             if (morning!=null) {
-                                SharedMorningFields("当日凌晨",morning.previous,unlocked)
-                                SharedMorningFields("次日凌晨",morning.following,unlocked)
-                                val net=draft.net(c)
-                                Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.Bottom) {
-                                    Text("调整后",modifier=Modifier.weight(1.25f),style=MaterialTheme.typography.labelSmall,color=InlineBlue)
-                                    sharedChannels.indices.forEach { j ->
-                                        CompactReadOnlyField(listOf("微信","支付宝","现金")[j],inlineMoney(net?.get(j)),Modifier.weight(1f))
-                                    }
+                                SharedCompactOvernightRows(morning,data.getString("day"),unlocked)
+                            } else {
+                                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),
+                                    verticalAlignment=Alignment.CenterVertically) {
+                                    Text("凌晨收款",Modifier.weight(1.25f),fontSize=9.sp,color=Color.Gray,maxLines=1)
+                                    repeat(3) { Column(Modifier.weight(1f)) { OvernightAmountNumber(null,false) {} } }
                                 }
-                                Text("原自然日收款 - 已确认扣减的当日凌晨 + 次日凌晨；留空表示未登记，0表示已确认无收款。",
-                                    style=MaterialTheme.typography.labelSmall,color=InlineBlue)
-                            } else if (data.optBoolean("linked")) Text("凌晨收款：当前服务端仅支持自动核对，暂不能单独修改",
-                                style = MaterialTheme.typography.labelSmall, color = InlineBlue)
-                            else Text("原记录缺少可核实的自然日来源，凌晨修改暂不可用",
-                                style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("原记录未提供可信自然日来源，凌晨金额暂不可修改。",
+                                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -333,13 +332,53 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
     else CompactReadOnlyField(label,value,modifier)
 }
 
-@Composable private fun SharedMorningFields(label:String,draft:SharedMorningDraft,unlocked:Boolean) {
-    Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.Bottom) {
-        Text(label,modifier=Modifier.weight(1.25f),style=MaterialTheme.typography.labelSmall,color=InlineBlue)
-        listOf("微信","支付宝","现金").forEachIndexed { i,channel ->
-            InlineMoneyField(channel,draft.values[i],Modifier.weight(1f),unlocked && draft.editable) { draft.values[i]=it }
+
+/** Shared amounts use the same local visual controls, never the local draft store. */
+@Composable private fun SharedCompactOvernightRows(morning:SharedOvernightDraft, day:String, unlocked:Boolean) {
+    val nextDay=LocalDate.parse(day).plusDays(1)
+    val today=LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+    val canEdit=unlocked && morning.following.editable && !nextDay.isAfter(today)
+    var selected by remember(morning) { mutableIntStateOf(-1) }
+    var input by remember(morning) { mutableStateOf("") }
+    var error by remember(morning) { mutableStateOf("") }
+    if (morning.previous.values.any { (it.toDoubleOrNull() ?: 0.0)>0.005 }) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text("昨日凌晨",Modifier.weight(1.25f),fontSize=9.sp,color=Color.DarkGray,maxLines=1)
+            repeat(3) { i -> Column(Modifier.weight(1f)) {
+                // The current V106 preview binds source deduction flags.
+                // Do not allow toggles until the server accepts flag changes.
+                OvernightYesterdayNumber(morning.previous.values[i].toDoubleOrNull(),
+                    morning.flags[i],enabled=false,onToggle={})
+            } }
         }
     }
-    if (!draft.editable) Text(draft.reason.ifBlank { "该凌晨来源暂不可修改" },
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Text("凌晨收款",Modifier.weight(1.25f),fontSize=9.sp,color=Color.Gray,maxLines=1)
+        repeat(3) { i -> Column(Modifier.weight(1f)) {
+            OvernightAmountNumber(morning.following.values[i].toDoubleOrNull(),canEdit) {
+                selected=i;input=morning.following.values[i];error=""
+            }
+        } }
+    }
+    if (selected>=0 && unlocked) {
+        val index=selected
+        AlertDialog(onDismissRequest={selected=-1},
+            title={Text("修改凌晨${listOf("微信","支付宝","现金")[index]}收款")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("$nextDay 凌晨收款，归属 $day 营业；0表示已确认没有收款，留空表示未登记。",
+                    style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(input,{input=it},singleLine=true,label={Text("凌晨金额（元）")},
+                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+            }},
+            confirmButton={TextButton(enabled=canEdit,onClick={
+                if (!validMoney(input)) error="金额格式不正确"
+                else { morning.following.values[index]=input;selected=-1 }
+            }) { Text("保存") }},
+            dismissButton={TextButton(onClick={selected=-1}) { Text("取消") }})
+    }
+    if (!morning.following.editable) Text(morning.following.reason.ifBlank { "该凌晨来源暂不可修改" },
         style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
 }

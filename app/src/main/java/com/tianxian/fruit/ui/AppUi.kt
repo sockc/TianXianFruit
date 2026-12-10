@@ -12301,11 +12301,11 @@ private fun SessionScreen(
                                 Color.DarkGray,
                             maxLines = 2
                         )
-                        if (editingRecordId == record.id) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (editingRecordId == record.id) {
                                 Text(
                                     "正在原地编辑",
                                     style = MaterialTheme.typography.labelSmall,
@@ -12323,7 +12323,21 @@ private fun SessionScreen(
                                         }
                                     }
                                 )
-                            }
+                                Spacer(Modifier.width(12.dp))
+                            } else Spacer(Modifier.weight(1f))
+                            Text(
+                                "删除",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
+                                modifier = Modifier.clickable(enabled = !sharedEditGate.busy) {
+                                    onRequestLeave {
+                                        protectHistoricalAction(
+                                            record.date,
+                                            "删除 ${record.date} · ${record.storeName} 营业记录"
+                                        ) { deleteRecord = record }
+                                    }
+                                }.padding(horizontal = 6.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
@@ -12696,12 +12710,21 @@ private fun SessionScreen(
         }
 
         item {
-            Button(
-                onClick = { saveBusinessEdits() },
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-                contentPadding = PaddingValues(vertical = 5.dp)
-            ) {
-                Text(if (editingRecordId == null) "保存营业记录" else "保存修改")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (editingRecordId != null || newBusinessFormExpanded || implicitLocalDraftHasInput) {
+                    OutlinedButton(
+                        onClick = { onRequestLeave { discardBusinessEdits() } },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) { Text("取消编辑") }
+                }
+                Button(
+                    onClick = { saveBusinessEdits() },
+                    modifier = Modifier.weight(2f).height(44.dp),
+                    contentPadding = PaddingValues(vertical = 5.dp)
+                ) {
+                    Text(if (editingRecordId == null) "保存营业记录" else "保存修改")
+                }
             }
 
             if (message.isNotBlank()) {
@@ -13282,15 +13305,15 @@ private fun ReceiptSplitDraftRow(
                         color=Color.DarkGray,maxLines=1)
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("WECHAT"),
-                            overnightState?.deductWechat==true,onWechatToggle)
+                            overnightState?.deductWechat==true,onToggle=onWechatToggle)
                     }
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("ALIPAY"),
-                            overnightState?.deductAlipay==true,onAlipayToggle)
+                            overnightState?.deductAlipay==true,onToggle=onAlipayToggle)
                     }
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("CASH"),
-                            overnightState?.deductCash==true,onCashToggle)
+                            overnightState?.deductCash==true,onToggle=onCashToggle)
                     }
                 }
             }

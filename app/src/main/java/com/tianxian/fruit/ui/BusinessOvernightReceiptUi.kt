@@ -311,18 +311,12 @@ internal fun OvernightInlineNumber(
     var open by remember(date,storeId,partnerId,channel) { mutableStateOf(false) }
     var input by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
     var error by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
-    Text(displayOvernight(amount),
-        modifier=Modifier.fillMaxWidth()
-            .clickable(enabled=partnerId!=null) {
-                error=""
-                input=amount?.let { if(it==0.0) "0" else
-                    String.format(Locale.US,"%.2f",it) }.orEmpty()
-                open=true
-            }.padding(top=2.dp,bottom=2.dp),
-        fontSize=10.sp,
-        color=if(amount==null) Color.Gray else Color(0xFF0A9566),
-        textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-        maxLines=1)
+    OvernightAmountNumber(amount,partnerId!=null) {
+        error=""
+        input=amount?.let { if(it==0.0) "0" else
+            String.format(Locale.US,"%.2f",it) }.orEmpty()
+        open=true
+    }
     if(open && morning!=null && partnerId!=null) {
         AlertDialog(
             onDismissRequest={open=false},
@@ -374,13 +368,14 @@ internal fun OvernightInlineNumber(
 internal fun OvernightYesterdayNumber(
     amount: Double?,
     deducted: Boolean,
+    enabled: Boolean = true,
     onToggle: () -> Unit
 ) {
     val show=amount!=null && amount>0.005
     Text(
         text=if(show) displayOvernight(amount) else "－",
         modifier=Modifier.fillMaxWidth()
-            .clickable(enabled=show,onClick=onToggle)
+            .clickable(enabled=show && enabled,onClick=onToggle)
             .padding(vertical=2.dp),
         color=when {
             !show -> Color.Gray
@@ -392,4 +387,14 @@ internal fun OvernightYesterdayNumber(
         fontWeight=if(show) FontWeight.SemiBold else FontWeight.Normal,
         maxLines=1
     )
+}
+
+/** Pure presentation: local and shared editors use the exact same small number. */
+@Composable
+internal fun OvernightAmountNumber(amount:Double?,enabled:Boolean,onClick:()->Unit) {
+    Text(displayOvernight(amount),
+        modifier=Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onClick)
+            .padding(top=2.dp,bottom=2.dp),
+        fontSize=10.sp,color=if(amount==null) Color.Gray else Color(0xFF0A9566),
+        textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=1)
 }
