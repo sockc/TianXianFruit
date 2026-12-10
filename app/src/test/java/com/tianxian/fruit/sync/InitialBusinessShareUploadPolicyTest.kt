@@ -50,6 +50,11 @@ class InitialBusinessShareUploadPolicyTest {
         assertFalse(matches(JSONObject(same.toString()).put("unknown",true)))
     }
 
+    @Test fun receiptWithMultipleAcceptedRowsIsNotConfirmation() {
+        val response=receipt()
+        response.getJSONArray("accepted").put(JSONObject(response.getJSONArray("accepted").getJSONObject(0).toString()))
+        assertFalse(policy.exactReceipt(request(true),response))
+    }
     @Test fun exactReceiptOrKeepSealedOperation() {
         val req=request(false)
         assertTrue(policy.exactReceipt(req,receipt()))
