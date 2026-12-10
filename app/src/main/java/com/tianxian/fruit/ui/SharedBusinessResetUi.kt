@@ -488,13 +488,20 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         Text("共享小计 ${sharedMoney(total)}", color = SharedBlue,
                             style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                     }
+                    val canNightEdit = !isCurrent && display.historyEnabled && display.nightEnabled && display.editEnabled &&
+                        display.online && !display.stale && display.serverDay==Policy.today() &&
+                        selectedDay==java.time.LocalDate.parse(display.serverDay).minusDays(1).toString()
                     s.rows.forEach { sale ->
                         key(s.source, sale.id) {
                             val editing = gate.target == (s.source to sale.id)
                             val g = display.grants.firstOrNull { it.source == s.source && it.recipient == bookId && it.state == "ACTIVE" }
-                            SharedBusinessRecordCard(sale, s.label, canEdit, display.stale || !display.online, editing) {
+                            val historicalNight = if(canNightEdit && g?.editAllowed==true)
+                                NightOption(g,selectedDay,sale.id,sale.details.getLong("row_version"),sale.place) else null
+                            val permittedMode=canEdit || historicalNight!=null
+                            SharedBusinessRecordCard(sale, s.label, permittedMode, display.stale || !display.online, editing) {
                                 error = ""
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
+                                else if(historicalNight!=null && journalReady && pendingEdit==null && !busy) openNight(historicalNight)
                                 else if (!editing && !gate.active && !busy) detail = s.source to sale.id
                             }
                             if (editing) {
@@ -508,7 +515,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                             color = if (gate.error.isNotBlank()) MaterialTheme.colorScheme.error else SharedBlue,
                                             style = MaterialTheme.typography.bodySmall)
                                         Row {
-                                            if (!busy && canEdit && g != null) TextButton(onClick={refreshEditor(g,sale)}) { Text("重试") }
+                                            if (!busy && permittedMode && g != null) TextButton(onClick={
+                                                if(gate.overnightOnly) historicalNight?.let { refreshNight(it) } else refreshEditor(g,sale)
+                                            }) { Text("重试") }
                                             TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("取消编辑") }
                                         }
                                     } else if (display.online && (g == null || !g.editAllowed || !display.editEnabled)) {
@@ -516,7 +525,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                         TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
                                     } else {
                                         val sameVersion = draft.data.getLong("row_version") == sale.details.getLong("row_version")
-                                        val permitted = canEdit && g != null && sameVersion &&
+                                        val permitted = (if(gate.overnightOnly) historicalNight!=null else canEdit) && g != null && sameVersion &&
                                             draft.data.getLong("grant_revision") == g.revision &&
                                             draft.data.getLong("edit_revision") == g.editRevision
                                         val note = gate.error.ifBlank {
@@ -526,7 +535,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                         }
                                         SharedBusinessInlineEditor(draft,s.label,busy,permitted && journalReady && pendingEdit == null,
                                             gate.needsRefresh,note,pendingEdit != null,
-                                            onRefresh={ if (g != null && canEdit) refreshEditor(g,sale) },
+                                            onRefresh={ if(gate.overnightOnly) historicalNight?.let { refreshNight(it) }
+                                                else if(g != null && canEdit) refreshEditor(g,sale) },
                                             onClose={gate.close();error=""},
                                             onSave=::saveEdit)
                                     }
@@ -554,7 +564,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         }
                     }
                 }
-                if (isCurrent && gate.active && gate.overnightOnly) {
+                if (isCurrent && !display.historyEnabled && gate.active && gate.overnightOnly) {
                     val option=nightTarget
                     if (option!=null && gate.target==(option.grant.source to option.record)) {
                         editorRendered=true
@@ -679,6 +689,16 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                 }
             })
+    }
+}
+
+/** Independent click target inside the owner's business card; never edits amounts. */
+@Composable
+internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit) {
+    Row(verticalAlignment=Alignment.CenterVertically) {
+        Text("共享",style=MaterialTheme.typography.labelSmall,
+            color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant)
+        Switch(checked=checked,onCheckedChange=onChange,enabled=enabled)
     }
 }
 
