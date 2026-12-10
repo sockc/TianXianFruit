@@ -11696,9 +11696,8 @@ private fun SessionScreen(
         }
         val sid=referenceId(r)
         val session=cloudSyncManager.session()
-        if(sid==null || session==null || sharedSessionKey==null || r.date!=date ||
-            r.date!=BusinessDayClock.currentDay() || currentBook.permission!="OWNER") {
-            message="引用营业受保护，仅当前营业日的账本所有者可联网编辑本人部分"
+        if(sid==null || session==null || sharedSessionKey==null || currentBook.permission!="OWNER") {
+            message="引用营业受保护，请账本所有者联网核对本人部分"
             isError=true
             return
         }
@@ -11718,6 +11717,7 @@ private fun SessionScreen(
                     referencePreview=null;referenceOriginal=null
                     loadRecordLocal(r)
                 } else {
+                    check(r.date==date && r.date==BusinessDayClock.currentDay()) {"历史引用营业受保护，不能自动改写"}
                     val byStable=db.getCustomerCollectorPartnerIds()
                     fun partner(stable:String):PartnerOption {
                         val id=byStable[stable] ?: error("收款人资料尚未同步")
@@ -11874,7 +11874,8 @@ private fun SessionScreen(
     }
 
     fun saveBusinessEdits(): Boolean {
-        if (sharedEditGate.active || referenceBusy) return false
+        if (sharedEditGate.active) return false
+        if (referenceBusy) return false
         val ownProof=referencePreview
         if(ownProof!=null) {
             val original=referenceOriginal ?: return false
