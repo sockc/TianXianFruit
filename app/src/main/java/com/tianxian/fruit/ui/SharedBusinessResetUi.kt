@@ -27,6 +27,7 @@ import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
 import com.tianxian.fruit.sync.SharedBusinessVisibilityPolicy as Visibility
 import com.tianxian.fruit.sync.VisibilityIntent
+import com.tianxian.fruit.sync.SharedBusinessHistoryDelta
 import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
@@ -134,6 +135,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal) {
     private var lastOwn:Visibility.OwnState?=null
     private var prefetchCursor=0
+    private var deltaEnabled=false
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
@@ -157,6 +159,17 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if(!stillSignedIn()) Display() else display.copy(visibilityIntents=visibilityJournal.read(),visibilityQueueError="")
     } catch(e:Exception) { display.copy(visibilityIntents=emptyList(),visibilityQueueError="共享开关待同步日志无法读取，禁止新操作") }
     private fun readOwn(day:String)=Visibility.ownState(get("/visibility?book=$book&day=$day"),book,day)
+    private fun fetchHistory(g:Grant,day:String):Snapshot {
+        if(!deltaEnabled) return snapshot(get("/history-snapshot?source=${g.source}&recipient=$book&day=$day&grant_revision=${g.revision}"),book,g.source,day,g.revision)
+        val base=cache.list(day).firstOrNull { it.source==g.source && it.revision==g.revision }?.raw
+        val known=runCatching { SharedBusinessHistoryDelta.known(base) }.getOrNull()
+        val usableBase=if(known==null) null else base
+        val request=JSONObject().put("source",g.source).put("recipient",book).put("day",day)
+            .put("grant_revision",g.revision).put("known",known ?: JSONArray())
+        val delta=cloud.sharedBusinessResetRequest(session,"POST","/history-delta",request)
+        val full=SharedBusinessHistoryDelta.apply(usableBase,delta)
+        return snapshot(full,book,g.source,day,g.revision)
+    }
     private fun flushVisibility() {
         val intents=try { visibilityJournal.read() } catch(e:Exception) { return }
         for(intent in intents.filter { it.error.isEmpty() }) {
@@ -199,8 +212,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         prefetchCursor=(candidates.indexOf(next)+1)%candidates.size
         val (g,day)=next
         try {
-            val raw=get("/history-snapshot?source=${g.source}&recipient=$book&day=$day&grant_revision=${g.revision}")
-            val s=snapshot(raw,book,g.source,day,g.revision)
+            val s=fetchHistory(g,day)
             if(stillSignedIn()) cache.store(s) else cache.clear()
         } catch(e:CloudApiException) {
             if(e.statusCode==401 || e.statusCode==403 || e.statusCode==503) cache.clear()
@@ -230,6 +242,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         }
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         val history = clock0500 && response.optBoolean("history_enabled",false) && response.optBoolean("visibility_enabled",false)
+        deltaEnabled=history && response.optBoolean("history_delta_enabled",false)
         val current = Policy.shouldPull(day, serverDay) && day == BusinessDayClock.currentDay()
         fun authorized(g:Grant,d:String)=if(history) Visibility.mayPull(d,serverDay,g.state=="ACTIVE",g.periods) else current && d==day
         cache.prune(active.mapValues { it.value.revision })
@@ -239,9 +252,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val rows=mutableListOf<Snapshot>()
         for (g in active.values.filter { authorized(it,day) }) {
             try {
-                val o=if(history) get("/history-snapshot?source=${g.source}&recipient=$book&day=$day&grant_revision=${g.revision}")
-                    else get("/today?source=${g.source}&recipient=$book" + if(clock0500) "&day_clock=0500" else "")
-                val s=snapshot(o,book,g.source,day,g.revision)
+                val s=if(history) fetchHistory(g,day)
+                    else snapshot(get("/today?source=${g.source}&recipient=$book" + if(clock0500) "&day_clock=0500" else ""),book,g.source,day,g.revision)
                 if(!stillSignedIn()) { cache.clear();return Display() }
                 if(history) cache.store(s)
                 rows.add(s.copy(label=g.sourceName))
