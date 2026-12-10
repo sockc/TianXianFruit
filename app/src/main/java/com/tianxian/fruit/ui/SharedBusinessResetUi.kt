@@ -113,6 +113,7 @@ private class SnapshotCache(context: Context, identity: String, private val book
 
 private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
     private val book: String, private val cache: SnapshotCache) {
+    private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
     private fun stillSignedIn() = cloud.session()?.let {
@@ -126,7 +127,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     fun refresh(day: String): Display = synchronized(cache.lock) { refreshLocked(day) }
     private fun refreshLocked(day: String): Display {
         if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
-        val response = try { get("/grants?book=$book") }
+        val response = try { get("/grants?book=$book&day_clock=0500") }
         catch (e: Exception) {
             if (denied(e) || !stillSignedIn()) { cache.clear(); return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
             return cached(day).copy(issue = "网络异常，请重试")
@@ -137,16 +138,18 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             grants = response.getJSONArray("grants").objects().map(::grant)
             require(grants.all { it.source == book || it.recipient == book })
             serverDay = Policy.day(response.getString("business_day"))
+            require(!response.has("day_clock") || response.getString("day_clock") == "0500")
+            clock0500 = response.optString("day_clock") == "0500"
         } catch (e: Exception) {
             return cached(day).copy(issue = "服务器共享响应异常")
         }
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         cache.prune(active.mapValues { it.value.revision })
         var stale = false
-        if (Policy.shouldPull(day, serverDay)) {
+        if (Policy.shouldPull(day, serverDay) && day == BusinessDayClock.currentDay()) {
             for (g in active.values) {
                 try {
-                    val o = get("/today?source=${g.source}&recipient=$book")
+                    val o = get("/today?source=${g.source}&recipient=$book" + if (clock0500) "&day_clock=0500" else "")
                     val s = snapshot(o, book, g.source, day, g.revision)
                     if (!stillSignedIn()) return Display()
                     cache.store(s)
@@ -159,8 +162,11 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if (!stillSignedIn()) return Display()
         val rows = cache.list(day).filter { Policy.canDisplay(it.revision, active[it.source]?.revision) }
             .map { it.copy(label = active.getValue(it.source).sourceName) }
-        return Display(true, true, grants, rows, stale, response.optBoolean("edit_enabled", false), serverDay,
-            nightEnabled=response.optBoolean("overnight_previous_day_enabled",false))
+        val matches = day == serverDay && day == BusinessDayClock.currentDay()
+        val issue = if (matches) "" else if (!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "营业日期已切换，请核对日期"
+        return Display(true, true, grants, if (matches) rows else emptyList(), stale || !matches,
+            matches && response.optBoolean("edit_enabled", false), serverDay, issue = issue,
+            nightEnabled=matches && day==Policy.today() && response.optBoolean("overnight_previous_day_enabled",false))
     }
     fun consent(g: Grant, allow: Boolean) = synchronized(cache.lock) {
         require(g.source == book && g.state == "ACTIVE")
@@ -173,10 +179,11 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         return JSONObject().put("source",g.source).put("recipient",book)
             .put("grant_revision",g.revision).put("edit_revision",g.editRevision)
             .put("day",day).put("device_id",cloud.sharedBusinessResetDeviceId(session))
+            .apply { if (clock0500) put("day_clock","0500") }
     }
     private fun previousDay(today:String)=java.time.LocalDate.parse(today).minusDays(1).toString()
     fun nightOptions(g:Grant,today:String):List<NightOption> = synchronized(cache.lock) {
-        require(today==Policy.today())
+        require(today==BusinessDayClock.currentDay() && today==Policy.today())
         val day=previousDay(today)
         val request=scopeRequest(g,day)
         val result=cloud.sharedBusinessResetRequest(session,"POST","/overnight-options",request)
@@ -189,17 +196,18 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             .also { require(it.map { option->option.record }.distinct().size==it.size) }
     }
     fun preview(g:Grant,sale:Sale,day:String):JSONObject = synchronized(cache.lock) {
-        require(day==Policy.today())
+        require(day==BusinessDayClock.currentDay() && (clock0500 || day==Policy.today()))
         previewExact(g,day,sale.id,sale.details.getLong("row_version"),false)
     }
     fun nightPreview(option:NightOption):JSONObject = synchronized(cache.lock) {
-        require(option.day==previousDay(Policy.today()))
+        require(BusinessDayClock.currentDay()==Policy.today() && option.day==previousDay(Policy.today()))
         previewExact(option.grant,option.day,option.record,option.version,true)
     }
     private fun previewExact(g:Grant,day:String,id:String,version:Long,nightOnly:Boolean):JSONObject {
         val request=scopeRequest(g,day).put("original_record_id",id).put("row_version",version)
         val result=cloud.sharedBusinessResetRequest(session,"POST",if(nightOnly) "/overnight-preview" else "/edit-preview",request)
         require(result.optBoolean("overnight_only",false)==nightOnly)
+        require(result.optString("day_clock")==request.optString("day_clock"))
         for (k in listOf("source", "recipient", "original_record_id", "day"))
             require(result.getString(k) == request.getString(k))
         for (k in listOf("grant_revision", "edit_revision", "row_version"))
@@ -240,7 +248,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
     // The shared section is for the current business day only; no history UI or historical pull.
     // A draft open across midnight still needs its close/recovery controls.
     // It may not display previous-day shared records or submit new historical edits.
-    if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}
+    if (selectedDay != BusinessDayClock.currentDay() && !gate.active) return SharedBusinessSection(false) {}
     val session = cloud.session() ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("请先登录云端账号") }
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
         return SharedBusinessSection(false) { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
@@ -400,8 +408,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             gate.needsRefresh=false
         }
         val render: @Composable () -> Unit = render@{
-        val isCurrent = selectedDay == Policy.today() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
-        if (!isCurrent && !gate.active) return@render
+        val isCurrent = selectedDay == BusinessDayClock.currentDay() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
+        if (!isCurrent && !gate.active && display.issue.isBlank() && pendingEdit == null) return@render
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("共享营业", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -499,7 +507,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     if (s.omitted > 0) Text("${s.omitted} 笔来源异常未显示，金额不完整",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
-                if (isCurrent && display.nightEnabled && display.online && !display.stale &&
+                if (isCurrent && selectedDay==Policy.today() && display.nightEnabled && display.online && !display.stale &&
                     display.grants.any { it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed } && !gate.active) {
                     TextButton(enabled=!busy && journalReady && pendingEdit==null,onClick={loadNightOptions()}) {
                         Text("补录昨夜凌晨",color=SharedBlue)
@@ -614,7 +622,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
         }
-        val hasRecords = selectedDay == Policy.today() &&
+        val hasRecords = selectedDay == BusinessDayClock.currentDay() &&
             (display.serverDay.isBlank() || display.serverDay == selectedDay) &&
             display.snapshots.any { it.rows.isNotEmpty() }
         SharedBusinessSection(hasRecords, render)
