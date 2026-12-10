@@ -30,6 +30,30 @@ internal object InitialBusinessShareUploadPolicy {
             else -> error("初始共享操作类型异常")
         }
     }
+    /** The ordinary event stream can prove the exact business write, not a new share permission.
+     *  Compare structurally (not object key order or decimal formatting). */
+    internal fun sameJson(a:Any?,b:Any?):Boolean {
+        if(a==null || a===JSONObject.NULL) return b==null || b===JSONObject.NULL
+        if(a is JSONObject && b is JSONObject) {
+            val keys=a.keys().asSequence().toSet()
+            return keys==b.keys().asSequence().toSet() && keys.all { sameJson(a.get(it),b.get(it)) }
+        }
+        if(a is org.json.JSONArray && b is org.json.JSONArray)
+            return a.length()==b.length() && (0 until a.length()).all { sameJson(a.get(it),b.get(it)) }
+        if(a is Number && b is Number)
+            return runCatching { a.toString().toBigDecimal().compareTo(b.toString().toBigDecimal())==0 }.getOrDefault(false)
+        return a::class==b?.let { it::class } && a==b
+    }
+    fun exactEvent(request:JSONObject,table:String,record:String,version:Long,operation:String,payload:JSONObject,device:String):Boolean = runCatching {
+        val changes=request.getJSONArray("changes")
+        require(changes.length()==1)
+        val expected=changes.getJSONObject(0)
+        table=="store_daily_record" && table==expected.getString("table_name") &&
+            record==expected.getString("sync_id") && version==expected.getLong("row_version") &&
+            operation==expected.getString("operation") && device==request.getString("device_id") &&
+            sameJson(expected.getJSONObject("payload"),payload)
+    }.getOrDefault(false)
+
     fun exactReceipt(request:JSONObject,response:JSONObject):Boolean = runCatching {
         val expected=request.getJSONArray("changes").getJSONObject(0)
         val accepted=response.getJSONArray("accepted")
