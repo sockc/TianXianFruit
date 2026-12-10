@@ -279,15 +279,15 @@ internal data class SharedBusinessSection(val hasRecords: Boolean, val content: 
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
-    val session = cloud.session() ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("请先登录云端账号") }
+    val session = cloud.session() ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("请先登录云端账号") })
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
-        return SharedBusinessSection(false) { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
+        return SharedBusinessSection(false, content = { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") })
     val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
-        ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("云端账本身份异常") }
-    if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false) { SharedBusinessUnavailable("营业日期异常") }
+        ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("云端账本身份异常") })
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false, content = { SharedBusinessUnavailable("营业日期异常") })
     val context = LocalContext.current
     val owner = context as? LifecycleOwner
-    val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
+    val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("登录身份需要重新验证") })) + "\n" + bookId
     return key(identity, selectedDay) {
         val client = remember(identity) { ResetClient(cloud, session, bookId,
             SnapshotCache(context.applicationContext, identity, bookId)) }
