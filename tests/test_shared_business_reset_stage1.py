@@ -13,6 +13,8 @@ class SharedBusinessResetTest(unittest.TestCase):
         self.assertIn("Policy.shouldPull(day, serverDay)",UI)
         self.assertIn('!o.getBoolean("settlement_eligible")',UI)
         self.assertIn("cache.prune(active.mapValues",UI)
+        self.assertIn("historyCache.prune(active.mapValues",UI)
+        self.assertIn("Policy.allowsHistory(s.day,serverDay",UI)
         self.assertIn("val sharedBusinessSection = rememberSharedBusinessResetSection",PAGE)
         self.assertIn("item { renderSharedBusiness() }",PAGE)
     def test_complete_snapshot_and_revision(self):
