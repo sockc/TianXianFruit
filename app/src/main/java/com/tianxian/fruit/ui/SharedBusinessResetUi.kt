@@ -3,6 +3,8 @@ package com.tianxian.fruit.ui
 import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -42,13 +44,14 @@ private data class Grant(val source: String, val recipient: String, val sourceNa
     val recipientName: String, val state: String, val revision: Long,
     val editAllowed: Boolean, val editRevision: Long)
 private data class Target(val id: String, val label: String)
+private data class NightOption(val grant:Grant,val day:String,val record:String,val version:Long,val place:String)
 private data class Sale(val id: String, val place: String, val amount: BigDecimal, val details: JSONObject)
 private data class Snapshot(val source: String, val label: String, val day: String,
     val revision: Long, val rows: List<Sale>, val omitted: Int, val raw: JSONObject)
 private data class Display(val available: Boolean = false, val online: Boolean = false,
     val grants: List<Grant> = emptyList(), val snapshots: List<Snapshot> = emptyList(),
     val stale: Boolean = false, val editEnabled: Boolean = false, val serverDay: String = "",
-    val issue: String = "")
+    val issue: String = "", val nightEnabled:Boolean=false)
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
@@ -156,7 +159,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if (!stillSignedIn()) return Display()
         val rows = cache.list(day).filter { Policy.canDisplay(it.revision, active[it.source]?.revision) }
             .map { it.copy(label = active.getValue(it.source).sourceName) }
-        return Display(true, true, grants, rows, stale, response.optBoolean("edit_enabled", false), serverDay)
+        return Display(true, true, grants, rows, stale, response.optBoolean("edit_enabled", false), serverDay,
+            nightEnabled=response.optBoolean("overnight_previous_day_enabled",false))
     }
     fun consent(g: Grant, allow: Boolean) = synchronized(cache.lock) {
         require(g.source == book && g.state == "ACTIVE")
@@ -164,23 +168,49 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             .put("source", g.source).put("recipient", g.recipient).put("expected_revision", g.revision)
             .put("expected_edit_revision", g.editRevision).put("allow_edit", allow))
     }
-    fun preview(g: Grant, sale: Sale, day: String): JSONObject = synchronized(cache.lock) {
-        require(g.recipient == book && g.editAllowed && g.editRevision > 0 && day == Policy.today())
-        val request = JSONObject().put("source", g.source).put("recipient", book)
-            .put("grant_revision", g.revision).put("edit_revision", g.editRevision)
-            .put("original_record_id", sale.id).put("row_version", sale.details.getLong("row_version"))
-            .put("day", day).put("device_id", cloud.sharedBusinessResetDeviceId(session))
-        val result = cloud.sharedBusinessResetRequest(session, "POST", "/edit-preview", request)
+    private fun scopeRequest(g:Grant,day:String):JSONObject {
+        require(g.recipient == book && g.editAllowed && g.editRevision > 0)
+        return JSONObject().put("source",g.source).put("recipient",book)
+            .put("grant_revision",g.revision).put("edit_revision",g.editRevision)
+            .put("day",day).put("device_id",cloud.sharedBusinessResetDeviceId(session))
+    }
+    private fun previousDay(today:String)=java.time.LocalDate.parse(today).minusDays(1).toString()
+    fun nightOptions(g:Grant,today:String):List<NightOption> = synchronized(cache.lock) {
+        require(today==Policy.today())
+        val day=previousDay(today)
+        val request=scopeRequest(g,day)
+        val result=cloud.sharedBusinessResetRequest(session,"POST","/overnight-options",request)
+        for(k in listOf("source","recipient","day")) require(result.getString(k)==request.getString(k))
+        for(k in listOf("grant_revision","edit_revision")) require(result.getLong(k)==request.getLong(k))
+        val rows=result.getJSONArray("options").objects()
+        require(rows.size<=50)
+        rows.map { NightOption(g,day,it.getString("original_record_id").also { id->require(id.isNotBlank()) },
+            it.getLong("row_version").also { v->require(v>0) },it.getString("store_name")) }
+            .also { require(it.map { option->option.record }.distinct().size==it.size) }
+    }
+    fun preview(g:Grant,sale:Sale,day:String):JSONObject = synchronized(cache.lock) {
+        require(day==Policy.today())
+        previewExact(g,day,sale.id,sale.details.getLong("row_version"),false)
+    }
+    fun nightPreview(option:NightOption):JSONObject = synchronized(cache.lock) {
+        require(option.day==previousDay(Policy.today()))
+        previewExact(option.grant,option.day,option.record,option.version,true)
+    }
+    private fun previewExact(g:Grant,day:String,id:String,version:Long,nightOnly:Boolean):JSONObject {
+        val request=scopeRequest(g,day).put("original_record_id",id).put("row_version",version)
+        val result=cloud.sharedBusinessResetRequest(session,"POST",if(nightOnly) "/overnight-preview" else "/edit-preview",request)
+        require(result.optBoolean("overnight_only",false)==nightOnly)
         for (k in listOf("source", "recipient", "original_record_id", "day"))
             require(result.getString(k) == request.getString(k))
         for (k in listOf("grant_revision", "edit_revision", "row_version"))
             require(result.getLong(k) == request.getLong(k))
         require(result.getString("proof").matches(Regex("[0-9a-f]{64}")))
-        JSONObject(result.toString()).put("device_id", request.getString("device_id"))
+        return JSONObject(result.toString()).put("device_id", request.getString("device_id"))
     }
     fun submit(request: JSONObject, lookup: Boolean): JSONObject = synchronized(cache.lock) {
         require(request.getString("recipient") == book && request.getString("device_id") == cloud.sharedBusinessResetDeviceId(session))
-        val result = cloud.sharedBusinessResetRequest(session, "POST", if (lookup) "/edit-result" else "/edit-commit", request)
+        val endpoint=if (lookup) "/edit-result" else if (request.optBoolean("overnight_only",false)) "/overnight-commit" else "/edit-commit"
+        val result = cloud.sharedBusinessResetRequest(session, "POST", endpoint, request)
         require(result.getString("operation_id") == request.getString("operation_id"))
         if (lookup && result.getString("status") == "not_found") return@synchronized result
         require(result.getString("status") in setOf("committed", "already_committed") &&
@@ -201,20 +231,25 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
 }
 
+internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit)
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
-    selectedDay: String): @Composable () -> Unit {
+    selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // The shared section is for the current business day only; no history UI or historical pull.
-    if (selectedDay != Policy.today()) return {}
-    val session = cloud.session() ?: return { SharedBusinessUnavailable("请先登录云端账号") }
+    // A draft open across midnight still needs its close/recovery controls.
+    // It may not display previous-day shared records or submit new historical edits.
+    if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}
+    val session = cloud.session() ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("请先登录云端账号") }
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
-        return { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
+        return SharedBusinessSection(false) { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
     val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
-        ?: return { SharedBusinessUnavailable("云端账本身份异常") }
-    if (runCatching { Policy.day(selectedDay) }.isFailure) return { SharedBusinessUnavailable("营业日期异常") }
+        ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("云端账本身份异常") }
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false) { SharedBusinessUnavailable("营业日期异常") }
     val context = LocalContext.current
     val owner = context as? LifecycleOwner
-    val identity = (sharedBusinessSessionKey(session) ?: return { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
+    val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
     return key(identity, selectedDay) {
         val client = remember(identity) { ResetClient(cloud, session, bookId,
             SnapshotCache(context.applicationContext, identity, bookId)) }
@@ -227,12 +262,15 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var error by remember { mutableStateOf("") }
         var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
         val journal = remember(identity) { SharedBusinessEditJournal(context.applicationContext, identity) }
-        var edit by remember { mutableStateOf<JSONObject?>(null) }
         var pendingEdit by remember { mutableStateOf<JSONObject?>(null) }
         var journalReady by remember { mutableStateOf(false) }
         var journalError by remember { mutableStateOf("") }
         var editNote by remember { mutableStateOf("") }
         var rejected by remember { mutableStateOf(false) }
+        var nightOptions by remember { mutableStateOf(emptyList<NightOption>()) }
+        var nightListed by remember { mutableStateOf(false) }
+        var nightTarget by remember { mutableStateOf<NightOption?>(null) }
+        val latestRequestEdit = rememberUpdatedState(onRequestEdit)
         LaunchedEffect(client, selectedDay) {
             try {
                 pendingEdit = withContext(Dispatchers.IO) { journal.read() }
@@ -252,6 +290,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         fun perform(action: suspend () -> Unit) {
             if (busy) return
             busy = true
+            gate.busy = gate.active
+            if (gate.active) gate.error = ""
             error = ""
             scope.launch {
                 try { mutex.withLock { action() } }
@@ -261,10 +301,11 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     error = if (message?.contains("Background device identity unavailable") == true)
                         "设备身份校验失败，请重新验证云端账号"
                     else message?.take(160) ?: "网络异常，操作未确认，请刷新后重试"
+                    if (gate.active) gate.error = error
                     try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }
-                } finally { busy = false }
+                } finally { busy = false; gate.busy = false }
             }
         }
         fun change(source: String, recipient: String, revision: Long, action: String) = perform {
@@ -274,12 +315,13 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         fun saveEdit(request: JSONObject) = perform {
             withContext(Dispatchers.IO) { journal.save(request) }
             pendingEdit = request
-            edit = null
             rejected = false
             try {
                 withContext(Dispatchers.IO) { client.submit(request, false) }
                 withContext(Dispatchers.IO) { journal.clear() }
                 pendingEdit = null
+                gate.complete()
+                nightOptions=emptyList();nightListed=false;nightTarget=null
                 editNote = "修改成功，正在刷新来源记录"
                 display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
             } catch (e: CloudApiException) {
@@ -298,17 +340,74 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             withContext(Dispatchers.IO) { journal.clear() }
             pendingEdit = null
             rejected = false
+            gate.complete()
+            nightOptions=emptyList();nightListed=false;nightTarget=null
             editNote = "原修改已确认"
             display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
         }
+        fun openEditor(g: Grant, sale: Sale) {
+            if (busy || !journalReady || pendingEdit != null || gate.target == (g.source to sale.id)) return
+            latestRequestEdit.value {
+                if (!busy && pendingEdit == null) {
+                    gate.open(g.source, sale.id)
+                    detail = null
+                    perform {
+                        val loaded = withContext(Dispatchers.IO) { client.preview(g,sale,selectedDay) }
+                        gate.draft = SharedBusinessEditDraft(loaded)
+                    }
+                }
+            }
+        }
+        fun refreshEditor(g: Grant, sale: Sale) = perform {
+            val loaded = withContext(Dispatchers.IO) { client.preview(g,sale,selectedDay) }
+            val draft = gate.draft
+            if (draft == null) gate.draft = SharedBusinessEditDraft(loaded)
+            else if (!draft.refreshProof(loaded)) {
+                gate.error = "来源记录或权限已变化，已保留输入；请取消后重新打开记录核对，不能覆盖新版本。"
+                return@perform
+            }
+            gate.needsRefresh = false
+        }
+        fun nightGrant(option:NightOption):Grant? = display.grants.firstOrNull {
+            it.source==option.grant.source && it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed &&
+                it.revision==option.grant.revision && it.editRevision==option.grant.editRevision
+        }
+        fun loadNightOptions() = perform {
+            require(display.nightEnabled && display.online && !display.stale && display.serverDay==selectedDay)
+            val candidates=display.grants.filter { it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed }
+            nightOptions=withContext(Dispatchers.IO) { candidates.flatMap { client.nightOptions(it,selectedDay) } }
+            nightListed=true
+        }
+        fun openNight(option:NightOption) {
+            if (busy || !journalReady || pendingEdit!=null || nightGrant(option)==null) return
+            latestRequestEdit.value {
+                if (!busy && pendingEdit==null && nightGrant(option)!=null) {
+                    gate.open(option.grant.source,option.record,nightOnly=true)
+                    nightTarget=option
+                    detail=null
+                    perform { gate.draft=SharedBusinessEditDraft(withContext(Dispatchers.IO) { client.nightPreview(option) }) }
+                }
+            }
+        }
+        fun refreshNight(option:NightOption)=perform {
+            val loaded=withContext(Dispatchers.IO) { client.nightPreview(option) }
+            val draft=gate.draft
+            if (draft==null) gate.draft=SharedBusinessEditDraft(loaded)
+            else if (!draft.refreshProof(loaded)) {
+                gate.error="昨夜来源或权限已变化，请关闭后重新核对。已保留输入。"
+                return@perform
+            }
+            gate.needsRefresh=false
+        }
         val render: @Composable () -> Unit = render@{
-        if (selectedDay != Policy.today() || (display.serverDay.isNotBlank() && display.serverDay != selectedDay)) return@render
+        val isCurrent = selectedDay == Policy.today() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
+        if (!isCurrent && !gate.active) return@render
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("共享营业", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Text(if (!display.online || display.stale) "未同步" else "已同步",
                         style = MaterialTheme.typography.labelSmall)
-                    TextButton(enabled = display.online && !busy, onClick = {
+                    TextButton(enabled = display.online && !busy && !gate.active, onClick = {
                         manage = true
                         perform { targets = withContext(Dispatchers.IO) { client.targets() } }
                     }) { Text("管理") }
@@ -316,7 +415,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 if (display.issue.isNotBlank()) Text(display.issue, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error)
                 if (!display.available && display.issue.isBlank()) Text("正在检查共享营业授权…", style = MaterialTheme.typography.labelSmall)
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
                 if (editNote.isNotBlank()) Text(editNote, style = MaterialTheme.typography.labelSmall)
                 if (pendingEdit != null) {
@@ -329,14 +428,17 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             val r = withContext(Dispatchers.IO) { client.submit(request, true) }
                             require(r.getString("status") == "not_found")
                             withContext(Dispatchers.IO) { journal.clear() }
-                            pendingEdit = null; rejected = false; editNote = "原请求已被拒绝，请重新打开记录"
+                            pendingEdit = null; rejected = false
+                            gate.needsRefresh = gate.active
+                            editNote = "原请求已被拒绝；未提交输入仍保留，可重新核对"
                         } }) { Text("结束失败操作") }
                     }
                 }
                 val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
                 if (pending > 0) Text("有 $pending 个待接受邀请", style = MaterialTheme.typography.labelSmall)
                 if (display.snapshots.isEmpty()) Text("暂无共享营业记录", style = MaterialTheme.typography.bodySmall)
-                display.snapshots.forEach { s ->
+                var editorRendered = false
+                if (isCurrent) display.snapshots.forEach { s ->
                     val total = s.rows.fold(BigDecimal.ZERO) { a, r -> a + r.amount }
                     val canEdit = display.editEnabled && display.online && !display.stale &&
                         display.serverDay == selectedDay && display.grants.any {
@@ -349,13 +451,102 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                     }
                     s.rows.forEach { sale ->
-                        SharedBusinessRecordCard(sale, s.label, canEdit, display.stale || !display.online) {
-                            error = ""
-                            detail = s.source to sale.id
+                        key(s.source, sale.id) {
+                            val editing = gate.target == (s.source to sale.id)
+                            val g = display.grants.firstOrNull { it.source == s.source && it.recipient == bookId && it.state == "ACTIVE" }
+                            SharedBusinessRecordCard(sale, s.label, canEdit, display.stale || !display.online, editing) {
+                                error = ""
+                                if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
+                                else if (!editing && !gate.active && !busy) detail = s.source to sale.id
+                            }
+                            if (editing) {
+                                editorRendered = true
+                                val requester = remember { BringIntoViewRequester() }
+                                LaunchedEffect(gate.draft) { delay(120); requester.bringIntoView() }
+                                Column(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+                                    val draft = gate.draft
+                                    if (draft == null) {
+                                        Text(if (gate.error.isNotBlank()) gate.error else "正在核对来源记录…",
+                                            color = if (gate.error.isNotBlank()) MaterialTheme.colorScheme.error else SharedBlue,
+                                            style = MaterialTheme.typography.bodySmall)
+                                        Row {
+                                            if (!busy && canEdit && g != null) TextButton(onClick={refreshEditor(g,sale)}) { Text("重试") }
+                                            TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("取消编辑") }
+                                        }
+                                    } else if (display.online && (g == null || !g.editAllowed || !display.editEnabled)) {
+                                        Text("共享修改权限已变化，不能保存。",color=MaterialTheme.colorScheme.error)
+                                        TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
+                                    } else {
+                                        val sameVersion = draft.data.getLong("row_version") == sale.details.getLong("row_version")
+                                        val permitted = canEdit && g != null && sameVersion &&
+                                            draft.data.getLong("grant_revision") == g.revision &&
+                                            draft.data.getLong("edit_revision") == g.editRevision
+                                        val note = gate.error.ifBlank {
+                                            if (!sameVersion && pendingEdit == null) "来源记录版本已变化，请取消后重新打开；不会覆盖对方的新记录。"
+                                            else if (!permitted && pendingEdit == null) "等待联网及授权核对，已保留输入。"
+                                            else ""
+                                        }
+                                        SharedBusinessInlineEditor(draft,s.label,busy,permitted && journalReady && pendingEdit == null,
+                                            gate.needsRefresh,note,pendingEdit != null,
+                                            onRefresh={ if (g != null && canEdit) refreshEditor(g,sale) },
+                                            onClose={gate.close();error=""},
+                                            onSave=::saveEdit)
+                                    }
+                                }
+                            }
                         }
                     }
                     if (s.omitted > 0) Text("${s.omitted} 笔来源异常未显示，金额不完整",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+                if (isCurrent && display.nightEnabled && display.online && !display.stale &&
+                    display.grants.any { it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed } && !gate.active) {
+                    TextButton(enabled=!busy && journalReady && pendingEdit==null,onClick={loadNightOptions()}) {
+                        Text("补录昨夜凌晨",color=SharedBlue)
+                    }
+                    if (nightListed) {
+                        val eligible=nightOptions.filter { nightGrant(it)!=null && it.day==java.time.LocalDate.parse(selectedDay).minusDays(1).toString() }
+                        if (eligible.isEmpty()) Text("暂无可补录的昨夜凌晨来源",style=MaterialTheme.typography.labelSmall)
+                        eligible.forEach { option ->
+                            Row(Modifier.fillMaxWidth().clickable(enabled=!busy && pendingEdit==null) { openNight(option) }.padding(vertical=5.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                Text("${option.grant.sourceName} · ${option.place}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                                Text("登记 ›",color=SharedBlue,style=MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                if (isCurrent && gate.active && gate.overnightOnly) {
+                    val option=nightTarget
+                    if (option!=null && gate.target==(option.grant.source to option.record)) {
+                        editorRendered=true
+                        val draft=gate.draft
+                        val allowed=display.nightEnabled && display.online && !display.stale && nightGrant(option)!=null &&
+                            option.day==java.time.LocalDate.parse(selectedDay).minusDays(1).toString()
+                        val requester=remember { BringIntoViewRequester() }
+                        LaunchedEffect(gate.draft) { delay(120);requester.bringIntoView() }
+                        Column(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+                            if (draft==null) {
+                                Text(gate.error.ifBlank { "正在核对昨夜凌晨来源…" },style=MaterialTheme.typography.bodySmall)
+                                Row {
+                                    TextButton(enabled=allowed && !busy,onClick={refreshNight(option)}) { Text("重试") }
+                                    TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("取消编辑") }
+                                }
+                            } else if (display.online && nightGrant(option)==null) {
+                                Text("共享权限已变化，不能保存。",color=MaterialTheme.colorScheme.error)
+                                TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
+                            } else SharedBusinessInlineEditor(draft,option.grant.sourceName,busy,
+                                allowed && journalReady && pendingEdit==null,gate.needsRefresh,
+                                gate.error.ifBlank { if(!allowed && pendingEdit==null) "等待联网及权限核对" else "" },pendingEdit!=null,
+                                onRefresh={if(allowed)refreshNight(option)},onClose={gate.close();error=""},onSave=::saveEdit)
+                        }
+                    }
+                }
+                if (gate.active && !editorRendered) {
+                    Text(if (!isCurrent) "已跨营业日，不能继续修改；已发送请求仍可核对。"
+                        else "原记录暂不可用，不能保存；已发送请求仍会保留。",
+                        color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
                 }
                 Text("共享记录不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -377,19 +568,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
                             Text("$name：${current.details.getString(k)}") }
                 } },
-                confirmButton = {
-                    val g = display.grants.firstOrNull { it.source == source && it.recipient == bookId && it.state == "ACTIVE" }
-                    if (display.editEnabled && g?.editAllowed == true && selectedDay == display.serverDay &&
-                        display.online && !display.stale && journalReady && pendingEdit == null) {
-                        TextButton(enabled = !busy, onClick = { perform {
-                            val loaded = withContext(Dispatchers.IO) { client.preview(g,current,selectedDay) }
-                            detail = null; edit = loaded
-                        } }) { Text("修改原记录") }
-                    } else TextButton(onClick = { detail = null }) { Text("关闭") }
-                }, dismissButton = { if (display.editEnabled) TextButton(onClick = { detail = null }) { Text("关闭") } })
-        }
-        edit?.let { data ->
-            SharedBusinessEditDialog(data, busy, error, onClose = { edit = null }, onSave = ::saveEdit)
+                confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
         }
         if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
             title = { Text("营业共享管理") },
@@ -435,7 +614,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
         }
-        render
+        val hasRecords = selectedDay == Policy.today() &&
+            (display.serverDay.isBlank() || display.serverDay == selectedDay) &&
+            display.snapshots.any { it.rows.isNotEmpty() }
+        SharedBusinessSection(hasRecords, render)
     }
 }
 
@@ -450,9 +632,9 @@ private fun sharedDisplayMoney(details: JSONObject, key: String): String =
  *  The separate type deliberately cannot be passed to local business editing or settlement. */
 @Composable
 private fun SharedBusinessRecordCard(sale: Sale, source: String, canEdit: Boolean, stale: Boolean,
-    onOpen: () -> Unit) {
+    editing: Boolean, onOpen: () -> Unit) {
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFF1F6FC))) {
+        colors = CardDefaults.cardColors(containerColor = if (editing) Color(0xFFE1EEFC) else Color(0xFFF1F6FC))) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -469,7 +651,7 @@ private fun SharedBusinessRecordCard(sale: Sale, source: String, canEdit: Boolea
                 }
                 Text("来源：$source", modifier = Modifier.weight(1f), color = Color(0xFF40566A),
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (stale) "待同步" else if (canEdit) "可修改" else "仅查看", color = SharedBlue,
+                Text(if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看", color = SharedBlue,
                     style = MaterialTheme.typography.labelSmall)
             }
             Text("微信 ${sharedDisplayMoney(sale.details, "wechat_income")}   支付宝 ${sharedDisplayMoney(sale.details, "alipay_income")}   现金 ${sharedDisplayMoney(sale.details, "cash_income")}",

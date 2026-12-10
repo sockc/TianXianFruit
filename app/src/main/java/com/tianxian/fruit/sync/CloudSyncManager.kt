@@ -4662,9 +4662,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")

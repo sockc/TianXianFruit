@@ -30,7 +30,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertEqual(2,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
@@ -38,11 +38,92 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("private fun SharedBusinessRecordCard",UI)
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
-        self.assertIn('if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != Policy.today()) return {}',UI)
+        self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
+        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}',UI)
+        self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
         self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
         for field in ("wechat_income","alipay_income","cash_income","expense","actual_start_time","actual_end_time"):
             self.assertIn(field,UI)
         self.assertNotIn("collapsed by remember",UI)
+
+    def test_inline_form_uses_local_controls_and_keeps_draft(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertNotIn("SharedBusinessEditDialog(",UI)
+        self.assertNotIn("SharedBusinessEditDialog(",EDIT)
+        self.assertIn("SharedBusinessInlineEditor(",UI)
+        self.assertIn("gate.draft = SharedBusinessEditDraft(loaded)",UI)
+        self.assertIn("var draft by mutableStateOf<SharedBusinessEditDraft?>",EDIT)
+        self.assertIn("if (sharedEditGate.active) return false",page)
+        self.assertIn('onEditGuardChange(true, "共享营业编辑", null,',page)
+        self.assertIn("if (sharedEditGate.busy) null",page)
+        for control in ("CompactNumberField","CompactIntegerField","StoreTimePickerField","CompactSelectButton","CompactReadOnlyField"):
+            self.assertIn("internal fun "+control+"(",page)
+            self.assertIn(control+"(",EDIT)
+        self.assertIn("requester.bringIntoView()",UI)
+        self.assertIn("gate.complete()",UI)
+        self.assertIn("draft.refreshProof(loaded)",UI)
+        self.assertIn("data.optString(it) != next.optString(it)",EDIT)
+        self.assertIn("pendingEdit != null",UI)
+
+    def test_implicit_local_entry_and_day_rollover_are_protected(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
+        self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
+        self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
+        self.assertIn("if (!isCurrent && !gate.active) return@render",UI)
+        self.assertIn("if (gate.active && !editorRendered)",UI)
+        self.assertIn("已跨营业日，不能继续修改",UI)
+
+    def test_shared_records_collapse_only_untouched_local_form(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        form=page.split("val showBusinessEntryForm =",1)[1].split("if (sharedEditGate.active)",1)[0]
+        self.assertIn("(todayRecords.isEmpty() && !sharedBusinessSection.hasRecords)",form)
+        self.assertIn("implicitLocalDraftHasInput",form)
+        self.assertIn("newBusinessFormExpanded",form)
+        self.assertIn("editingRecordId != null",form)
+        self.assertIn("display.snapshots.any { it.rows.isNotEmpty() }",UI)
+        self.assertIn("SharedBusinessSection(hasRecords, render)",UI)
+
+    def test_overnight_additive_protocol_and_existing_recovery(self):
+        self.assertIn('data.optJSONArray("overnight")',EDIT)
+        self.assertIn('SharedBusinessOvernightPolicy.adjusted(',EDIT)
+        self.assertIn('body.put("overnight_changes"',EDIT)
+        self.assertIn('if (changes.isNotEmpty())',EDIT)
+        self.assertIn('previous_revision',EDIT)
+        self.assertIn('following_revision',EDIT)
+        self.assertIn('unlocked && morning.following.editable',EDIT)
+        self.assertIn('Text("昨日凌晨"',EDIT)
+        self.assertIn('Text("凌晨收款"',EDIT)
+        self.assertIn('OvernightYesterdayNumber(',EDIT)
+        self.assertIn('OvernightAmountNumber(',EDIT)
+        self.assertIn('!nextDay.isAfter(today)',EDIT)
+        self.assertIn("draft.refreshProof(loaded)",UI)
+        self.assertIn('journal.save(request)',UI)
+
+    def test_local_today_delete_and_cancel_reuse_existing_guard(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        cards=page.split('Text("当天营业记录 · 本人"',1)[1].split("val showBusinessEntryForm =",1)[0]
+        self.assertIn('"删除"',cards)
+        self.assertIn('protectHistoricalAction(',cards)
+        self.assertIn('deleteRecord = record',cards)
+        self.assertIn('onRequestLeave',cards)
+        self.assertIn('OutlinedButton(',page)
+        self.assertIn('onClick = { onRequestLeave { discardBusinessEdits() } }',page)
+        self.assertIn('db.deleteStoreDailyRecord(r.id)',page)
+        self.assertNotIn('deleteStoreDailyRecord',EDIT)
+
+    def test_previous_night_separate_from_history(self):
+        self.assertIn('response.optBoolean("overnight_previous_day_enabled",false)',UI)
+        self.assertIn('fun nightOptions(',UI)
+        self.assertIn('"/overnight-options"',UI)
+        self.assertIn('"/overnight-preview"',UI)
+        self.assertIn('"/overnight-commit"',UI)
+        self.assertIn('if (lookup) "/edit-result"',UI)
+        self.assertIn('gate.open(option.grant.source,option.record,nightOnly=true)',UI)
+        self.assertIn('ordinaryUnlocked = unlocked && !draft.overnightOnly',EDIT)
+        self.assertIn('body.put("overnight_only",true)',EDIT)
+        self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
+        self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
+        self.assertIn('if (isCurrent) display.snapshots.forEach',UI)

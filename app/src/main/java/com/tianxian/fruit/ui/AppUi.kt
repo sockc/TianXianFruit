@@ -1612,9 +1612,14 @@ fun TianXianApp(
                 pendingLeaveAction = null
             },
             title = { Text("有未保存的修改") },
-            text = { Text("${editGuardLabel}尚未保存。是否保存后离开？") },
+            text = {
+                Text(if (editGuardLabel == "共享营业编辑")
+                    if (editGuardDiscard == null) "共享营业正在核对或保存，请先返回编辑区域。"
+                    else "共享营业需要在编辑区域确认保存。可以继续编辑，或退出当前编辑；已发送的未确认请求仍会保留。"
+                else "${editGuardLabel}尚未保存。是否保存后离开？")
+            },
             confirmButton = {
-                TextButton(
+                if (editGuardLabel != "共享营业编辑") TextButton(
                     onClick = {
                         val ok = editGuardSave?.invoke() ?: true
                         if (ok) finishPendingLeave()
@@ -1623,7 +1628,7 @@ fun TianXianApp(
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = {
+                    if (editGuardLabel != "共享营业编辑" || editGuardDiscard != null) TextButton(onClick = {
                         editGuardDiscard?.invoke()
                         finishPendingLeave()
                     }) { Text("不保存") }
@@ -11181,6 +11186,8 @@ private fun SessionScreen(
     onOpenCustomerAnalysis: (String, Long?) -> Unit
 ) {
     val date = workDate
+    val sharedSessionKey = cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }
+    val sharedEditGate = remember(currentBook.id, date, sharedSessionKey) { SharedBusinessInlineGate() }
     val stores = remember(dataVersion) { db.getStores() }
     val partners = remember(dataVersion) { db.getPartners() }
 
@@ -11753,6 +11760,7 @@ private fun SessionScreen(
     }
 
     fun saveBusinessEdits(): Boolean {
+        if (sharedEditGate.active) return false
         if (
             editingRecordId != null &&
             editingRecordDate != null &&
@@ -11930,10 +11938,16 @@ private fun SessionScreen(
         isError = false
     }
 
-    val businessDirtyNow =
-        (editingRecordId != null || newBusinessFormExpanded) &&
+    // On a day with no records, the local form is visible without pressing "new".
+    // Protect amounts/customer input in that form before opening a shared editor too.
+    val implicitLocalDraftHasInput = todayRecords.isEmpty() && editingRecordId == null &&
+        !newBusinessFormExpanded && (receiptRows.size > 1 ||
+            receiptRows.any { row -> listOf(row.wechat, row.alipay, row.cash).any { it.isNotBlank() } } ||
+            listOf(expense, openingStock, closingStock, newCustomer, oldCustomer).any { it.isNotBlank() })
+    val businessDirtyNow = implicitLocalDraftHasInput ||
+        ((editingRecordId != null || newBusinessFormExpanded) &&
             businessBaselineFingerprint.isNotBlank() &&
-            currentBusinessFingerprint() != businessBaselineFingerprint
+            currentBusinessFingerprint() != businessBaselineFingerprint)
     fun changeBusinessDate(
         nextDate: String
     ) {
@@ -11958,8 +11972,14 @@ private fun SessionScreen(
 
     val latestBusinessSave = rememberUpdatedState<() -> Boolean>({ saveBusinessEdits() })
     val latestBusinessDiscard = rememberUpdatedState<() -> Unit>({ discardBusinessEdits() })
-    LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded) {
-        onEditGuardChange(
+    LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded,
+        sharedEditGate.active, sharedEditGate.busy) {
+        if (sharedEditGate.active) {
+            // Remote saves require a confirmed response. The synchronous local save-and-leave
+            // callback must never report an unconfirmed shared operation as successful.
+            onEditGuardChange(true, "共享营业编辑", null,
+                if (sharedEditGate.busy) null else ({ sharedEditGate.close() }))
+        } else onEditGuardChange(
             businessDirtyNow,
             if (editingRecordId != null) "营业记录修改" else "营业录入",
             if (businessDirtyNow) ({ latestBusinessSave.value() }) else null,
@@ -12013,7 +12033,14 @@ private fun SessionScreen(
         else todayRecords.filter { it.id != editId } + todayRecords.filter { it.id == editId }
     }
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
-    val renderSharedBusiness = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date)
+    val sharedBusinessSection = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
+        sharedEditGate, onRequestEdit = { action ->
+            onRequestLeave {
+                discardBusinessEdits()
+                action()
+            }
+        })
+    val renderSharedBusiness = sharedBusinessSection.content
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12108,7 +12135,7 @@ private fun SessionScreen(
                         store = weatherStore,
                         currentBook = currentBook,
                         cloudSyncManager = cloudSyncManager,
-                        onOpenDetail = onOpenWeather
+                        onOpenDetail = { day, location -> onRequestLeave { onOpenWeather(day, location) } }
                     )
                 }
             }
@@ -12274,11 +12301,11 @@ private fun SessionScreen(
                                 Color.DarkGray,
                             maxLines = 2
                         )
-                        if (editingRecordId == record.id) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (editingRecordId == record.id) {
                                 Text(
                                     "正在原地编辑",
                                     style = MaterialTheme.typography.labelSmall,
@@ -12296,7 +12323,21 @@ private fun SessionScreen(
                                         }
                                     }
                                 )
-                            }
+                                Spacer(Modifier.width(12.dp))
+                            } else Spacer(Modifier.weight(1f))
+                            Text(
+                                "删除",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
+                                modifier = Modifier.clickable(enabled = !sharedEditGate.busy) {
+                                    onRequestLeave {
+                                        protectHistoricalAction(
+                                            record.date,
+                                            "删除 ${record.date} · ${record.storeName} 营业记录"
+                                        ) { deleteRecord = record }
+                                    }
+                                }.padding(horizontal = 6.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
@@ -12308,10 +12349,13 @@ private fun SessionScreen(
 
         val showBusinessEntryForm =
             editingRecordId != null ||
-                todayRecords.isEmpty() ||
-                newBusinessFormExpanded
+                newBusinessFormExpanded ||
+                implicitLocalDraftHasInput ||
+                (todayRecords.isEmpty() && !sharedBusinessSection.hasRecords)
 
-        if (!showBusinessEntryForm) {
+        if (sharedEditGate.active) {
+            // The shared form owns the editing slot. Local data and its save path remain separate.
+        } else if (!showBusinessEntryForm) {
             item {
                 OutlinedButton(
                     onClick = {
@@ -12666,12 +12710,21 @@ private fun SessionScreen(
         }
 
         item {
-            Button(
-                onClick = { saveBusinessEdits() },
-                modifier = Modifier.fillMaxWidth().height(44.dp),
-                contentPadding = PaddingValues(vertical = 5.dp)
-            ) {
-                Text(if (editingRecordId == null) "保存营业记录" else "保存修改")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (editingRecordId != null || newBusinessFormExpanded || implicitLocalDraftHasInput) {
+                    OutlinedButton(
+                        onClick = { onRequestLeave { discardBusinessEdits() } },
+                        modifier = Modifier.weight(1f).height(44.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) { Text("取消编辑") }
+                }
+                Button(
+                    onClick = { saveBusinessEdits() },
+                    modifier = Modifier.weight(2f).height(44.dp),
+                    contentPadding = PaddingValues(vertical = 5.dp)
+                ) {
+                    Text(if (editingRecordId == null) "保存营业记录" else "保存修改")
+                }
             }
 
             if (message.isNotBlank()) {
@@ -13252,15 +13305,15 @@ private fun ReceiptSplitDraftRow(
                         color=Color.DarkGray,maxLines=1)
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("WECHAT"),
-                            overnightState?.deductWechat==true,onWechatToggle)
+                            overnightState?.deductWechat==true,onToggle=onWechatToggle)
                     }
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("ALIPAY"),
-                            overnightState?.deductAlipay==true,onAlipayToggle)
+                            overnightState?.deductAlipay==true,onToggle=onAlipayToggle)
                     }
                     Column(Modifier.weight(1f)) {
                         OvernightYesterdayNumber(yesterday?.amount("CASH"),
-                            overnightState?.deductCash==true,onCashToggle)
+                            overnightState?.deductCash==true,onToggle=onCashToggle)
                     }
                 }
             }
@@ -27851,7 +27904,7 @@ private fun CollectorSelector(partners: List<PartnerOption>, selectedId: Long?, 
 }
 
 @Composable
-private fun CompactSelectButton(
+internal fun CompactSelectButton(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
@@ -29146,7 +29199,7 @@ private fun CompactDateSelector(
 }
 
 @Composable
-private fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
+internal fun CompactNumberField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
@@ -29290,7 +29343,7 @@ private fun PurchaseDefaultNumberField(
 }
 
 @Composable
-private fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
+internal fun CompactIntegerField(label: String, value: String, onValue: (String) -> Unit, modifier: Modifier = Modifier, nextField: Boolean = false) {
     CompactBasicField(
         label = label,
         value = value,
@@ -29341,7 +29394,7 @@ private fun CompactBasicField(
 }
 
 @Composable
-private fun CompactReadOnlyField(
+internal fun CompactReadOnlyField(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
@@ -29544,7 +29597,7 @@ private fun FruitEditDialog(
 }
 
 @Composable
-private fun StoreTimePickerField(
+internal fun StoreTimePickerField(
     label: String,
     value: String,
     isEndTime: Boolean,
