@@ -21,6 +21,8 @@ import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
+import com.tianxian.fruit.sync.sharedBusinessSessionKey
+import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -66,7 +68,11 @@ private fun snapshot(o: JSONObject, book: String, source: String, day: String, r
 }
 
 /** Dedicated display cache; never touches AppDatabase, sync records or settlement. */
+private object ResetCacheLocks {
+    val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+}
 private class SnapshotCache(context: Context, identity: String, private val book: String) {
+    val lock = ResetCacheLocks.locks.getOrPut(identity) { Any() }
     private val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 255) }
     private val dir = File(context.noBackupFilesDir, "shared-business-v2/$hash")
@@ -101,11 +107,16 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private val book: String, private val cache: SnapshotCache) {
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
-    private fun stillSignedIn() = cloud.session()?.let { it.baseUrl == session.baseUrl && it.username == session.username } == true
-    fun cached(day: String): Display = if (stillSignedIn()) cache.list(day).let {
-        Display(available = it.isNotEmpty(), snapshots = it, stale = true)
-    } else Display()
-    fun refresh(day: String): Display {
+    private fun stillSignedIn() = cloud.session()?.let {
+        sharedBusinessSessionKey(it) != null && sharedBusinessSessionKey(it) == sharedBusinessSessionKey(session)
+    } == true
+    fun cached(day: String): Display = synchronized(cache.lock) {
+        if (stillSignedIn() && cloud.session()?.let(::sharedBusinessSessionUnexpired) == true) cache.list(day).let {
+            Display(available = it.isNotEmpty(), snapshots = it, stale = true)
+        } else Display()
+    }
+    fun refresh(day: String): Display = synchronized(cache.lock) { refreshLocked(day) }
+    private fun refreshLocked(day: String): Display {
         if (!stillSignedIn()) return Display()
         val response = try { get("/grants?book=$book") }
         catch (e: Exception) {
@@ -144,7 +155,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
     fun targets(): List<Target> = get("/targets?book=$book").getJSONArray("targets").objects()
         .map { Target(Policy.uuid(it.getString("book_id")), it.getString("account_name") + " · " + it.getString("book_name")) }
-    fun change(source: String, recipient: String, revision: Long, action: String) {
+    fun change(source: String, recipient: String, revision: Long, action: String) = synchronized(cache.lock) {
         require(source == book || recipient == book)
         val body = JSONObject().put("source", source).put("recipient", recipient).put("expected_revision", revision)
         val endpoint = if (action == "INVITE") "/invite" else "/decision".also { body.put("action", action) }
@@ -154,15 +165,16 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 }
 
 @Composable
-internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook, selectedDay: String) {
-    val session = cloud.session() ?: return
-    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) return
-    val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull() ?: return
-    if (runCatching { Policy.day(selectedDay) }.isFailure) return
+internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
+    selectedDay: String): @Composable () -> Unit {
+    val session = cloud.session() ?: return {}
+    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) return {}
+    val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull() ?: return {}
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return {}
     val context = LocalContext.current
     val owner = context as? LifecycleOwner
-    val identity = session.baseUrl + "\n" + session.username + "\n" + bookId
-    key(identity, selectedDay) {
+    val identity = (sharedBusinessSessionKey(session) ?: return {}) + "\n" + bookId
+    return key(identity, selectedDay) {
         val client = remember(identity) { ResetClient(cloud, session, bookId,
             SnapshotCache(context.applicationContext, identity, bookId)) }
         val mutex = remember { Mutex() }
@@ -172,7 +184,7 @@ internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBoo
         var targets by remember { mutableStateOf(emptyList<Target>()) }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
-        var detail by remember { mutableStateOf<Pair<String, Sale>?>(null) }
+        var detail by remember { mutableStateOf<Pair<String, String>?>(null) }
         var collapsed by remember { mutableStateOf(emptySet<String>()) }
         LaunchedEffect(client, selectedDay) {
             display = withContext(Dispatchers.IO) { client.cached(selectedDay) }
@@ -205,7 +217,8 @@ internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBoo
             withContext(Dispatchers.IO) { client.change(source, recipient, revision, action) }
             display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
         }
-        if (!display.available) return@key
+        val render: @Composable () -> Unit = render@{
+        if (!display.available) return@render
         Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -232,7 +245,7 @@ internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBoo
                         Text(if (s.source in collapsed) "  ▾" else "  ▴")
                     }
                     if (s.source !in collapsed) s.rows.forEach { sale ->
-                        Row(Modifier.fillMaxWidth().clickable { detail = s.label to sale }.padding(vertical = 5.dp),
+                        Row(Modifier.fillMaxWidth().clickable { detail = s.source to sale.id }.padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(sale.place, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             Text(sale.amount.toPlainString(), color = MaterialTheme.colorScheme.primary)
@@ -245,10 +258,11 @@ internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBoo
                 Text("仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
             }
         }
-        detail?.let { (label, sale) ->
-            // Never show detail for a record no longer authorized / returned.
-            val current = display.snapshots.firstOrNull { it.label == label && it.rows.any { r -> r.id == sale.id } }
-                ?.rows?.firstOrNull { it.id == sale.id }
+        detail?.let { (source, saleId) ->
+            // Exact source identity, not display name; never show revoked/removed records.
+            val sourceSnapshot = display.snapshots.firstOrNull { it.source == source }
+            val current = sourceSnapshot?.rows?.firstOrNull { it.id == saleId }
+            val label = sourceSnapshot?.label.orEmpty()
             if (current != null) AlertDialog(onDismissRequest = { detail = null },
                 title = { Text("共享营业详情 · 只读") },
                 text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -293,5 +307,7 @@ internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBoo
                 Text("仅同步当天；单向授权，不自动反向共享。", style = MaterialTheme.typography.labelSmall)
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
+        }
+        render
     }
 }

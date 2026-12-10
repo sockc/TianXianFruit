@@ -4645,7 +4645,8 @@ class CloudSyncManager(
         endpoint: String, body: JSONObject? = null): JSONObject {
         fun checked(): CloudSession {
             val actual = requireSession()
-            if (actual.baseUrl != expected.baseUrl || actual.username != expected.username)
+            if (sharedBusinessSessionKey(actual) == null ||
+                sharedBusinessSessionKey(actual) != sharedBusinessSessionKey(expected))
                 throw CloudApiException(401, "账号已切换")
             return actual
         }

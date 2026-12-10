@@ -12012,6 +12012,8 @@ private fun SessionScreen(
         if (editId == null) todayRecords
         else todayRecords.filter { it.id != editId } + todayRecords.filter { it.id == editId }
     }
+    // Keep the read-only refresh alive for the whole business page, not a lazy item.
+    val renderSharedBusiness = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date)
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12299,14 +12301,6 @@ private fun SessionScreen(
                     }
                 }
             }
-        }
-
-        item {
-            SharedBusinessResetSection(
-                cloud = cloudSyncManager,
-                book = currentBook,
-                selectedDay = date
-            )
         }
 
         val showBusinessEntryForm =
@@ -12688,6 +12682,8 @@ private fun SessionScreen(
         }
         }
 
+
+        item { renderSharedBusiness() }
 
         item {
             HorizontalDivider(
