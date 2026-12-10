@@ -12388,6 +12388,12 @@ class AppDatabase(
         arrayOf(id.toString())
     ).use { c -> if (c.moveToFirst()) dailyRecord(c) else null }
 
+    /** Read-only identity lookup for owner visibility controls. No ledger mutation. */
+    internal fun businessVisibilitySyncId(id: Long, date: String): String? = readableDatabase.rawQuery(
+        "SELECT sync_id FROM store_daily_record WHERE id=? AND date=? AND deleted=0 LIMIT 1",
+        arrayOf(id.toString(), date)
+    ).use { c -> if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null }
+
     private fun invalidateCashSettlementForDate(db: SQLiteDatabase, date: String): Boolean {
         val now = System.currentTimeMillis()
         val ids = db.rawQuery(
