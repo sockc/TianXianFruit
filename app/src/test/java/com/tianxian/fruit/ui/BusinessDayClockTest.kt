@@ -17,6 +17,11 @@ class BusinessDayClockTest {
         assertEquals("2027-01-01",BusinessDayClock.currentDay(Instant.parse("2026-12-31T21:00:00Z")))
     }
 
+    @Test fun firstDayOfMonthStillBelongsToPreviousOperatingDayBeforeFive() {
+        assertEquals("2026-11-30",BusinessDayClock.currentDay(Instant.parse("2026-11-30T16:00:00Z")))
+        assertEquals("2026-12-01",BusinessDayClock.currentDay(Instant.parse("2026-11-30T21:00:00Z")))
+    }
+
     @Test fun rolloverDoesNotMoveHistoryOrActiveEditor() {
         val old="2026-12-10"; val next="2026-12-11"
         assertEquals(next,BusinessDayClock.rollover(old,old,next,false))
