@@ -11186,7 +11186,8 @@ private fun SessionScreen(
     onOpenCustomerAnalysis: (String, Long?) -> Unit
 ) {
     val date = workDate
-    val sharedEditGate = remember(currentBook.id, date, cloudSyncManager.session()?.username) { SharedBusinessInlineGate() }
+    val sharedSessionKey = cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }
+    val sharedEditGate = remember(currentBook.id, date, sharedSessionKey) { SharedBusinessInlineGate() }
     val stores = remember(dataVersion) { db.getStores() }
     val partners = remember(dataVersion) { db.getPartners() }
 
@@ -11937,10 +11938,16 @@ private fun SessionScreen(
         isError = false
     }
 
-    val businessDirtyNow =
-        (editingRecordId != null || newBusinessFormExpanded) &&
+    // On a day with no records, the local form is visible without pressing "new".
+    // Protect amounts/customer input in that form before opening a shared editor too.
+    val implicitLocalDraftHasInput = todayRecords.isEmpty() && editingRecordId == null &&
+        !newBusinessFormExpanded && (receiptRows.size > 1 ||
+            receiptRows.any { row -> listOf(row.wechat, row.alipay, row.cash).any { it.isNotBlank() } } ||
+            listOf(expense, openingStock, closingStock, newCustomer, oldCustomer).any { it.isNotBlank() })
+    val businessDirtyNow = implicitLocalDraftHasInput ||
+        ((editingRecordId != null || newBusinessFormExpanded) &&
             businessBaselineFingerprint.isNotBlank() &&
-            currentBusinessFingerprint() != businessBaselineFingerprint
+            currentBusinessFingerprint() != businessBaselineFingerprint)
     fun changeBusinessDate(
         nextDate: String
     ) {

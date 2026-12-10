@@ -203,11 +203,14 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): @Composable () -> Unit {
     // The shared section is for the current business day only; no history UI or historical pull.
-    if (selectedDay != Policy.today()) return {}
+    // A draft open across midnight still needs its close/recovery controls.
+    // It may not display previous-day shared records or submit new historical edits.
+    if (selectedDay != Policy.today() && !gate.active) return {}
     val session = cloud.session() ?: return { SharedBusinessUnavailable("请先登录云端账号") }
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
         return { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }

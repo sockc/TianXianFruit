@@ -39,7 +39,8 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
         self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != Policy.today()) return {}',UI)
+        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return {}',UI)
+        self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
         self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
@@ -65,3 +66,12 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("draft.refreshProof(loaded)",UI)
         self.assertIn("data.optString(it) != next.optString(it)",EDIT)
         self.assertIn("pendingEdit != null",UI)
+
+    def test_implicit_local_entry_and_day_rollover_are_protected(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
+        self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
+        self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
+        self.assertIn("if (!isCurrent && !gate.active) return@render",UI)
+        self.assertIn("if (gate.active && !editorRendered)",UI)
+        self.assertIn("已跨营业日，不能继续修改",UI)
