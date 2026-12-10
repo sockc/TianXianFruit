@@ -12304,8 +12304,13 @@ private fun SessionScreen(
                                 val visibility=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==sid }
                                 if(visibility==null) Text("待核对共享",style=MaterialTheme.typography.labelSmall,
                                     color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                else BusinessRecordVisibilityToggle(visibility.enabled,!sharedBusinessSection.visibilityBusy,
-                                    onChange={ sharedBusinessSection.onRecordShare(visibility.recordId,it) })
+                                else {
+                                    val pending=sharedBusinessSection.visibilityIntents.firstOrNull { it.record==sid && it.day==record.date }
+                                    BusinessRecordVisibilityToggle(pending?.enabled ?: visibility.enabled,
+                                        !sharedBusinessSection.visibilityBusy && pending==null,
+                                        pendingLabel=if(pending==null) "" else if(pending.error.isEmpty()) "待同步" else "需核对",
+                                        onChange={ sharedBusinessSection.onRecordShare(visibility.recordId,it) })
+                                }
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(
