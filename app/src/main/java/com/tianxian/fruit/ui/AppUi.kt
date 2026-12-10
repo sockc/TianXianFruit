@@ -12328,7 +12328,21 @@ private fun SessionScreen(
                             )
                             val initial=ownInitialShares[record.id]
                             if(initial!=null) {
-                                BusinessRecordVisibilityToggle(initial.choice.enabled,false,pendingLabel="待确认",onChange={})
+                                val canChange=initial.request==null && sharedSessionKey!=null &&
+                                    initial.choice.sessionKey==sharedSessionKey && initial.choice.book==currentBook.id &&
+                                    currentBook.permission=="OWNER" && currentBook.cloudBookId==currentBook.id
+                                BusinessRecordVisibilityToggle(initial.choice.enabled,canChange,
+                                    pendingLabel=if(initial.request==null) "待同步" else "待确认",
+                                    onChange={ enabled ->
+                                        if(sharedSessionKey!=null && db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sharedSessionKey,enabled)) {
+                                            message="共享设置已在本机保存，待营业同步"
+                                            isError=false
+                                        } else {
+                                            message="营业已进入上传确认，请核对后再修改共享"
+                                            isError=true
+                                        }
+                                        onChanged()
+                                    })
                                 Spacer(Modifier.width(6.dp))
                             } else if(sharedBusinessSection.visibilityEnabled) {
                                 val sid=ownVisibilityIds[record.id]
