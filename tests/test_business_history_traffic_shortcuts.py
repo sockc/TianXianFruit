@@ -11,7 +11,8 @@ class BusinessHistoryTrafficShortcutsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = APP_UI.read_text(encoding="utf-8")
-        today = cls.source.index('Text("当天营业记录"')
+        # Both the original and explicitly labeled local-record heading delimit the same section.
+        today = cls.source.index('Text("当天营业记录')
         history = cls.source.index('Text(\n                        "营业历史  ›"', today)
         # "营业历史" heading starts after the selected day's saved records.
         cls.today_section = cls.source[today:history]
