@@ -3554,11 +3554,11 @@ class CloudSyncManager(
         recordId!=null && referenceEditorPrefs.getStringSet(referenceFenceKey(bookId),emptySet()).orEmpty().contains(recordId)
 
     @Synchronized
-    private fun rememberReferenceFences(bookId:String,protected:Set<String>) {
-        if(protected.isEmpty())return
+    private fun rememberReferenceFences(bookId:String,protectedIds:Set<String>) {
+        if(protectedIds.isEmpty())return
         val key=referenceFenceKey(bookId)
         val prior=referenceEditorPrefs.getStringSet(key,emptySet()).orEmpty().toSet()
-        if(!prior.containsAll(protected)) check(referenceEditorPrefs.edit().putStringSet(key,prior+protected).commit()) {
+        if(!prior.containsAll(protectedIds)) check(referenceEditorPrefs.edit().putStringSet(key,prior+protectedIds).commit()) {
             "共享营业编辑保护未可靠保存，暂缓营业同步"
         }
     }
@@ -4774,7 +4774,7 @@ class CloudSyncManager(
 
         check(response.getString("book_id")==book.id) {"同步账本身份异常"}
         val referenceFences=SharedBusinessOwnEditorV108.fences(response)
-        referenceFences?.let { rememberReferenceFences(book.id,it.protected) }
+        referenceFences?.let { rememberReferenceFences(book.id,it.protectedIds) }
         val array =
             response.getJSONArray(
                 "events"
