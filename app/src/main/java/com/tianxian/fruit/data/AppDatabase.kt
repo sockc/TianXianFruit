@@ -12434,6 +12434,15 @@ class AppDatabase(
     ).use { c -> if (c.moveToFirst()) dailyRecord(c) else null }
 
     /** Read-only identity lookup for owner visibility controls. No ledger mutation. */
+    /** Existing local identities include tombstones; restored records must not enter the initial API. */
+    internal fun hasBusinessIdentity(date:String,store:StoreOption):Boolean {
+        val stable=store.syncId.ifBlank { getStoreSyncId(store.id) }
+        return readableDatabase.rawQuery(
+            "SELECT 1 FROM store_daily_record WHERE date=? AND (store_id=? OR (?<>'' AND store_sync_id=?)) LIMIT 1",
+            arrayOf(date,store.id.toString(),stable,stable)
+        ).use { it.moveToFirst() }
+    }
+
     internal fun businessVisibilitySyncId(id: Long, date: String): String? = readableDatabase.rawQuery(
         "SELECT sync_id FROM store_daily_record WHERE id=? AND date=? AND deleted=0 LIMIT 1",
         arrayOf(id.toString(), date)
