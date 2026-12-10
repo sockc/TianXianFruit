@@ -3549,7 +3549,7 @@ class CloudSyncManager(
 
     private fun referenceFenceKey(bookId:String)="records:"+bookId
 
-    @Synchronized
+    // Thread-safe SharedPreferences read; never wait on the network sync monitor from UI.
     internal fun referenceOwnEditProtected(bookId:String,recordId:String?):Boolean =
         recordId!=null && referenceEditorPrefs.getStringSet(referenceFenceKey(bookId),emptySet()).orEmpty().contains(recordId)
 
@@ -3856,7 +3856,8 @@ class CloudSyncManager(
                 pullBatch(
                     session,
                     book,
-                    cursor
+                    cursor,
+                    referenceBootstrap=count==0
                 )
 
             // A correction may race with the preceding status fetch. Read
@@ -4748,7 +4749,8 @@ class CloudSyncManager(
     private fun pullBatch(
         session: CloudSession,
         book: LedgerBook,
-        since: Long
+        since: Long,
+        referenceBootstrap:Boolean=false
     ): PullBatch {
         val encodedBook =
             URLEncoder.encode(
@@ -4765,7 +4767,7 @@ class CloudSyncManager(
                     "/api/v1/sync/pull" +
                         "?book_id=$encodedBook" +
                         "&since=$since" +
-                        "&limit=200&reference_edit_fence_v108=true",
+                        "&limit=200&reference_edit_fence_v108=true&reference_edit_bootstrap_v108=$referenceBootstrap",
                 body = null,
                 token = session.token
             ) as JSONObject
