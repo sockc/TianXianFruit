@@ -578,11 +578,15 @@ private fun PageSyncStatus(
 
     var showDetails by remember { mutableStateOf(false) }
     var pendingDetails by remember(syncContext.currentBook.id) { mutableStateOf<List<String>>(emptyList()) }
+    var recoveryCandidate by remember(syncContext.currentBook.id){mutableStateOf<PendingOriginalDelete?>(null)}
+    var showOriginalDeleteRecovery by remember(syncContext.currentBook.id){mutableStateOf<PendingOriginalDelete?>(null)}
     LaunchedEffect(showDetails,syncContext.currentBook.id,syncContext.refreshVersion){
         pendingDetails=emptyList()
-        if(showDetails) pendingDetails=withContext(Dispatchers.IO){
+        recoveryCandidate=null
+        if(showDetails) {
+          val result=withContext(Dispatchers.IO){
             val db=syncContext.db
-            db.getPendingSyncChanges(4).take(3).map{change ->
+            val details=db.getPendingSyncChanges(4).take(3).map{change ->
                 val payload=db.getSyncPayload(change.tableName,change.recordSyncId)
                 val date=payload?.optString("date").orEmpty()
                 val store=payload?.optString("store_name").orEmpty()
@@ -593,6 +597,12 @@ private fun PageSyncStatus(
                     (if(amount.isNotBlank()) " · 营业额 "+amount else "")+
                     " · ID "+change.recordSyncId
             }
+            details to if(syncContext.currentBook.permission=="OWNER" && syncContext.currentBook.cloudEnabled &&
+                syncContext.currentBook.cloudBookId==syncContext.currentBook.id)
+                PendingOriginalDelete.read(db) else null
+          }
+          pendingDetails=result.first
+          recoveryCandidate=result.second
         }
     }
     var showCashChoiceDialog by remember { mutableStateOf(false) }
@@ -691,6 +701,11 @@ private fun PageSyncStatus(
                             style=MaterialTheme.typography.bodySmall)
                         pendingDetails.forEach{detail->Text(detail,style=MaterialTheme.typography.bodySmall)}
                     }
+                    recoveryCandidate?.let{ candidate ->
+                        OutlinedButton(enabled=!syncContext.syncing,onClick={
+                            showDetails=false;showOriginalDeleteRecovery=candidate
+                        },modifier=Modifier.fillMaxWidth()){Text("核对并完成遗留营业删除")}
+                    }
                     if (effectiveError.isNotBlank()) {
                         Text(
                             "最近错误：$effectiveError",
@@ -727,6 +742,13 @@ private fun PageSyncStatus(
         )
     }
 
+    showOriginalDeleteRecovery?.let{ candidate ->
+        PendingOriginalDeleteRecoveryDialog(syncContext.db,syncContext.cloudSyncManager,syncContext.currentBook,candidate,
+            onClose={showOriginalDeleteRecovery=null},onChanged={
+                showOriginalDeleteRecovery=null
+                syncContext.requestSync()
+            })
+    }
     if (showCashChoiceDialog) {
         val choice = CustomerCashConflictStore.read(appContext, syncContext.currentBook.id)
         AlertDialog(

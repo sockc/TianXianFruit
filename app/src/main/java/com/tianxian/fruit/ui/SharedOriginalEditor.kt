@@ -18,7 +18,8 @@ import java.util.UUID
  * The existing local-first ordinary ledger editor is unchanged. */
 @Composable
 internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant,day:String,
-    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={},startDelete:Boolean=false,deletePreviewOnly:Boolean=false) {
+    row:SharedBusinessRow,enabled:Boolean,onChanged:()->Unit,onBusyChange:(Boolean)->Unit={},startDelete:Boolean=false,deletePreviewOnly:Boolean=false,
+    preDeleteCheck:(()->Boolean)?=null) {
     val context=LocalContext.current.applicationContext
     val runtime=remember(context) { SharedImportRecoveryRuntime.get(context) }
     var snapshot by remember(client,grant,day,row.id,row.version) { mutableStateOf<SharedEditSnapshot?>(null) }
@@ -137,6 +138,7 @@ internal fun SharedOriginalEditor(client:UnifiedSharingClient,grant:UnifiedGrant
                             try {
                                 withContext(Dispatchers.IO) {
                                     check(activeBook()!=null)
+                                    check(preDeleteCheck?.invoke()!=false){"本机遗留删除任务已变化，请重新核对"}
                                     client.deleteSharedOriginal(grant,day,old,runtime.cloud.unifiedSharingDeviceId(client),operation)
                                     activeBook()?.let {runtime.cloud.scheduleAutoSync(it)}
                                 }
