@@ -4368,9 +4368,6 @@ class AppDatabase(
             if(existing!=null) {
                 val request=JSONObject(existing)
                 check(request.getString("book_id")==book && request.getString("device_id")==device)
-                check(change.operation!="DELETE" || !request.has("initial_share_enabled") || !intent.choice.enabled) {
-                    "已发送的开启共享请求结果未知，记录已删除，请先核对原请求"
-                }
                 db.setTransactionSuccessful()
                 return intent
             }
@@ -4383,17 +4380,24 @@ class AppDatabase(
                     .put("operation",change.operation).put("payload",snapshot.payload)))
             // A never-sent local deletion may only send its exact tombstone.
             if(change.operation=="UPSERT") request.put("initial_share_enabled",intent.choice.enabled)
-            val sealed=BusinessInitialShareStore.seal(db,intent,request,snapshot.localChangeIds)
+            val sealed=BusinessInitialShareStore.seal(db,intent,request,snapshot.localChangeIds,getServerCursor())
             db.setTransactionSuccessful()
             return sealed
         } finally { db.endTransaction() }
     }
 
-    internal fun finishInitialBusinessShare(intent:BusinessInitialShareIntent) {
+    internal fun initialBusinessShareNeedsReview(sid:String,book:String,sessionKey:String):Boolean =
+        BusinessInitialShareStore.needsReview(readableDatabase,sid,book,sessionKey)
+
+    internal fun clearInitialBusinessShareReview(sid:String,book:String,sessionKey:String) {
+        BusinessInitialShareStore.clearReview(writableDatabase,sid,book,sessionKey)
+    }
+
+    internal fun finishInitialBusinessShare(intent:BusinessInitialShareIntent,review:Boolean=false) {
         val db=writableDatabase
         db.beginTransaction()
         try {
-            BusinessInitialShareStore.finish(db,intent)
+            BusinessInitialShareStore.finish(db,intent,review)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
@@ -13003,11 +13007,18 @@ class AppDatabase(
         }
     }
 
+    fun initialBusinessShareDeleteBlocked(id:Long,date:String):Boolean =
+        businessVisibilitySyncId(id,date)?.let { initialBusinessShare(it) }?.let {
+            it.choice.enabled && it.request?.let { raw -> JSONObject(raw).has("initial_share_enabled") }==true
+        }==true
+
     fun deleteStoreDailyRecord(id: Long): Boolean {
         val old = getStoreDailyRecordById(id) ?: return false
         val db = writableDatabase
         db.beginTransaction()
         val deleted = try {
+            // If an enabled UPSERT has already left the device, reconcile it before deletion.
+            if(initialBusinessShareDeleteBlocked(id,old.date)) return false
             val now = System.currentTimeMillis()
             val changed = db.update("store_daily_record", ContentValues().apply {
                 put("deleted", 1)
