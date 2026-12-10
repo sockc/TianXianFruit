@@ -311,7 +311,7 @@ internal fun OvernightInlineNumber(
     var open by remember(date,storeId,partnerId,channel) { mutableStateOf(false) }
     var input by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
     var error by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
-    OvernightAmountNumber(amount,partnerId!=null) {
+    OvernightAmountNumber(amount,enabled=partnerId!=null) {
         error=""
         input=amount?.let { if(it==0.0) "0" else
             String.format(Locale.US,"%.2f",it) }.orEmpty()
