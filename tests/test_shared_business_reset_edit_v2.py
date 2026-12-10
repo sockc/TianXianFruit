@@ -32,15 +32,15 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
         self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")',cloud)
 
-    def test_same_shape_shared_card_today_only(self):
+    def test_same_shape_shared_card_authorized_day_only(self):
         page=(B/"ui/AppUi.kt").read_text()
         self.assertIn("当天营业记录 · 本人",page)
         self.assertIn("private fun SharedBusinessRecordCard",UI)
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
-        self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}',UI)
-        self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
+        self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit && nightOnly) "可登记凌晨" else if (canEdit) "可修改" else "仅查看"',UI)
+        self.assertIn('if (selectedDay > Policy.today() && !gate.active) return SharedBusinessSection(false) {}',UI)
+        self.assertIn("if (canShowDay) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
         self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
@@ -72,7 +72,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
         self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
         self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
-        self.assertIn("if (!isCurrent && !gate.active) return@render",UI)
+        self.assertIn("if (!canShowDay && !gate.active) return@render",UI)
         self.assertIn("if (gate.active && !editorRendered)",UI)
         self.assertIn("已跨营业日，不能继续修改",UI)
 
@@ -126,7 +126,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('body.put("overnight_only",true)',EDIT)
         self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
         self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
-        self.assertIn('if (isCurrent) display.snapshots.forEach',UI)
+        self.assertIn('if (canShowDay) display.snapshots.forEach',UI)
 
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
@@ -135,3 +135,14 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("overnight[c.id]?.takeIf { it.changed() }?.change(c)",EDIT)
         self.assertIn('if (changes.isNotEmpty()) body.put("overnight_changes"',EDIT)
         self.assertIn("if (!morning.following.editable && !nextDay.isAfter(today))",EDIT)
+
+    def test_authorized_history_cache_is_separate_and_previous_night_scoped(self):
+        self.assertIn('response.optBoolean("history_enabled",false)',UI)
+        self.assertIn('"shared-business-v107/"',UI)
+        self.assertIn('historyCache.clear()',UI)
+        self.assertIn('Policy.allowsHistory(day,serverDay,it.historyPeriods)',UI)
+        self.assertIn('grant_revision=${g.revision}',UI)
+        self.assertIn('if (isCurrent && !display.historyEnabled && display.nightEnabled',UI)
+        self.assertIn('openEditor(g,sale,nightOnly=isPreviousNight)',UI)
+        self.assertIn('gate.overnightOnly==isPreviousNight',UI)
+        self.assertNotIn('"/history-commit"',UI)
