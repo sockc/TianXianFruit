@@ -164,6 +164,8 @@ class CloudSyncManager(
     private val sharedImportAdmissions = mutableMapOf<String, SharedImportAdmission>()
     private val sharedImportScheduled = mutableSetOf<String>()
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
+    // In-memory negative capability cache; no independent job or recurring request.
+    private val referenceDispatchCooldown = linkedMapOf<String, Long>()
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
         SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
             prefs.getString("shared_import_login_epoch_v212", null) ?: "legacy", bookId)
@@ -172,6 +174,7 @@ class CloudSyncManager(
         sharedImportAdmissions.clear()
         sharedImportScheduled.clear()
         sharedImportReadbackLimiter.clear()
+        referenceDispatchCooldown.clear()
     }
 
     private val autoRunning =
@@ -3430,6 +3433,8 @@ class CloudSyncManager(
         // Customer receipts use an isolated, server-versioned API. Errors do
         // not masquerade as full success and never roll back ledger accounting.
         var customerSyncNote = ""
+        var customerSyncConfirmed = false
+        var referenceCopyNote = ""
         val canViewCustomer = cloudBook.role in setOf("OWNER", "SUPERADMIN") ||
             "stats.view" in cloudBook.permissions
         if (canViewCustomer && !sharedCollisionDeferred) {
@@ -3456,6 +3461,7 @@ class CloudSyncManager(
                 )
             }
             if (customer.isSuccess) {
+                customerSyncConfirmed = true
                 val count = customer.getOrThrow()
                 customerSyncNote = "客流：上传 ${count.uploaded} 条，下载 ${count.downloaded} 条，耗时${count.elapsedMs / 1000}秒" +
                     (if (count.existingBatchMetadata > 0)
@@ -3483,6 +3489,39 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
+        // V108: one server-side reconciliation wakeup within the existing ordinary
+        // sync, after local uploads, ordinary downloads and customer sync succeeded.
+        // Nothing is calculated or inserted into the local ledger by this request.
+        if (scheduleSharedImport && customerSyncConfirmed && cloudBook.role == "OWNER" &&
+            cloudBook.id == book.id && !sharedCollisionDeferred && conflictCount == 0 &&
+            blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
+            db.getPendingSyncChangeCount() == 0 && db.getManualSyncConflictCount() == 0) {
+            try {
+                val report = dispatchBusinessReferenceV108(current, cloudBook.id)
+                if (report != null) {
+                    val changed = report.getInt("changed_count")
+                    val held = report.getInt("held_source_count") + report.getInt("held_target_count")
+                    if (changed > 0) {
+                        // Existing native sync event readback, not a separate posting
+                        // table or local amount calculation. Do not pull over fresh edits.
+                        check(db.getPendingSyncChangeCount() == 0 &&
+                            db.getManualSyncConflictCount() == 0) { "本机新增修改保留，引用结果下次同步" }
+                        val live = requireSession()
+                        check(sharedBusinessSessionKey(live) == sharedBusinessSessionKey(current)) { "账号已切换" }
+                        val pulled = pullAll(live, db, book, db.getServerCursor(), changedTables)
+                        downloadedCount += pulled.first
+                        cursor = pulled.second
+                        conflictCount = db.getManualSyncConflictCount()
+                        check(conflictCount == 0) { "引用结果需核对普通同步冲突" }
+                    }
+                    if (held > 0) referenceCopyNote = "共享营业部分待映射或核对（来源 ${report.getInt("held_source_count")}，位置 ${report.getInt("held_target_count")}）"
+                }
+            } catch (e: Exception) {
+                referenceCopyNote = "共享营业引用未确认，下次正常同步重新核对"
+                db.setLastCloudSync(db.getLastCloudSyncAt(), referenceCopyNote)
+                android.util.Log.w("TianXianSync", "V108 reference reconciliation/readback incomplete", e)
+            }
+        }
         // Only a successful normal push/pull can admit auxiliary work. The
         // scan opens its own DB and does not hold the ordinary sync monitor.
         if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
@@ -3499,12 +3538,38 @@ class CloudSyncManager(
                 conflictCount,
             serverCursor =
                 cursor,
-            message = if (customerSyncNote.isBlank()) message
-                else "$message；$customerSyncNote",
+            message = listOf(message, customerSyncNote, referenceCopyNote).filter { it.isNotBlank() }.joinToString("；"),
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
                 sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
         )
+    }
+
+    private fun dispatchBusinessReferenceV108(expected: CloudSession, bookId: String): JSONObject? {
+        val live = requireSession()
+        val identity = sharedBusinessSessionKey(live) ?: return null
+        if (closed || sharedBusinessSessionKey(expected) != identity || !sharedBusinessSessionUnexpired(live)) return null
+        val scope = identity + "\\n" + bookId
+        val now = android.os.SystemClock.elapsedRealtime()
+        if ((referenceDispatchCooldown[scope] ?: 0L) > now) return null
+        val day = com.tianxian.fruit.ui.BusinessDayClock.currentDay()
+        val device = sharedBusinessResetDeviceId(live)
+        val raw = try {
+            sharedBusinessResetRequest(live, "POST", "/reference-reconcile", JSONObject()
+                .put("recipient", bookId).put("day", day).put("day_clock", "0500").put("device_id", device))
+        } catch (e: CloudApiException) {
+            if (e.statusCode in setOf(404, 405)) {
+                if (referenceDispatchCooldown.size >= 64) referenceDispatchCooldown.clear()
+                referenceDispatchCooldown[scope] = now + 600_000L
+                return null
+            }
+            throw e
+        }
+        check(raw.getInt("protocol") == 1 && raw.getString("recipient_book_id") == bookId &&
+            raw.getString("business_day") == day)
+        check(listOf("changed_count", "unchanged_count", "held_source_count", "held_target_count").all { raw.getInt(it) >= 0 })
+        referenceDispatchCooldown.remove(scope)
+        return raw
     }
 
     private fun enqueueSharedImport(book: LedgerBook, current: CloudSession, cloudBookId: String,
@@ -4733,9 +4798,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")
