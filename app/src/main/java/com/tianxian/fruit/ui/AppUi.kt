@@ -12082,6 +12082,9 @@ private fun SessionScreen(
             }
         })
     val renderSharedBusiness = sharedBusinessSection.content
+    val ownVisibilityIds=remember(dataVersion,date,todayRecords) {
+        todayRecords.associate { it.id to db.businessVisibilitySyncId(it.id,it.date) }
+    }
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12296,6 +12299,15 @@ private fun SessionScreen(
                                     FontWeight.Bold,
                                 maxLines = 1
                             )
+                            if(sharedBusinessSection.visibilityEnabled) {
+                                val sid=ownVisibilityIds[record.id]
+                                val visibility=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==sid }
+                                if(visibility==null) Text("待核对共享",style=MaterialTheme.typography.labelSmall,
+                                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                else BusinessRecordVisibilityToggle(visibility.enabled,!sharedBusinessSection.visibilityBusy,
+                                    onChange={ sharedBusinessSection.onRecordShare(visibility.recordId,it) })
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Text(
                                 "营业额 ${money(record.revenue)}",
                                 color =
