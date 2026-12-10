@@ -12145,7 +12145,7 @@ private fun SessionScreen(
         if (todayRecords.isNotEmpty()) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("当天营业记录", fontWeight = FontWeight.Bold,
+                    Text("当天营业记录 · 本人", fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.weight(1f))
                     val positionCount = todayRecords.map { row ->
@@ -12302,6 +12302,9 @@ private fun SessionScreen(
                 }
             }
         }
+
+        // Display only: never include shared snapshots in todayRecords or financial totals.
+        item { renderSharedBusiness() }
 
         val showBusinessEntryForm =
             editingRecordId != null ||
@@ -12682,8 +12685,6 @@ private fun SessionScreen(
         }
         }
 
-
-        item { renderSharedBusiness() }
 
         item {
             HorizontalDivider(

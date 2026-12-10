@@ -4641,7 +4641,17 @@ class CloudSyncManager(
     }
 
     // Independent cross-ledger business protocol. Never calls the ordinary sync writer.
-    internal fun sharedBusinessResetDeviceId(): String = ledgerManager.deviceId
+    internal fun sharedBusinessResetDeviceId(expected: CloudSession): String {
+        val actual = requireSession()
+        val key = sharedBusinessSessionKey(actual)
+        if (key == null || key != sharedBusinessSessionKey(expected))
+            throw CloudApiException(401, "账号已切换，请重新打开营业表")
+        // Match login, registration, refresh and ordinary sync. Never use the raw local device UUID.
+        val device = serverDeviceId(actual)
+        if (sharedBusinessTokenDeviceId(actual) != device)
+            throw CloudApiException(403, "当前登录设备身份不匹配，请重新验证云端账号")
+        return device
+    }
     internal fun sharedBusinessResetRequest(expected: CloudSession, method: String,
         endpoint: String, body: JSONObject? = null): JSONObject {
         fun checked(): CloudSession {
@@ -4654,6 +4664,11 @@ class CloudSyncManager(
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today")) ||
             (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result")))
         val actual = checked()
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result")) {
+            val device = sharedBusinessResetDeviceId(expected)
+            if (body?.optString("device_id") != device)
+                throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")
+        }
         val result = requestJson(actual.baseUrl, method, "/api/v1/shared-business-reset" + endpoint, body, actual.token)
         checked()
         return result as JSONObject
