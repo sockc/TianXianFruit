@@ -1,6 +1,8 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -27,6 +29,8 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     var promotionSupported by remember(client,grant) { mutableStateOf(false) }
     var withdrawalSupported by remember(client,grant) { mutableStateOf(false) }
     var confirmDisable by remember(client,grant) { mutableStateOf(false) }
+    var renewSupported by remember(client,grant){mutableStateOf(false)}
+    var confirmRenew by remember(client,grant){mutableStateOf(false)}
     var working by remember(client,grant) { mutableStateOf(false) }
     var error by remember(client,grant) { mutableStateOf("") }
     val scope=rememberCoroutineScope()
@@ -43,6 +47,8 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         promotionSupported=false
         withdrawalSupported=false
         confirmDisable=false
+        renewSupported=false
+        confirmRenew=false
         error=""
         scope.launch {
             try {
@@ -58,15 +64,16 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
                         check(v.rows.map{it.id to it.version}.toSet()==dayData.rows.map{it.id to it.version}.toSet())
                         p to v
                     } else null
-                    Triple(dayData,mapData,plan) to Triple(grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported(),client.isolatedPromotionSupported(),client.referenceWithdrawalSupported())
+                    Triple(dayData,mapData,plan) to (Triple(grant.access==SharingAccess.EDIT && client.isolatedSharedEditSupported(),client.isolatedPromotionSupported(),client.referenceWithdrawalSupported()) to client.mappingRenewSupported())
                 }
                 report=result.first.first
                 mappings=result.first.second
                 preference=result.first.third?.first
                 preview=result.first.third?.second
-                editSupported=result.second.first
-                promotionSupported=result.second.second
-                withdrawalSupported=result.second.third
+                editSupported=result.second.first.first
+                promotionSupported=result.second.first.second
+                withdrawalSupported=result.second.first.third
+                renewSupported=result.second.second
                 effective=preference?.effectiveDay.orEmpty()
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) {
@@ -76,7 +83,7 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
     }
     TextButton(enabled=enabled && !working,onClick={
         expanded=!expanded
-        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;editSupported=false;promotionSupported=false;error=""}
+        if(expanded) read() else {report=null;mappings=null;preference=null;preview=null;editSupported=false;promotionSupported=false;renewSupported=false;confirmRenew=false;error=""}
     }) { Text(if(expanded) "收起共享营业" else "查看营业及映射") }
     if(expanded) {
         OutlinedTextField(value=day,onValueChange={day=it.take(10);report=null;preview=null;error=""},
@@ -154,6 +161,29 @@ internal fun SharedBusinessReadPanel(client:UnifiedSharingClient, grant:UnifiedG
         mappings?.let { data ->
             HorizontalDivider()
             Text("位置及收款人映射",style=MaterialTheme.typography.titleSmall)
+            val renewal=data.rows.filter{it.previousTargetId!=null}
+            if(renewSupported && renewal.isNotEmpty()){
+                Text("重新授权后有 ${renewal.size} 项原映射待确认，未确认前不参与入账。",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+                TextButton(enabled=enabled && !working && renewal.size<=100,onClick={confirmRenew=true}){
+                    Text("一键确认原映射（${renewal.size}项）")
+                }
+                if(confirmRenew){
+                    AlertDialog(onDismissRequest={confirmRenew=false},title={Text("确认沿用原有映射？")},
+                        text={Column(Modifier.heightIn(max=280.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Text("仅恢复这次授权下的原位置和收款人映射，不改变已有营业、历史收款人或引用开关。若当前已开启引用，之后符合条件的新入账可能继续同步。")
+                            renewal.forEach{r->
+                                val name=data.targets.getValue(r.kind).single{it.id==r.previousTargetId}.name
+                                Text(r.name+" → "+name,style=MaterialTheme.typography.bodySmall)
+                            }
+                        }},
+                        confirmButton={TextButton(enabled=enabled && !working,onClick={
+                            confirmRenew=false;read{client.renewBusinessMappings(grant,data)}
+                        }){Text("确认全部")}},
+                        dismissButton={TextButton(onClick={confirmRenew=false}){Text("取消")}})
+                }
+            }
             data.rows.forEach { row ->
                 val options=data.targets.getValue(row.kind)
                 var menu by remember(grant,row) { mutableStateOf(false) }

@@ -24,7 +24,7 @@ internal data class SharedBusinessRow(val id:String,val store:String,val revenue
 internal data class SharedBusinessDay(val rows:List<SharedBusinessRow>,val blocked:Int)
 internal data class SharedBusinessTarget(val id:String,val name:String)
 internal data class SharedBusinessMapping(val kind:String,val sourceId:String,val name:String,
-    val targetId:String?,val revision:Long)
+    val targetId:String?,val revision:Long,val previousTargetId:String?=null,val previousGrantRevision:Long?=null)
 internal data class SharedBusinessMappings(val rows:List<SharedBusinessMapping>,
     val targets:Map<String,List<SharedBusinessTarget>>)
 
@@ -225,9 +225,17 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
         }
         val data=rows(j.getJSONArray("rows")) { row ->
             SharedBusinessMapping(row.getString("kind"),row.getString("source_sync_id"),row.getString("source_name"),
-                if(row.isNull("target_sync_id")) null else row.getString("target_sync_id"),row.getLong("revision")).also {
+                if(row.isNull("target_sync_id")) null else row.getString("target_sync_id"),row.getLong("revision"),
+                if(row.isNull("previous_target_sync_id")) null else row.getString("previous_target_sync_id"),
+                if(row.isNull("previous_grant_revision")) null else row.getLong("previous_grant_revision")).also {
                 require(it.kind in kinds && it.sourceId.isNotBlank() && it.revision>=0)
                 require(it.targetId==null || targets.getValue(it.kind).any { t->t.id==it.targetId })
+                val previous=it.previousTargetId
+                val previousGrant=it.previousGrantRevision
+                require((previous==null)==(previousGrant==null))
+                if(previous!=null) require(it.targetId==null && it.revision>0 &&
+                    previousGrant!=null && previousGrant in 1L until g.revision &&
+                    targets.getValue(it.kind).any { t->t.id==previous })
             }
         }
         require(data.distinctBy{it.kind to it.sourceId}.size==data.size)
@@ -235,6 +243,34 @@ internal class UnifiedSharingClient(private val session:CloudSession, bookId:Str
     }
     fun businessMappings(g:UnifiedGrant):SharedBusinessMappings =
         parseMappings(g,request("GET","$prefix/business/mappings?${businessQuery(g)}"))
+
+    fun mappingRenewSupported():Boolean {
+        val c=request("GET","$prefix/capabilities")
+        return c.optInt("version")==2 && c.optBoolean("business_mapping_renew_v101")
+    }
+
+    /** Explicitly confirm previous stable IDs. No preference change or automatic POST retry. */
+    fun renewBusinessMappings(g:UnifiedGrant,old:SharedBusinessMappings):SharedBusinessMappings {
+        businessQuery(g)
+        check(mappingRenewSupported()){"服务器未开放原映射确认"}
+        val candidates=old.rows.filter{it.previousTargetId!=null}
+        require(candidates.size in 1..100 && candidates.distinctBy{it.kind to it.sourceId}.size==candidates.size)
+        val items=JSONArray()
+        for(r in candidates){
+            val target=requireNotNull(r.previousTargetId)
+            val previousGrant=requireNotNull(r.previousGrantRevision)
+            require(r.targetId==null && r.revision>0 && previousGrant in 1L until g.revision &&
+                old.targets.getValue(r.kind).any{it.id==target})
+            items.put(JSONObject().put("kind",r.kind).put("source_sync_id",r.sourceId)
+                .put("target_sync_id",target).put("expected_revision",r.revision)
+                .put("previous_grant_revision",previousGrant))
+        }
+        val result=parseMappings(g,request("POST","$prefix/business/mappings/renew",
+            JSONObject().put("source",g.source).put("recipient",book).put("grant_revision",g.revision).put("items",items)))
+        require(candidates.all{r->result.rows.singleOrNull{it.kind==r.kind && it.sourceId==r.sourceId}
+            ?.let{it.targetId==r.previousTargetId && it.revision==r.revision+1 && it.previousTargetId==null}==true})
+        return result
+    }
 
     fun setBusinessMapping(g:UnifiedGrant,row:SharedBusinessMapping,target:SharedBusinessTarget):SharedBusinessMappings {
         businessQuery(g)
