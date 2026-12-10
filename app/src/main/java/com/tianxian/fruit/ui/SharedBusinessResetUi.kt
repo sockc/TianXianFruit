@@ -1,0 +1,297 @@
+package com.tianxian.fruit.ui
+
+import android.content.Context
+import android.util.AtomicFile
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import com.tianxian.fruit.sync.CloudApiException
+import com.tianxian.fruit.sync.CloudSession
+import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.math.BigDecimal
+import java.security.MessageDigest
+
+private data class Grant(val source: String, val recipient: String, val sourceName: String,
+    val recipientName: String, val state: String, val revision: Long)
+private data class Target(val id: String, val label: String)
+private data class Sale(val id: String, val place: String, val amount: BigDecimal, val details: JSONObject)
+private data class Snapshot(val source: String, val label: String, val day: String,
+    val revision: Long, val rows: List<Sale>, val omitted: Int, val raw: JSONObject)
+private data class Display(val available: Boolean = false, val online: Boolean = false,
+    val grants: List<Grant> = emptyList(), val snapshots: List<Snapshot> = emptyList(),
+    val stale: Boolean = false)
+
+private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
+    Policy.uuid(o.getString("recipient_book_id")), o.optString("source_account_name", o.getString("source_name")),
+    o.optString("recipient_account_name", o.getString("recipient_name")), o.getString("state"),
+    o.getLong("revision").also { require(it > 0) })
+private fun snapshot(o: JSONObject, book: String, source: String, day: String, revision: Long): Snapshot {
+    require(o.getInt("protocol") == 1 && o.getBoolean("complete") &&
+        o.getBoolean("read_only") && !o.getBoolean("settlement_eligible"))
+    require(o.getString("recipient_book_id") == book && o.getString("source_book_id") == source &&
+        o.getString("business_day") == day && o.getLong("grant_revision") == revision)
+    val rows = o.getJSONArray("rows").objects().map { r ->
+        require(r.getString("source_book_id") == source && r.getString("business_day") == day &&
+            r.getLong("row_version") > 0 && r.getBoolean("read_only") && !r.getBoolean("settlement_eligible"))
+        Sale(r.getString("original_sync_id").also { require(it.isNotBlank()) },
+            r.getString("store_name"), Policy.amount(r.getString("revenue")), r)
+    }
+    require(rows.map { it.id }.distinct().size == rows.size)
+    return Snapshot(source, o.getString("source_name"), day, revision, rows,
+        o.getJSONArray("omitted").length(), o)
+}
+
+/** Dedicated display cache; never touches AppDatabase, sync records or settlement. */
+private class SnapshotCache(context: Context, identity: String, private val book: String) {
+    private val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
+    private val dir = File(context.noBackupFilesDir, "shared-business-v2/$hash")
+    private fun file(source: String, day: String) =
+        AtomicFile(File(dir, Policy.uuid(source) + "_" + Policy.day(day) + ".json"))
+    private fun files() = dir.listFiles()?.filter { it.name.endsWith(".json") } ?: emptyList()
+    private fun read(f: File): Snapshot? = runCatching {
+        val raw = JSONObject(AtomicFile(f).readFully().toString(Charsets.UTF_8))
+        snapshot(raw, book, raw.getString("source_book_id"), raw.getString("business_day"), raw.getLong("grant_revision"))
+    }.getOrNull()
+    fun list(day: String) = files().filter { it.name.endsWith("_$day.json") }.mapNotNull(::read)
+    fun store(s: Snapshot) {
+        check(dir.exists() || dir.mkdirs())
+        val f = file(s.source, s.day)
+        val stream = f.startWrite()
+        try { stream.write(s.raw.toString().toByteArray(Charsets.UTF_8)); f.finishWrite(stream) }
+        catch (e: Exception) { f.failWrite(stream); throw e }
+    }
+    fun clear() { dir.deleteRecursively() }
+    fun prune(active: Map<String, Long>) {
+        files().forEach { f ->
+            val s = read(f)
+            if (s == null || !Policy.canDisplay(s.revision, active[s.source])) AtomicFile(f).delete()
+        }
+    }
+    fun removeSource(source: String) {
+        files().filter { it.name.startsWith(Policy.uuid(source) + "_") }.forEach { AtomicFile(it).delete() }
+    }
+}
+
+private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
+    private val book: String, private val cache: SnapshotCache) {
+    private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
+    private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
+    private fun stillSignedIn() = cloud.session()?.let { it.baseUrl == session.baseUrl && it.username == session.username } == true
+    fun cached(day: String): Display = if (stillSignedIn()) cache.list(day).let {
+        Display(available = it.isNotEmpty(), snapshots = it, stale = true)
+    } else Display()
+    fun refresh(day: String): Display {
+        if (!stillSignedIn()) return Display()
+        val response = try { get("/grants?book=$book") }
+        catch (e: Exception) {
+            if (denied(e) || !stillSignedIn()) { cache.clear(); return Display() }
+            return cached(day)
+        }
+        val grants: List<Grant>
+        val serverDay: String
+        try {
+            grants = response.getJSONArray("grants").objects().map(::grant)
+            require(grants.all { it.source == book || it.recipient == book })
+            serverDay = Policy.day(response.getString("business_day"))
+        } catch (e: Exception) {
+            return cached(day)
+        }
+        val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
+        cache.prune(active.mapValues { it.value.revision })
+        var stale = false
+        if (Policy.shouldPull(day, serverDay)) {
+            for (g in active.values) {
+                try {
+                    val o = get("/today?source=${g.source}&recipient=$book")
+                    val s = snapshot(o, book, g.source, day, g.revision)
+                    if (!stillSignedIn()) return Display()
+                    cache.store(s)
+                } catch (e: Exception) {
+                    if (denied(e)) cache.removeSource(g.source)
+                    stale = true
+                }
+            }
+        }
+        if (!stillSignedIn()) return Display()
+        val rows = cache.list(day).filter { Policy.canDisplay(it.revision, active[it.source]?.revision) }
+            .map { it.copy(label = active.getValue(it.source).sourceName) }
+        return Display(true, true, grants, rows, stale)
+    }
+    fun targets(): List<Target> = get("/targets?book=$book").getJSONArray("targets").objects()
+        .map { Target(Policy.uuid(it.getString("book_id")), it.getString("account_name") + " · " + it.getString("book_name")) }
+    fun change(source: String, recipient: String, revision: Long, action: String) {
+        require(source == book || recipient == book)
+        val body = JSONObject().put("source", source).put("recipient", recipient).put("expected_revision", revision)
+        val endpoint = if (action == "INVITE") "/invite" else "/decision".also { body.put("action", action) }
+        cloud.sharedBusinessResetRequest(session, "POST", endpoint, body)
+        if (action == "LEAVE" || action == "DECLINE") cache.removeSource(source)
+    }
+}
+
+@Composable
+internal fun SharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook, selectedDay: String) {
+    val session = cloud.session() ?: return
+    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) return
+    val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull() ?: return
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return
+    val context = LocalContext.current
+    val owner = context as? LifecycleOwner
+    val identity = session.baseUrl + "\n" + session.username + "\n" + bookId
+    key(identity, selectedDay) {
+        val client = remember(identity) { ResetClient(cloud, session, bookId,
+            SnapshotCache(context.applicationContext, identity, bookId)) }
+        val mutex = remember { Mutex() }
+        val scope = rememberCoroutineScope()
+        var display by remember { mutableStateOf(Display()) }
+        var manage by remember { mutableStateOf(false) }
+        var targets by remember { mutableStateOf(emptyList<Target>()) }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        var detail by remember { mutableStateOf<Pair<String, Sale>?>(null) }
+        var collapsed by remember { mutableStateOf(emptySet<String>()) }
+        LaunchedEffect(client, selectedDay) {
+            display = withContext(Dispatchers.IO) { client.cached(selectedDay) }
+            while (true) {
+                if (owner == null || owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    try {
+                        mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { display = display.copy(online = false, stale = true) }
+                }
+                delay(15_000)
+            }
+        }
+        fun perform(action: suspend () -> Unit) {
+            if (busy) return
+            busy = true
+            error = ""
+            scope.launch {
+                try { mutex.withLock { action() } }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    error = "操作未确认，请刷新授权后重试"
+                    try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { display = display.copy(online = false, stale = true) }
+                } finally { busy = false }
+            }
+        }
+        fun change(source: String, recipient: String, revision: Long, action: String) = perform {
+            withContext(Dispatchers.IO) { client.change(source, recipient, revision, action) }
+            display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+        }
+        if (!display.available) return@key
+        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("共享营业", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(if (!display.online || display.stale) "未同步" else if (selectedDay == Policy.today()) "已同步" else "历史缓存",
+                        style = MaterialTheme.typography.labelSmall)
+                    TextButton(enabled = display.online && !busy, onClick = {
+                        manage = true
+                        perform { targets = withContext(Dispatchers.IO) { client.targets() } }
+                    }) { Text("管理") }
+                }
+                val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
+                if (pending > 0) Text("有 $pending 个待接受邀请", style = MaterialTheme.typography.labelSmall)
+                if (display.snapshots.isEmpty()) Text("暂无共享营业记录", style = MaterialTheme.typography.bodySmall)
+                display.snapshots.forEach { s ->
+                    val total = s.rows.fold(BigDecimal.ZERO) { a, r -> a + r.amount }
+                    Row(Modifier.fillMaxWidth().clickable {
+                        collapsed = if (s.source in collapsed) collapsed - s.source else collapsed + s.source
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(s.label + " · " + s.rows.size + "笔", modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.Medium)
+                        Text(total.setScale(2).toPlainString(), color = MaterialTheme.colorScheme.primary)
+                        Text(if (s.source in collapsed) "  ▾" else "  ▴")
+                    }
+                    if (s.source !in collapsed) s.rows.forEach { sale ->
+                        Row(Modifier.fillMaxWidth().clickable { detail = s.label to sale }.padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(sale.place, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Text(sale.amount.toPlainString(), color = MaterialTheme.colorScheme.primary)
+                            Text("  ›")
+                        }
+                    }
+                    if (s.omitted > 0) Text("${s.omitted} 笔来源异常未显示，金额不完整",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+                Text("仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        detail?.let { (label, sale) ->
+            // Never show detail for a record no longer authorized / returned.
+            val current = display.snapshots.firstOrNull { it.label == label && it.rows.any { r -> r.id == sale.id } }
+                ?.rows?.firstOrNull { it.id == sale.id }
+            if (current != null) AlertDialog(onDismissRequest = { detail = null },
+                title = { Text("共享营业详情 · 只读") },
+                text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("来源：$label")
+                    Text("日期：$selectedDay")
+                    Text("位置：${current.place}")
+                    Text("营业额：${current.amount.toPlainString()}")
+                    listOf("wechat_income" to "微信", "alipay_income" to "支付宝", "cash_income" to "现金", "expense" to "开销")
+                        .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
+                            Text("$name：${current.details.getString(k)}") }
+                } },
+                confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
+        }
+        if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
+            title = { Text("营业共享管理") },
+            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                Text("接收对方的营业", fontWeight = FontWeight.SemiBold)
+                display.grants.filter { it.recipient == bookId && it.state in setOf("INVITED", "ACTIVE") }.forEach { g ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(g.sourceName, modifier = Modifier.weight(1f))
+                        if (g.state == "INVITED") {
+                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
+                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"DECLINE") }) { Text("拒绝") }
+                        } else TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
+                    }
+                }
+                Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
+                targets.forEach { t ->
+                    val g = display.grants.firstOrNull { it.source == bookId && it.recipient == t.id }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(t.label, modifier = Modifier.weight(1f))
+                        when (g?.state) {
+                            "ACTIVE", "INVITED" -> TextButton(enabled = display.online && !busy,
+                                onClick = { change(bookId,t.id,g.revision,"REVOKE") }) { Text(if (g.state == "ACTIVE") "撤销" else "取消邀请") }
+                            else -> TextButton(enabled = display.online && !busy,
+                                onClick = { change(bookId,t.id,g?.revision ?: 0L,"INVITE") }) { Text("邀请") }
+                        }
+                    }
+                }
+                Text("仅同步当天；单向授权，不自动反向共享。", style = MaterialTheme.typography.labelSmall)
+            } },
+            confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
+    }
+}

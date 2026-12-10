@@ -12301,6 +12301,14 @@ private fun SessionScreen(
             }
         }
 
+        item {
+            SharedBusinessResetSection(
+                cloud = cloudSyncManager,
+                book = currentBook,
+                selectedDay = date
+            )
+        }
+
         val showBusinessEntryForm =
             editingRecordId != null ||
                 todayRecords.isEmpty() ||
