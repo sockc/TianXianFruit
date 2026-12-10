@@ -12378,7 +12378,7 @@ private fun SessionScreen(
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("原营业上传已核对，请确认实际共享状态",modifier=Modifier.weight(1f),
                                     style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
-                                TextButton(enabled=actual!=null && sharedSessionKey!=null,onClick={
+                                TextButton(enabled=actual!=null && sharedSessionKey!=null && sharedBusinessSection.visibilityOnline,onClick={
                                     if(sharedSessionKey!=null) db.clearInitialBusinessShareReview(reviewSid,currentBook.id,sharedSessionKey)
                                     onChanged()
                                 }) { Text("已核对") }
