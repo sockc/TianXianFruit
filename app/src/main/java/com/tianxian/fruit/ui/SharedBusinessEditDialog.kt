@@ -96,8 +96,12 @@ internal class SharedOvernightDraft(val original:JSONObject) {
         if (!raw.all(::validMoney) || !previous.valid() || !following.valid()) return null
         return SharedBusinessOvernightPolicy.adjusted(raw.map { BigDecimal(normalizedMoney(it)) },previous.amounts(),following.amounts(),flags)
     }
-    fun changed()=previous.changed() || following.changed() || flags != originalFlags
+    // SnapshotStateList is a state container, not a reliable structural equality operand.
+    // Compare actual channel values; unchanged flags must never create an overnight request.
+    private fun flagsChanged(): Boolean = sharedChannels.indices.any { i -> flags[i] != originalFlags[i] }
+    fun changed() = previous.changed() || following.changed() || flagsChanged()
     fun change(c:SharedEditCollector):JSONObject = JSONObject().apply {
+        check(changed()) { "未指定凌晨修改内容" }
         put("partner_sync_id",id)
         put("previous_revision",original.getLong("previous_revision"))
         put("following_revision",original.getLong("following_revision"))
@@ -391,6 +395,8 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
             }) { Text("保存") }},
             dismissButton={TextButton(onClick={selected=-1}) { Text("取消") }})
     }
-    if (!morning.following.editable) Text(morning.following.reason.ifBlank { "该凌晨来源暂不可修改" },
-        style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+    // Future morning is a normal state, not a failure of ordinary receipt editing.
+    if (!morning.following.editable && !nextDay.isAfter(today))
+        Text(morning.following.reason.ifBlank { "该凌晨来源暂不可修改" },
+            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
 }

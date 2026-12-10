@@ -12,8 +12,8 @@ android {
         applicationId "com.tianxian.fruit"
         minSdk 26
         targetSdk 36
-        versionCode 231
-        versionName "1.4.22"
+        versionCode 232
+        versionName "1.4.23"
     }
 
     signingConfigs {
@@ -62,6 +62,8 @@ android {
 
 dependencies {
     testImplementation "junit:junit:4.13.2"
+    // JVM contract tests exercise actual JSON request serialization, not Android mock stubs.
+    testImplementation "org.json:json:20240303"
     implementation "androidx.core:core-ktx:1.17.0"
     implementation "androidx.activity:activity-compose:1.11.0"
     // FragmentActivity must use a modern Fragment implementation when Activity Result APIs

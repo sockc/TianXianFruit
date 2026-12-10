@@ -127,3 +127,11 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
         self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
         self.assertIn('if (isCurrent) display.snapshots.forEach',UI)
+
+    def test_ordinary_edit_never_sends_empty_overnight_change(self):
+        self.assertNotIn("flags != originalFlags",EDIT)
+        self.assertIn("sharedChannels.indices.any { i -> flags[i] != originalFlags[i] }",EDIT)
+        self.assertIn('check(changed()) { "未指定凌晨修改内容" }',EDIT)
+        self.assertIn("overnight[c.id]?.takeIf { it.changed() }?.change(c)",EDIT)
+        self.assertIn('if (changes.isNotEmpty()) body.put("overnight_changes"',EDIT)
+        self.assertIn("if (!morning.following.editable && !nextDay.isAfter(today))",EDIT)
