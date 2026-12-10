@@ -79,6 +79,17 @@ class SharedBusinessOrdinaryEditTest {
         assertEquals(0,java.math.BigDecimal(body.getJSONArray("collectors").getJSONObject(0).getString("cash")).compareTo(java.math.BigDecimal("128.50")))
     }
 
+    @Test fun negotiatedClockStaysInExactRequestAndCannotSilentlyRebase() {
+        val p=preview().put("day_clock","0500")
+        val d=SharedBusinessEditDraft(p)
+        d.collectors[0]=d.collectors[0].copy(cash="200")
+        assertEquals("0500",requireNotNull(d.request()).getString("day_clock"))
+        assertFalse(requireNotNull(d.request()).has("overnight_changes"))
+        val legacy=JSONObject(p.toString()).apply { remove("day_clock") }
+        assertFalse(d.refreshProof(legacy))
+        assertFalse(requireNotNull(SharedBusinessEditDraft(legacy).request()).has("day_clock"))
+    }
+
     @Test fun nonfinancialEditAlsoOmitsOvernightPayload() {
         val d=SharedBusinessEditDraft(preview())
         d.newCount="3"
