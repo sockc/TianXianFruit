@@ -39,8 +39,9 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
         self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != BusinessDayClock.currentDay() && !gate.active) return SharedBusinessSection(false) {}',UI)
-        self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
+        self.assertIn('if(history) Visibility.mayPull(d,serverDay',UI)
+        self.assertIn('else current && d==day',UI)
+        self.assertIn("if (isCurrent || display.historyEnabled) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
         self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
@@ -72,7 +73,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
         self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
         self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
-        self.assertIn("if (!isCurrent && !gate.active && display.issue.isBlank() && pendingEdit == null) return@render",UI)
+        self.assertIn("if (!isCurrent && !display.historyEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null) return@render",UI)
         self.assertIn("if (gate.active && !editorRendered)",UI)
         self.assertIn("已跨营业日，不能继续修改",UI)
 
@@ -84,7 +85,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("newBusinessFormExpanded",form)
         self.assertIn("editingRecordId != null",form)
         self.assertIn("display.snapshots.any { it.rows.isNotEmpty() }",UI)
-        self.assertIn("SharedBusinessSection(hasRecords, render)",UI)
+        self.assertIn("SharedBusinessSection(hasRecords, render, display.ownVisibility",UI)
 
     def test_overnight_additive_protocol_and_existing_recovery(self):
         self.assertIn('data.optJSONArray("overnight")',EDIT)
@@ -134,8 +135,25 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('day==BusinessDayClock.currentDay() && (clock0500 || day==Policy.today())',UI)
         self.assertIn('require(result.optString("day_clock")==request.optString("day_clock"))',UI)
         self.assertIn('if (data.has("day_clock")) body.put("day_clock",data.getString("day_clock"))',EDIT)
-        self.assertIn('if (isCurrent && selectedDay==Policy.today() && display.nightEnabled',UI)
+        self.assertIn('if (isCurrent && !display.historyEnabled && selectedDay==Policy.today() && display.nightEnabled',UI)
         self.assertIn('LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))',EDIT)
+
+    def test_owner_visibility_and_history_never_enter_ledger(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        self.assertIn('db.businessVisibilitySyncId(it.id,it.date)',page)
+        self.assertIn('BusinessRecordVisibilityToggle(visibility.enabled',page)
+        self.assertIn('"/visibility-default"',UI)
+        self.assertIn('"/visibility-record"',UI)
+        self.assertIn('row.recordId',UI)
+        self.assertIn('state.defaultRevision',UI)
+        self.assertIn('row.revision',UI)
+        self.assertIn('if(history) cache.store(s)',UI)
+        self.assertIn('if (!history) cache.clear()',UI)
+        self.assertIn('cache.pruneDates',UI)
+        self.assertIn('cache.removeDay(g.source,day)',UI)
+        self.assertIn('shared-business-v107-visibility',UI)
+        self.assertIn('if(gate.overnightOnly) historicalNight!=null else canEdit',UI)
+        self.assertIn('openNight(historicalNight)',UI)
 
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
