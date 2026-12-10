@@ -4312,6 +4312,37 @@ class CloudSyncManager(
         val selectionChanged: Boolean = false
     )
 
+    /** Read-only evidence lookup. Do not advance the normal pull cursor or apply any event here.
+     * A proof confirms the business write only. The owner must review the current sharing state. */
+    private fun proveInitialBusinessWrite(session:CloudSession,book:LedgerBook,
+        request:JSONObject,proofCursor:Long):Boolean {
+        val identity=sharedBusinessSessionKey(session) ?: return false
+        check(request.getString("book_id")==book.id && request.getString("device_id")==sharedBusinessResetDeviceId(session))
+        var cursor=proofCursor
+        val encoded=URLEncoder.encode(book.id,"UTF-8")
+        repeat(12) {
+            check(sharedBusinessSessionKey(requireSession())==identity)
+            val page=requestJson(session.baseUrl,"GET","/api/v1/sync/pull?book_id=$encoded&since=$cursor&limit=500",null,session.token) as JSONObject
+            check(page.getString("book_id")==book.id && sharedBusinessSessionKey(requireSession())==identity)
+            val events=page.getJSONArray("events")
+            check(events.length()<=500)
+            var last=cursor
+            for(i in 0 until events.length()) {
+                val e=events.getJSONObject(i)
+                val eventCursor=e.getLong("cursor")
+                check(eventCursor>last)
+                last=eventCursor
+                if(InitialBusinessShareUploadPolicy.exactEvent(request,e.getString("table_name"),
+                    e.getString("sync_id"),e.getLong("row_version"),e.getString("operation"),
+                    e.getJSONObject("payload"),e.getString("modified_by_device_id"))) return true
+            }
+            if(!page.getBoolean("has_more")) return false
+            check(last>cursor && page.getLong("next_cursor")==last)
+            cursor=last
+        }
+        return false
+    }
+
     private fun pushBatch(
         session: CloudSession,
         db: AppDatabase,
@@ -4343,10 +4374,25 @@ class CloudSyncManager(
             val request=JSONObject(requireNotNull(intent.request))
             // No ordinary UPSERT fallback. A never-sent deletion can only upload its sealed tombstone.
             val path=InitialBusinessShareUploadPolicy.route(request,intent.recordId,intent.choice.enabled)
-            val result=requestJson(session.baseUrl,"POST",path,request,session.token) as JSONObject
-            check(InitialBusinessShareUploadPolicy.exactReceipt(request,result)) { "初始共享回执未确认，保留原请求" }
+            val safeToReplay=InitialBusinessShareUploadPolicy.mayReplay(s.change.operation=="DELETE",
+                path==InitialBusinessShareUploadPolicy.ATOMIC_PATH,intent.choice.enabled)
+            var recovered=false
+            if(!safeToReplay) {
+                // An enabled request may have committed before a local deletion. Never replay it.
+                recovered=proveInitialBusinessWrite(session,book,request,intent.proofCursor)
+                check(recovered) { "已删除营业的初始共享结果未知，未找到确切回执，禁止重放开启共享" }
+            } else {
+                try {
+                    val result=requestJson(session.baseUrl,"POST",path,request,session.token) as JSONObject
+                    check(InitialBusinessShareUploadPolicy.exactReceipt(request,result)) { "初始共享回执未确认，保留原请求" }
+                } catch(error:CloudApiException) {
+                    if(error.statusCode!=409 || !proveInitialBusinessWrite(session,book,request,intent.proofCursor)) throw error
+                    recovered=true
+                }
+            }
             check(sharedBusinessSessionKey(requireSession())==identity) { "账号已切换，初始共享原请求仍保留" }
-            db.finishInitialBusinessShare(intent)
+            // Recovered event acknowledges only the original business, never asserts the current share flag.
+            db.finishInitialBusinessShare(intent,review=recovered)
             return PushBatchResult(intent.localIds,emptyList(),selectionChanged=candidates.size!=1)
         }
         // Preserve queue order. Unmarked records before a marked row may use ordinary upload.
