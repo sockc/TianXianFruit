@@ -99,6 +99,10 @@ private class SnapshotCache(context: Context, identity: String, private val book
     }.getOrNull()
     fun list(day: String) = files().filter { it.name.endsWith("_$day.json") }.mapNotNull(::read)
     fun removeDay(source:String,day:String) { file(source,day).delete() }
+    fun needsRefresh(source:String,day:String,revision:Long):Boolean {
+        val cached=list(day).firstOrNull { it.source==source && it.revision==revision } ?: return true
+        return !snapshotFresh(cached,600)
+    }
     fun pruneDates(allowed:(Snapshot)->Boolean) {
         files().forEach { f -> val s=read(f); if(s==null || !allowed(s)) AtomicFile(f).delete() }
     }
@@ -121,9 +125,15 @@ private class SnapshotCache(context: Context, identity: String, private val book
     }
 }
 
+private fun snapshotFresh(s:Snapshot,maxAge:Long):Boolean = runCatching {
+    val age=java.time.Duration.between(java.time.Instant.parse(s.raw.getString("snapshot_at")),java.time.Instant.now()).seconds
+    age in 0L..maxAge
+}.getOrDefault(false)
+
 private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
     private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal) {
     private var lastOwn:Visibility.OwnState?=null
+    private var prefetchCursor=0
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
@@ -133,10 +143,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     fun cached(day: String): Display = synchronized(cache.lock) {
         if (stillSignedIn() && cloud.session()?.let(::sharedBusinessSessionUnexpired) == true) cache.list(day).let {
             // A short authorization lease limits stale history exposure after offline revocation.
-            val fresh=it.filter { s -> runCatching {
-                val age=java.time.Duration.between(java.time.Instant.parse(s.raw.getString("snapshot_at")),java.time.Instant.now()).seconds
-                age in 0L..900L
-            }.getOrDefault(false) }
+            val fresh=it.filter { snapshotFresh(it,900) }
             queueStatus(Display(available = fresh.isNotEmpty(), snapshots = fresh, stale = true, historyEnabled=fresh.isNotEmpty(),
                 ownVisibility=lastOwn?.takeIf { it.day==day },visibilityEnabled=lastOwn?.day==day))
         } else Display()
@@ -147,7 +154,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
     fun discardFailedVisibility()=synchronized(cache.lock) { require(stillSignedIn()); visibilityJournal.discardFailed() }
     fun queueStatus(display:Display):Display = try {
-        display.copy(visibilityIntents=visibilityJournal.read(),visibilityQueueError="")
+        if(!stillSignedIn()) Display() else display.copy(visibilityIntents=visibilityJournal.read(),visibilityQueueError="")
     } catch(e:Exception) { display.copy(visibilityIntents=emptyList(),visibilityQueueError="共享开关待同步日志无法读取，禁止新操作") }
     private fun readOwn(day:String)=Visibility.ownState(get("/visibility?book=$book&day=$day"),book,day)
     private fun flushVisibility() {
@@ -177,6 +184,31 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         }
     }
     fun refresh(day: String): Display = synchronized(cache.lock) { queueStatus(refreshLocked(day)) }
+    /** One authorized day/source per cycle, after the visible page is refreshed. */
+    fun prefetchOne(display:Display,selectedDay:String)=synchronized(cache.lock) {
+        if(!display.historyEnabled || !display.online || display.stale || !stillSignedIn()) return@synchronized
+        val today=java.time.LocalDate.parse(display.serverDay)
+        val candidates=(0L..6L).map { today.minusDays(it).toString() }
+            .filter { it!=selectedDay }.flatMap { day ->
+                display.grants.filter { it.recipient==book && Visibility.mayPull(day,display.serverDay,it.state=="ACTIVE",it.periods) }
+                    .map { it to day }
+            }
+        if(candidates.isEmpty()) return@synchronized
+        val ordered=candidates.indices.map { candidates[(prefetchCursor+it)%candidates.size] }
+        val next=ordered.firstOrNull { (g,d)->cache.needsRefresh(g.source,d,g.revision) } ?: return@synchronized
+        prefetchCursor=(candidates.indexOf(next)+1)%candidates.size
+        val (g,day)=next
+        try {
+            val raw=get("/history-snapshot?source=${g.source}&recipient=$book&day=$day&grant_revision=${g.revision}")
+            val s=snapshot(raw,book,g.source,day,g.revision)
+            if(stillSignedIn()) cache.store(s) else cache.clear()
+        } catch(e:CloudApiException) {
+            if(e.statusCode==401 || e.statusCode==403 || e.statusCode==503) cache.clear()
+            else if(e.statusCode in setOf(404,409,422)) cache.removeDay(g.source,day)
+        } catch(e:Exception) {
+            // Prefetch never interrupts business recording or replaces an intact cache on network failure.
+        }
+    }
     private fun refreshLocked(day: String): Display {
         if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
         val response = try { get("/grants?book=$book&day_clock=0500") }
@@ -217,7 +249,9 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 if(denied(e)) {
                     if (e is CloudApiException && e.statusCode==404) cache.removeDay(g.source,day)
                     else cache.removeSource(g.source)
-                } else if(history) rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
+                } else if(e is CloudApiException && e.statusCode in setOf(409,422,503)) cache.removeDay(g.source,day)
+                else if(history && e !is IllegalArgumentException && e !is org.json.JSONException) rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
+                else cache.removeDay(g.source,day)
                 stale=true
             }
         }
@@ -364,6 +398,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 if (owner == null || owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     try {
                         mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } }
+                        if(!busy && !gate.active) mutex.withLock { withContext(Dispatchers.IO) { client.prefetchOne(display,selectedDay) } }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }
                 }
@@ -489,7 +524,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         }
         val render: @Composable () -> Unit = render@{
         val isCurrent = selectedDay == BusinessDayClock.currentDay() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
-        if (!isCurrent && !display.historyEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null) return@render
+        if (!isCurrent && !display.historyEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null && display.visibilityIntents.isEmpty()) return@render
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("共享营业", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
