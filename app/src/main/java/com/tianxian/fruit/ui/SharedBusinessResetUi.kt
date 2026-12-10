@@ -253,7 +253,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             scope.launch {
                 try { mutex.withLock { action() } }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
+                catch (e: Exception) {
                     error = (e as? CloudApiException)?.message?.take(160) ?: "网络异常，操作未确认，请刷新后重试"
                     try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
                     catch (e: CancellationException) { throw e }
@@ -343,7 +343,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         Text(if (s.source in collapsed) "  ▾" else "  ▴")
                     }
                     if (s.source !in collapsed) s.rows.forEach { sale ->
-                        Row(Modifier.fillMaxWidth().clickable { detail = s.source to sale.id }.padding(vertical = 5.dp),
+                        Row(Modifier.fillMaxWidth().clickable { error = ""; detail = s.source to sale.id }.padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Text(sale.place, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             Text(sale.amount.toPlainString(), color = MaterialTheme.colorScheme.primary)
@@ -353,7 +353,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     if (s.omitted > 0) Text("${s.omitted} 笔来源异常未显示，金额不完整",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
-                Text("仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
+                Text(if (display.editEnabled) "修改来源原记录 · 不参与本人营业、统计或结算" else "仅显示 · 不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall)
             }
         }
         detail?.let { (source, saleId) ->
@@ -368,6 +368,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Text("日期：$selectedDay")
                     Text("位置：${current.place}")
                     Text("营业额：${current.amount.toPlainString()}")
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     listOf("wechat_income" to "微信", "alipay_income" to "支付宝", "cash_income" to "现金", "expense" to "开销")
                         .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
                             Text("$name：${current.details.getString(k)}") }
