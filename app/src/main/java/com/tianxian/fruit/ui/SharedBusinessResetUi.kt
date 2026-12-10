@@ -203,23 +203,25 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     }
 }
 
+internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit)
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
-    selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): @Composable () -> Unit {
+    selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // The shared section is for the current business day only; no history UI or historical pull.
     // A draft open across midnight still needs its close/recovery controls.
     // It may not display previous-day shared records or submit new historical edits.
-    if (selectedDay != Policy.today() && !gate.active) return {}
-    val session = cloud.session() ?: return { SharedBusinessUnavailable("请先登录云端账号") }
+    if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}
+    val session = cloud.session() ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("请先登录云端账号") }
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
-        return { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
+        return SharedBusinessSection(false) { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") }
     val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
-        ?: return { SharedBusinessUnavailable("云端账本身份异常") }
-    if (runCatching { Policy.day(selectedDay) }.isFailure) return { SharedBusinessUnavailable("营业日期异常") }
+        ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("云端账本身份异常") }
+    if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false) { SharedBusinessUnavailable("营业日期异常") }
     val context = LocalContext.current
     val owner = context as? LifecycleOwner
-    val identity = (sharedBusinessSessionKey(session) ?: return { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
+    val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false) { SharedBusinessUnavailable("登录身份需要重新验证") }) + "\n" + bookId
     return key(identity, selectedDay) {
         val client = remember(identity) { ResetClient(cloud, session, bookId,
             SnapshotCache(context.applicationContext, identity, bookId)) }
@@ -505,7 +507,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             } },
             confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
         }
-        render
+        val hasRecords = selectedDay == Policy.today() &&
+            (display.serverDay.isBlank() || display.serverDay == selectedDay) &&
+            display.snapshots.any { it.rows.isNotEmpty() }
+        SharedBusinessSection(hasRecords, render)
     }
 }
 

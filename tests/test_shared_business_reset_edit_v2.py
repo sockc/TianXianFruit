@@ -39,7 +39,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
         self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return {}',UI)
+        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}',UI)
         self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
@@ -75,3 +75,13 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("if (!isCurrent && !gate.active) return@render",UI)
         self.assertIn("if (gate.active && !editorRendered)",UI)
         self.assertIn("已跨营业日，不能继续修改",UI)
+
+    def test_shared_records_collapse_only_untouched_local_form(self):
+        page=(B/"ui/AppUi.kt").read_text()
+        form=page.split("val showBusinessEntryForm =",1)[1].split("if (sharedEditGate.active)",1)[0]
+        self.assertIn("(todayRecords.isEmpty() && !sharedBusinessSection.hasRecords)",form)
+        self.assertIn("implicitLocalDraftHasInput",form)
+        self.assertIn("newBusinessFormExpanded",form)
+        self.assertIn("editingRecordId != null",form)
+        self.assertIn("display.snapshots.any { it.rows.isNotEmpty() }",UI)
+        self.assertIn("SharedBusinessSection(hasRecords, render)",UI)

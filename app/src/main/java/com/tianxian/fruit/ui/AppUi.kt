@@ -12033,13 +12033,14 @@ private fun SessionScreen(
         else todayRecords.filter { it.id != editId } + todayRecords.filter { it.id == editId }
     }
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
-    val renderSharedBusiness = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
+    val sharedBusinessSection = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
         sharedEditGate, onRequestEdit = { action ->
             onRequestLeave {
                 discardBusinessEdits()
                 action()
             }
         })
+    val renderSharedBusiness = sharedBusinessSection.content
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12334,8 +12335,9 @@ private fun SessionScreen(
 
         val showBusinessEntryForm =
             editingRecordId != null ||
-                todayRecords.isEmpty() ||
-                newBusinessFormExpanded
+                newBusinessFormExpanded ||
+                implicitLocalDraftHasInput ||
+                (todayRecords.isEmpty() && !sharedBusinessSection.hasRecords)
 
         if (sharedEditGate.active) {
             // The shared form owns the editing slot. Local data and its save path remain separate.
