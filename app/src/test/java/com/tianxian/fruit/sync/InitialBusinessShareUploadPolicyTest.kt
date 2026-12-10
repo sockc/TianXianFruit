@@ -32,6 +32,24 @@ class InitialBusinessShareUploadPolicyTest {
         assertTrue(policy.mayReplay(true,true,false))
         assertTrue(policy.mayReplay(false,true,true))
     }
+    @Test fun exactEventRequiresDeviceIdentityAndFullTypedPayload() {
+        val req=request(false)
+        req.put("device_id","device")
+        val payload=req.getJSONArray("changes").getJSONObject(0).getJSONObject("payload")
+        payload.put("revenue",100.0).put("extra",JSONObject().put("a",true).put("b",JSONArray().put(2)))
+        val same=JSONObject().put("extra",JSONObject().put("b",JSONArray().put(2.0)).put("a",true))
+            .put("deleted",0).put("revenue",100)
+        fun matches(p:JSONObject,d:String="device",v:Long=7)=
+            policy.exactEvent(req,"store_daily_record","record",v,"UPSERT",p,d)
+        assertTrue(matches(same))
+        assertFalse(matches(same,d="other"))
+        assertFalse(matches(same,v=8))
+        assertFalse(matches(JSONObject(same.toString()).put("revenue",101)))
+        assertFalse(matches(JSONObject(same.toString()).put("revenue","100")))
+        assertFalse(matches(JSONObject(same.toString()).apply { remove("extra") }))
+        assertFalse(matches(JSONObject(same.toString()).put("unknown",true)))
+    }
+
     @Test fun exactReceiptOrKeepSealedOperation() {
         val req=request(false)
         assertTrue(policy.exactReceipt(req,receipt()))
