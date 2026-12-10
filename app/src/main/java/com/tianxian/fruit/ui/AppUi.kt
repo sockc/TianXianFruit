@@ -11883,7 +11883,7 @@ private fun SessionScreen(
                 check(referenceScopeValid() && original.id==editingRecordId && storeId==original.storeId && date==original.date &&
                     newCustomer.toIntOrNull()==original.newCustomer && oldCustomer.toIntOrNull()==original.oldCustomer) { "引用营业暂不支持变更位置、日期或客户人数" }
                 val stable=db.getCustomerCollectorPartnerIds().entries.groupBy { it.value }
-                fun stableId(id:Long?):String=stable[id]?.singleOrNull()?.key ?: error("收款人身份尚未同步")
+                fun stableId(id:Long?):String=stable[id ?: error("请选择收款人")]?.singleOrNull()?.key ?: error("收款人身份尚未同步")
                 val rows=receiptRows.map { row ->
                     val w=ReferenceOwnEditor.money(row.wechat);val a=ReferenceOwnEditor.money(row.alipay);val c=ReferenceOwnEditor.money(row.cash)
                     if(listOf(w,a,c).all { it=="0.00" })null
