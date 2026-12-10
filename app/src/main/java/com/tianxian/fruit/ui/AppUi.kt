@@ -837,6 +837,20 @@ fun TianXianApp(
     var workDate by remember(currentBook.id) {
         mutableStateOf(LocalDate.now().toString())
     }
+    // Automatic business-page rollover must not change the selected date of purchase/settlement.
+    // Explicit date selection continues to link the business pages as before.
+    var businessWorkDate by remember(currentBook.id) {
+        mutableStateOf(BusinessDayClock.currentDay())
+    }
+    var followedBusinessDay by remember(currentBook.id) {
+        mutableStateOf(businessWorkDate)
+    }
+    var businessEditorActive by remember(currentBook.id) { mutableStateOf(false) }
+    fun selectWorkDate(newDate: String) {
+        workDate = newDate
+        businessWorkDate = newDate
+        followedBusinessDay = BusinessDayClock.currentDay()
+    }
     var moreTarget by remember {
         mutableStateOf(
             MorePage.MENU
@@ -987,6 +1001,24 @@ fun TianXianApp(
                 action
             )
         }
+
+    val protectBusinessHistoricalAction: (String, String, () -> Unit) -> Unit =
+        { recordDate, description, action ->
+            historySecurityGate.runBusiness(recordDate, description, action)
+        }
+
+    LaunchedEffect(currentBook.id) {
+        while (true) {
+            val currentDay = BusinessDayClock.currentDay()
+            val blocked = page == AppPage.SESSION &&
+                (businessEditorActive || editGuardDirty || showUnsavedDialog || historySecurityGate.pending != null)
+            if (!blocked) {
+                businessWorkDate = BusinessDayClock.rollover(businessWorkDate, followedBusinessDay, currentDay, false)
+                followedBusinessDay = currentDay
+            }
+            delay(1000)
+        }
+    }
 
     val ledgerUiSettingsManager =
         remember {
@@ -1438,7 +1470,7 @@ fun TianXianApp(
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) }
                         )
@@ -1448,7 +1480,7 @@ fun TianXianApp(
                             dataVersion =
                                 pageDataVersion,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = {
                                 notifyDataChanged(purchasePriority = true)
                             },
@@ -1471,7 +1503,7 @@ fun TianXianApp(
                             cloudSyncManager = cloudSyncManager
                         ) else if (purchaseCloudSession != null) {
                             DailySharedPurchaseOnlyScreen(purchaseCloudSession, liveCurrentBook, workDate,
-                                cloudSyncManager, onDate = { newDate -> requestLeave { workDate = newDate } })
+                                cloudSyncManager, onDate = { newDate -> requestLeave { selectWorkDate(newDate) } })
                         }
                     }
                     AppPage.PLAN ->
@@ -1493,13 +1525,14 @@ fun TianXianApp(
                             dataVersion = pageDataVersion,
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
-                            workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            workDate = businessWorkDate,
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
                             onRequestLeave = { action -> requestLeave(action) },
+                            onRolloverBlockedChange = { businessEditorActive = it },
                             protectHistoricalAction =
-                                protectHistoricalAction,
+                                protectBusinessHistoricalAction,
                             onOpenHistory = {
                                 requestLeave {
                                     historyTarget = HistorySection.BUSINESS
@@ -1527,7 +1560,7 @@ fun TianXianApp(
                             db = db,
                             dataVersion = pageDataVersion,
                             workDate = workDate,
-                            onWorkDateChange = { newDate -> requestLeave { workDate = newDate } },
+                            onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             protectHistoricalAction = protectHistoricalAction,
                             onV64Rebuild = { day -> withContext(Dispatchers.IO) {
                                 cloudSyncManager.rebuildV64Finance(db, liveCurrentBook, day)
@@ -11178,6 +11211,7 @@ private fun SessionScreen(
     onChanged: () -> Unit,
     onEditGuardChange: (Boolean, String, (() -> Boolean)?, (() -> Unit)?) -> Unit,
     onRequestLeave: ((() -> Unit) -> Unit),
+    onRolloverBlockedChange: (Boolean) -> Unit,
     protectHistoricalAction:
         (String, String, () -> Unit) -> Unit,
     onOpenHistory: () -> Unit,
@@ -11441,7 +11475,7 @@ private fun SessionScreen(
     }
 
     fun clearForm(keepDate: Boolean = true) {
-        if (!keepDate) onWorkDateChange(LocalDate.now().toString())
+        if (!keepDate) onWorkDateChange(BusinessDayClock.currentDay())
         editingRecordId = null
         editingRecordDate = null
         historicalStoreName = ""
@@ -11986,8 +12020,15 @@ private fun SessionScreen(
             if (businessDirtyNow) ({ latestBusinessDiscard.value() }) else null
         )
     }
+    SideEffect {
+        onRolloverBlockedChange(businessDirtyNow || editingRecordId != null || newBusinessFormExpanded ||
+            sharedEditGate.active || sharedEditGate.busy || deleteRecord != null || pendingBusinessSupplement != null)
+    }
     DisposableEffect(Unit) {
-        onDispose { onEditGuardChange(false, "营业录入", null, null) }
+        onDispose {
+            onRolloverBlockedChange(false)
+            onEditGuardChange(false, "营业录入", null, null)
+        }
     }
 
     val (computedRows, computedError) = effectiveReceiptRows()
