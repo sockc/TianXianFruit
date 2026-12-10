@@ -30,7 +30,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertEqual(2,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
