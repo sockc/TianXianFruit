@@ -39,7 +39,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('Text("共享", color = SharedBlue',UI)
         self.assertIn('Text("来源：$source"',UI)
         self.assertIn('if (editing) "正在编辑" else if (stale) "待同步" else if (canEdit) "可修改" else "仅查看"',UI)
-        self.assertIn('if (selectedDay != Policy.today() && !gate.active) return SharedBusinessSection(false) {}',UI)
+        self.assertIn('if (selectedDay != BusinessDayClock.currentDay() && !gate.active) return SharedBusinessSection(false) {}',UI)
         self.assertIn("if (isCurrent) display.snapshots.forEach",UI)
         self.assertIn("共享记录不参与本人营业、统计或结算",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
@@ -72,7 +72,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("implicitLocalDraftHasInput = todayRecords.isEmpty()",page)
         self.assertIn("val businessDirtyNow = implicitLocalDraftHasInput ||",page)
         self.assertIn("remember(currentBook.id, date, sharedSessionKey)",page)
-        self.assertIn("if (!isCurrent && !gate.active) return@render",UI)
+        self.assertIn("if (!isCurrent && !gate.active && display.issue.isBlank() && pendingEdit == null) return@render",UI)
         self.assertIn("if (gate.active && !editorRendered)",UI)
         self.assertIn("已跨营业日，不能继续修改",UI)
 
@@ -127,6 +127,15 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
         self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
         self.assertIn('if (isCurrent) display.snapshots.forEach',UI)
+
+    def test_operating_day_protocol_and_legacy_fallback(self):
+        self.assertIn('get("/grants?book=$book&day_clock=0500")',UI)
+        self.assertIn('clock0500 = response.optString("day_clock") == "0500"',UI)
+        self.assertIn('day==BusinessDayClock.currentDay() && (clock0500 || day==Policy.today())',UI)
+        self.assertIn('require(result.optString("day_clock")==request.optString("day_clock"))',UI)
+        self.assertIn('if (data.has("day_clock")) body.put("day_clock",data.getString("day_clock"))',EDIT)
+        self.assertIn('if (isCurrent && selectedDay==Policy.today() && display.nightEnabled',UI)
+        self.assertIn('LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))',EDIT)
 
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
