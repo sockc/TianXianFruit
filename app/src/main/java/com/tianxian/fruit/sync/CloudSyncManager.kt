@@ -4343,10 +4343,15 @@ class CloudSyncManager(
             val request=JSONObject(requireNotNull(intent.request))
             val expected=request.getJSONArray("changes").getJSONObject(0)
             check(request.getJSONArray("changes").length()==1 && expected.getString("sync_id")==intent.recordId &&
-                expected.getString("table_name")=="store_daily_record" && expected.getString("operation")=="UPSERT" &&
-                request.getBoolean("initial_share_enabled")==intent.choice.enabled)
-            // An unconfirmed initial operation must NEVER fall back to ordinary push.
-            val result=requestJson(session.baseUrl,"POST","/api/v1/sync/push-visibility-v107",request,session.token) as JSONObject
+                expected.getString("table_name")=="store_daily_record")
+            val initialUpsert=expected.getString("operation")=="UPSERT"
+            check(if(initialUpsert) request.has("initial_share_enabled") && request.getBoolean("initial_share_enabled")==intent.choice.enabled &&
+                expected.getJSONObject("payload").optInt("deleted",0)==0
+                else expected.getString("operation")=="DELETE" && !request.has("initial_share_enabled") &&
+                    expected.getJSONObject("payload").optInt("deleted",0)==1)
+            // No ordinary UPSERT fallback. A never-sent deletion can only upload its sealed tombstone.
+            val path=if(initialUpsert) "/api/v1/sync/push-visibility-v107" else "/api/v1/sync/push"
+            val result=requestJson(session.baseUrl,"POST",path,request,session.token) as JSONObject
             val accepted=result.getJSONArray("accepted")
             check(accepted.length()==1 && result.getJSONArray("conflicts").length()==0) { "初始共享回执未确认，保留原请求" }
             val receipt=accepted.getJSONObject(0)
