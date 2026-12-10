@@ -4344,6 +4344,16 @@ class AppDatabase(
     internal fun initialBusinessShare(sid:String):BusinessInitialShareIntent? =
         BusinessInitialShareStore.read(readableDatabase,sid)
 
+    internal fun changeUnsealedInitialBusinessShare(sid:String,book:String,sessionKey:String,enabled:Boolean):Boolean {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val changed=BusinessInitialShareStore.changeUnsealed(db,sid,book,sessionKey,enabled)
+            db.setTransactionSuccessful()
+            return changed
+        } finally { db.endTransaction() }
+    }
+
     /** Freeze exact request before I/O. Retries must not rebuild it from edited data. */
     internal fun sealInitialBusinessShare(snapshot:SyncUploadSnapshot,book:String,sessionKey:String,device:String):BusinessInitialShareIntent? {
         val db=writableDatabase
@@ -4353,22 +4363,26 @@ class AppDatabase(
             check(change.tableName=="store_daily_record")
             val intent=BusinessInitialShareStore.read(db,change.recordSyncId) ?: return null
             check(intent.choice.book==book && intent.choice.sessionKey==sessionKey) { "共享初始操作账号或设备已变化，请核对原账号" }
-            check(change.operation=="UPSERT") { "已封存的初始共享营业被删除，需要核对原上传结果" }
+            check(change.operation in setOf("UPSERT","DELETE"))
             val existing=intent.request
             if(existing!=null) {
                 val request=JSONObject(existing)
                 check(request.getString("book_id")==book && request.getString("device_id")==device)
+                check(change.operation!="DELETE" || !request.has("initial_share_enabled") || !intent.choice.enabled) {
+                    "已发送的开启共享请求结果未知，记录已删除，请先核对原请求"
+                }
                 db.setTransactionSuccessful()
                 return intent
             }
             val current=getSyncPayload(change.tableName,change.recordSyncId) ?: return null
             if(current.optLong("row_version")!=change.rowVersion || current.optLong("updated_at")!=snapshot.payload.optLong("updated_at")) return null
-            check(current.optString("date")==intent.choice.day && current.optInt("deleted",0)==0)
+            check(current.optString("date")==intent.choice.day && (current.optInt("deleted",0)==1)==(change.operation=="DELETE"))
             val request=JSONObject().put("book_id",book).put("device_id",device)
-                .put("initial_share_enabled",intent.choice.enabled)
                 .put("changes",JSONArray().put(JSONObject().put("table_name",change.tableName)
                     .put("sync_id",change.recordSyncId).put("row_version",change.rowVersion)
-                    .put("operation","UPSERT").put("payload",snapshot.payload)))
+                    .put("operation",change.operation).put("payload",snapshot.payload)))
+            // A never-sent local deletion may only send its exact tombstone.
+            if(change.operation=="UPSERT") request.put("initial_share_enabled",intent.choice.enabled)
             val sealed=BusinessInitialShareStore.seal(db,intent,request,snapshot.localChangeIds)
             db.setTransactionSuccessful()
             return sealed
@@ -12985,10 +12999,6 @@ class AppDatabase(
         }
     }
 
-    private fun businessVisibilitySyncIdIncludingDeleted(db:SQLiteDatabase,id:Long):String? =
-        db.rawQuery("SELECT sync_id FROM store_daily_record WHERE id=?",arrayOf(id.toString()))
-            .use { c -> if(c.moveToFirst()) c.getString(0) else null }
-
     fun deleteStoreDailyRecord(id: Long): Boolean {
         val old = getStoreDailyRecordById(id) ?: return false
         val db = writableDatabase
@@ -13003,7 +13013,6 @@ class AppDatabase(
             if (changed <= 0) {
                 false
             } else {
-                businessVisibilitySyncIdIncludingDeleted(db,id)?.let { BusinessInitialShareStore.cancelUnsent(db,it) }
                 invalidateProfitDistributionForDate(db, old.date)
                 invalidateCashSettlementForDate(db, old.date)
                 updateBusinessScoreActualOutcome(db, old.date, old.storeId)
