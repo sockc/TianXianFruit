@@ -127,7 +127,10 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('body.put("overnight_only",true)',EDIT)
         self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
         self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
-        self.assertIn('if (isCurrent) display.snapshots.forEach',UI)
+        self.assertIn('if (isCurrent || display.historyEnabled) display.snapshots.forEach',UI)
+        self.assertIn('val history = clock0500 && response.optBoolean("history_enabled",false) && response.optBoolean("visibility_enabled",false)',UI)
+        self.assertIn('if(history) Visibility.mayPull(d,serverDay',UI)
+        self.assertIn('else current && d==day',UI)
 
     def test_operating_day_protocol_and_legacy_fallback(self):
         self.assertIn('get("/grants?book=$book&day_clock=0500")',UI)
