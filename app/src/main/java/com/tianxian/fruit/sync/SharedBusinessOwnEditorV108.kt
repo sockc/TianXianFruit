@@ -76,7 +76,7 @@ internal object SharedBusinessOwnEditorV108 {
         return raw.getString("result").also { require(it in setOf("OWN_CREATED","OWN_UPDATED","OWN_DELETED","NOOP")) }
     }
     /** Only opt-in sync metadata, never inferred from revenue or names. */
-    data class Fences(val protected:Set<String>,val ordinary:Map<String,Long>)
+    data class Fences(val protectedIds:Set<String>,val ordinary:Map<String,Long>)
     fun fences(raw:JSONObject):Fences? {
         if(!raw.has("reference_edit_fences") && !raw.has("reference_edit_ordinary"))return null
         val a=raw.getJSONArray("reference_edit_fences")
