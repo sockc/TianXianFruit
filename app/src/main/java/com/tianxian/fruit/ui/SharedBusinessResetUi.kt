@@ -26,6 +26,8 @@ import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
 import com.tianxian.fruit.sync.SharedBusinessVisibilityPolicy as Visibility
+import com.tianxian.fruit.sync.VisibilityIntent
+import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
 import kotlinx.coroutines.CancellationException
@@ -53,7 +55,8 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val grants: List<Grant> = emptyList(), val snapshots: List<Snapshot> = emptyList(),
     val stale: Boolean = false, val editEnabled: Boolean = false, val serverDay: String = "",
     val issue: String = "", val nightEnabled:Boolean=false, val historyEnabled:Boolean=false,
-    val visibilityEnabled:Boolean=false, val ownVisibility:Visibility.OwnState?=null)
+    val visibilityEnabled:Boolean=false, val ownVisibility:Visibility.OwnState?=null,
+    val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="")
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
@@ -119,7 +122,8 @@ private class SnapshotCache(context: Context, identity: String, private val book
 }
 
 private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
-    private val book: String, private val cache: SnapshotCache) {
+    private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal) {
+    private var lastOwn:Visibility.OwnState?=null
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
@@ -133,15 +137,51 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 val age=java.time.Duration.between(java.time.Instant.parse(s.raw.getString("snapshot_at")),java.time.Instant.now()).seconds
                 age in 0L..900L
             }.getOrDefault(false) }
-            Display(available = fresh.isNotEmpty(), snapshots = fresh, stale = true, historyEnabled=fresh.isNotEmpty())
+            queueStatus(Display(available = fresh.isNotEmpty(), snapshots = fresh, stale = true, historyEnabled=fresh.isNotEmpty(),
+                ownVisibility=lastOwn?.takeIf { it.day==day },visibilityEnabled=lastOwn?.day==day))
         } else Display()
     }
-    fun refresh(day: String): Display = synchronized(cache.lock) { refreshLocked(day) }
+    fun queue(intent:VisibilityIntent)=synchronized(cache.lock) {
+        require(stillSignedIn() && intent.book==book)
+        visibilityJournal.add(intent)
+    }
+    fun discardFailedVisibility()=synchronized(cache.lock) { require(stillSignedIn()); visibilityJournal.discardFailed() }
+    fun queueStatus(display:Display):Display = try {
+        display.copy(visibilityIntents=visibilityJournal.read(),visibilityQueueError="")
+    } catch(e:Exception) { display.copy(visibilityIntents=emptyList(),visibilityQueueError="共享开关待同步日志无法读取，禁止新操作") }
+    private fun readOwn(day:String)=Visibility.ownState(get("/visibility?book=$book&day=$day"),book,day)
+    private fun flushVisibility() {
+        val intents=try { visibilityJournal.read() } catch(e:Exception) { return }
+        for(intent in intents.filter { it.error.isEmpty() }) {
+            if(!stillSignedIn()) return
+            try {
+                val state=readOwn(intent.day)
+                when(QueuePolicy.decide(intent,state)) {
+                    QueuePolicy.Decision.CONFIRMED -> visibilityJournal.finish(intent)
+                    QueuePolicy.Decision.CONFLICT -> visibilityJournal.finish(intent,"共享状态或营业日期已变化，请核对后重新设置")
+                    QueuePolicy.Decision.SEND -> {
+                        if(intent.record==null) setDefault(state,intent.enabled)
+                        else setRecord(state,state.records.single { it.recordId==intent.record },intent.enabled)
+                        val confirmed=readOwn(intent.day)
+                        if(QueuePolicy.decide(intent,confirmed)==QueuePolicy.Decision.CONFIRMED) visibilityJournal.finish(intent)
+                        else visibilityJournal.finish(intent,"服务器共享状态未确认，请核对后重新设置")
+                    }
+                }
+            } catch(e:CloudApiException) {
+                if(e.statusCode==401 || e.statusCode==403 || e.statusCode==503) return
+                if(e.statusCode in setOf(404,409,422)) visibilityJournal.finish(intent,"共享操作未确认，请刷新实际状态后重新设置")
+            } catch(e:Exception) {
+                // Network/unknown outcome: retain the original intent; never rebase the revision.
+                continue
+            }
+        }
+    }
+    fun refresh(day: String): Display = synchronized(cache.lock) { queueStatus(refreshLocked(day)) }
     private fun refreshLocked(day: String): Display {
         if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
         val response = try { get("/grants?book=$book&day_clock=0500") }
         catch (e: Exception) {
-            if (denied(e) || !stillSignedIn()) { cache.clear(); return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
+            if (denied(e) || !stillSignedIn() || (e is CloudApiException && e.statusCode==503)) { cache.clear();lastOwn=null; return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
             return cached(day).copy(issue = "网络异常，请重试")
         }
         val grants: List<Grant>
@@ -153,14 +193,15 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             require(!response.has("day_clock") || response.getString("day_clock") == "0500")
             clock0500 = response.optString("day_clock") == "0500"
         } catch (e: Exception) {
-            return cached(day).copy(issue = "服务器共享响应异常")
+            cache.clear();lastOwn=null
+            return Display(issue="服务器共享响应异常，已隐藏未核对记录")
         }
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         val history = clock0500 && response.optBoolean("history_enabled",false) && response.optBoolean("visibility_enabled",false)
         val current = Policy.shouldPull(day, serverDay) && day == BusinessDayClock.currentDay()
         fun authorized(g:Grant,d:String)=if(history) Visibility.mayPull(d,serverDay,g.state=="ACTIVE",g.periods) else current && d==day
         cache.prune(active.mapValues { it.value.revision })
-        if (!history) cache.clear()
+        if (!history) { cache.clear();lastOwn=null }
         else cache.pruneDates { s -> active[s.source]?.let { authorized(it,s.day) } == true }
         var stale=false
         val rows=mutableListOf<Snapshot>()
@@ -181,8 +222,10 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             }
         }
         if(!stillSignedIn()) { cache.clear();return Display() }
-        val own=if(history && day<=serverDay) try { Visibility.ownState(get("/visibility?book=$book&day=$day"),book,day) }
-            catch(e:Exception) { stale=true;null } else null
+        if(history) flushVisibility()
+        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
+        val own=if(history && day<=serverDay) try { readOwn(day).also { lastOwn=it } }
+            catch(e:Exception) { stale=true;lastOwn=null;null } else null
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
@@ -272,7 +315,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 
 internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit,
     val ownVisibility:Visibility.OwnState?=null, val visibilityEnabled:Boolean=false,
-    val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Unit={_,_->})
+    val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Unit={_,_->},
+    val visibilityIntents:List<VisibilityIntent> = emptyList())
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -289,8 +333,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
     val owner = context as? LifecycleOwner
     val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("登录身份需要重新验证") })) + "\n" + bookId
     return key(identity, selectedDay) {
+        val visibilityJournal=remember(identity) { SharedBusinessVisibilityJournal(context.applicationContext,identity,bookId) }
         val client = remember(identity) { ResetClient(cloud, session, bookId,
-            SnapshotCache(context.applicationContext, identity, bookId)) }
+            SnapshotCache(context.applicationContext, identity, bookId),visibilityJournal) }
         val mutex = remember { Mutex() }
         val scope = rememberCoroutineScope()
         var display by remember { mutableStateOf(Display()) }
@@ -345,6 +390,11 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }
                 } finally { busy = false; gate.busy = false }
             }
+        }
+        fun enqueueVisibility(intent:VisibilityIntent) = perform {
+            withContext(Dispatchers.IO) { client.queue(intent) }
+            display=withContext(Dispatchers.IO) { client.queueStatus(display) }
+            display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
         }
         fun change(source: String, recipient: String, revision: Long, action: String) = perform {
             withContext(Dispatchers.IO) { client.change(source, recipient, revision, action) }
@@ -445,9 +495,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Text("共享营业", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Text(if (!display.online || display.stale) "未同步" else "已同步",
                         style = MaterialTheme.typography.labelSmall)
-                    TextButton(enabled = display.online && !busy && !gate.active, onClick = {
+                    TextButton(enabled = (display.online || display.visibilityEnabled) && !busy && !gate.active, onClick = {
                         manage = true
-                        perform { targets = withContext(Dispatchers.IO) { client.targets() } }
+                        if(display.online) perform { targets = withContext(Dispatchers.IO) { client.targets() } }
                     }) { Text("管理") }
                 }
                 if (display.issue.isNotBlank()) Text(display.issue, style = MaterialTheme.typography.labelSmall,
@@ -455,6 +505,15 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 if (!display.available && display.issue.isBlank()) Text("正在检查共享营业授权…", style = MaterialTheme.typography.labelSmall)
                 if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
+                if(display.visibilityQueueError.isNotBlank()) Text(display.visibilityQueueError,color=MaterialTheme.colorScheme.error)
+                if(display.visibilityIntents.isNotEmpty()) {
+                    val failed=display.visibilityIntents.count { it.error.isNotEmpty() }
+                    Text("共享开关待确认 ${display.visibilityIntents.size-failed} 笔" + if(failed>0) " · 需核对 $failed 笔" else "",style=MaterialTheme.typography.labelSmall)
+                    if(failed>0) TextButton(enabled=!busy,onClick={perform {
+                        withContext(Dispatchers.IO) { client.discardFailedVisibility() }
+                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                    }}) { Text("结束失败共享操作") }
+                }
                 if (editNote.isNotBlank()) Text(editNote, style = MaterialTheme.typography.labelSmall)
                 if (pendingEdit != null) {
                     Text("有一笔未确认的共享修改", style = MaterialTheme.typography.labelSmall)
@@ -631,11 +690,11 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             Text("新营业日生效，不改变已有记录",style=MaterialTheme.typography.labelSmall)
                             own?.effectiveDay?.let { Text("生效日期：$it",style=MaterialTheme.typography.labelSmall) }
                         }
-                        Switch(checked=own?.defaultEnabled==true,enabled=own!=null && display.online && !busy,
-                            onCheckedChange={ enabled -> if(own!=null) perform {
-                                withContext(Dispatchers.IO) { client.setDefault(own,enabled) }
-                                display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                            } })
+                        val pending=display.visibilityIntents.firstOrNull { it.record==null }
+                        Switch(checked=pending?.enabled ?: (own?.defaultEnabled==true),
+                            enabled=own!=null && pending==null && !busy && display.visibilityQueueError.isBlank(),
+                            onCheckedChange={ enabled -> if(own!=null) enqueueVisibility(VisibilityIntent(bookId,own.serverDay,null,enabled,own.defaultRevision)) })
+                        if(pending!=null) Text(if(pending.error.isEmpty()) "待同步" else "需核对",style=MaterialTheme.typography.labelSmall)
                     }
                 }
                 Text("接收对方的营业", fontWeight = FontWeight.SemiBold)
@@ -680,23 +739,21 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         val hasRecords = (display.historyEnabled || (selectedDay == BusinessDayClock.currentDay() &&
             (display.serverDay.isBlank() || display.serverDay == selectedDay))) &&
             display.snapshots.any { it.rows.isNotEmpty() }
-        SharedBusinessSection(hasRecords, render, display.ownVisibility,display.visibilityEnabled,busy || !display.online,
+        SharedBusinessSection(hasRecords, render, display.ownVisibility,display.visibilityEnabled,busy || gate.active || display.visibilityQueueError.isNotBlank(),
             onRecordShare={ id,enabled ->
                 val own=display.ownVisibility
                 val row=own?.records?.firstOrNull { it.recordId==id }
-                if(own!=null && row!=null && !busy && display.online) perform {
-                    withContext(Dispatchers.IO) { client.setRecord(own,row,enabled) }
-                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                }
-            })
+                if(own!=null && row!=null && !busy && display.visibilityIntents.none { it.record==id && it.day==own.day })
+                    enqueueVisibility(VisibilityIntent(bookId,own.day,id,enabled,row.revision))
+            }, visibilityIntents=display.visibilityIntents)
     }
 }
 
 /** Independent click target inside the owner's business card; never edits amounts. */
 @Composable
-internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,onChange:(Boolean)->Unit) {
+internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,pendingLabel:String="",onChange:(Boolean)->Unit) {
     Row(verticalAlignment=Alignment.CenterVertically) {
-        Text("共享",style=MaterialTheme.typography.labelSmall,
+        Text(pendingLabel.ifBlank { "共享" },style=MaterialTheme.typography.labelSmall,
             color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant)
         Switch(checked=checked,onCheckedChange=onChange,enabled=enabled)
     }
