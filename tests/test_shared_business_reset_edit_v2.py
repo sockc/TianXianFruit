@@ -30,7 +30,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertEqual(2,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
@@ -113,3 +113,17 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('onClick = { onRequestLeave { discardBusinessEdits() } }',page)
         self.assertIn('db.deleteStoreDailyRecord(r.id)',page)
         self.assertNotIn('deleteStoreDailyRecord',EDIT)
+
+    def test_previous_night_separate_from_history(self):
+        self.assertIn('response.optBoolean("overnight_previous_day_enabled",false)',UI)
+        self.assertIn('fun nightOptions(',UI)
+        self.assertIn('"/overnight-options"',UI)
+        self.assertIn('"/overnight-preview"',UI)
+        self.assertIn('"/overnight-commit"',UI)
+        self.assertIn('if (lookup) "/edit-result"',UI)
+        self.assertIn('gate.open(option.grant.source,option.record,nightOnly=true)',UI)
+        self.assertIn('ordinaryUnlocked = unlocked && !draft.overnightOnly',EDIT)
+        self.assertIn('body.put("overnight_only",true)',EDIT)
+        self.assertIn('enabled=unlocked && morning.deductionEditable',EDIT)
+        self.assertIn('morning.flags[i]=!morning.flags[i]',EDIT)
+        self.assertIn('if (isCurrent) display.snapshots.forEach',UI)
