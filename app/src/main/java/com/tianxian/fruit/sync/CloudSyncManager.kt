@@ -4088,6 +4088,7 @@ class CloudSyncManager(
     ): StoreDailyBackfillResult {
         var cursor = 0L
         var sequence = 0L
+        val ordinaryReferenceVersions=linkedMapOf<String,Long>()
         val latestBySyncId =
             linkedMapOf<
                 String,
@@ -4102,6 +4103,7 @@ class CloudSyncManager(
                     since = cursor
                 )
 
+            ordinaryReferenceVersions.putAll(pull.referenceOrdinary)
             pull.events
                 .filter {
                     it.tableName ==
@@ -4176,6 +4178,9 @@ class CloudSyncManager(
                         event.modifiedBy
                 )
 
+                if(ordinaryReferenceVersions[event.syncId]==event.rowVersion && referenceOwnEditProtected(book.id,event.syncId)) {
+                    clearOrdinaryReferenceFence(db,book.id,event.syncId,event.rowVersion)
+                }
                 if (
                     event.operation !=
                     "DELETE"
