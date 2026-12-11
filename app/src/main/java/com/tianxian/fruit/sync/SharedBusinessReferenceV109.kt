@@ -16,6 +16,7 @@ internal object SharedBusinessReferenceV109 {
         fun submit(body:JSONObject):JSONObject
         fun confirmed(day:String,receipt:Receipt):Boolean
         fun scheduleReadback()
+        fun automaticBlock():String
     }
     private val moneyFields=listOf("revenue","wechat_income","alipay_income","cash_income","expense","profit",
         "opening_stock_value","stock_left_value","purchase_cost")
