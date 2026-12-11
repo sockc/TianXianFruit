@@ -76,6 +76,21 @@ class SharedBusinessReferenceV109Test {
         assertTrue(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("revenue",1600.0)))
         assertEquals(0,receipt().amount.compareTo(BigDecimal("600")))
     }
+    @Test fun nativeSqliteNumericColumnsAndNumericSplitsMatchExactly() {
+        val row=local()
+        nativeMoneyKeys.forEach { key -> row.put(key,BigDecimal(row.getString(key)).toDouble()) }
+        row.put("receipt_splits_json",JSONArray().put(JSONObject().put("partner_id",42L)
+            .put("amount",1600.0).put("wechat_income",1600.0)
+            .put("alipay_income",0).put("cash_income",0L)).toString())
+        assertTrue(SharedBusinessReferenceV109.matchesLocal(day,receipt(),row))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),row.put("revenue",1600.01)))
+    }
+    @Test fun malformedOrMissingMoneyNeverConfirms() {
+        for (bad in listOf<Any>(true,JSONObject.NULL,"NaN","Infinity","not-a-number",JSONObject(),JSONArray())) {
+            assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("revenue",bad)))
+        }
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().apply { remove("revenue") }))
+    }
     @Test fun nativeWrongVersionOrIdentityRejected() {
         assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("row_version",3)))
         assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("row_version",5)))
