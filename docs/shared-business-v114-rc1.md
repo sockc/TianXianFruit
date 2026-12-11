@@ -1,0 +1,18 @@
+# V114 RC1 — independent shared-business references / read-only contract
+
+Base: Android main 1d93d1ce0c1051c695285026f5fe2a0ce57fc770 (V1.4.31.1). Server V112, V113 RC1 remains an isolated transition candidate. RC1 changes no production call sites, schema, sync or settlement logic. No version bump or release. The new Kotlin model is a contract, not a working feature.
+
+## Source audit (AppDatabase.kt)
+87 textual occurrences of store_daily_record in the baseline: not 87 read methods. Key paths:
+- Financial input: getDailySummary → getDailyRecords; getReceiptsByPartner → getDailyRecords; getExpenseTotalsByPartner uses direct SQL; getRevenueTotalsBetween direct SQL.
+- Funds: buildPartnerFundLedger, getPartnerFundBalances, getFundPeriodSummary, getPartnerFundPeriodSummaries, countBusinessDays, getPartnerDailyFundBalances also query dates / amounts directly; all must use the same effective-day snapshot after cutover.
+- Reports/ranking/history: getDailyRecordsBetween, getRecentBusinessDayRecords, getRecentDailyRecords, getRankings; keep own editable history distinct from effective financial/operating views. Ranking allocation currently uses day revenue and record counts; preserve location grouping and zero-revenue behavior explicitly.
+- Own-only/edit identity: getStoreDailyRecord, getStoreDailyRecordById, getPreviousClosingStock, hasBusinessIdentity, businessVisibilitySyncId, save/delete, ordinary sync and identity recovery must not see virtual rows as native editable rows.
+- Customer/weather/score/purchase historical evidence: getBusinessStoresForDate, resolveWeatherStore, getStoreDailyRecordsBefore, updateBusinessScoreActualOutcome, resolveCustomerPaymentStore, getCustomerTrafficSessions, hasBusinessEvidenceForHistoricalPurchase require separate semantic decisions. Do not copy shared customer counts, raw morning or stock as own.
+- Export/import and backup: exportJson, syncableTables, applyRemoteRecord, migration/identity SQL: require explicit versioned reference support, no synthetic native records in push.
+
+## Contract
+A verified recipient/day input contains own native rows or retained legacy groups, and independent accepted source contributions. The unique source key is source book + original record, scoped to recipient and day. Optional location attribution uses a namespaced source location when absent. Collector mapping is required for nonzero income; expense payer required for expense. Integral fen, checked arithmetic, complete split channels, distinct identities. Observed version/revenue is NOT an accounting input. Pending/unknown observation retains accepted amounts until an authorized transaction commits replacement or withdrawal. A confirmed exclusion has no accepted amounts. Old groups and detached references are mutually exclusive; reject overlap. Historical protected groups stay in native shape until a verified migration, not automatically deleted. No new ordinary sale is created by this contract.
+
+## RC2 prerequisites
+Complete live server source/reader audit; verify same-day snapshot revision and completeness; explicit persisted reference model, access/authorization fences and atomic readback; verified migration plan for pure/mixed groups and settled history; compatibility fence so old Android/Web/iOS cannot silently omit or duplicate independent contributions. Test daily totals, receipt and expense attribution, fund balances, historical views, location/purchase allocation, offline snapshots, exports, cancellation, authorization and rollback. No production activation until financial parity and all supported readers have a compatibility plan.
