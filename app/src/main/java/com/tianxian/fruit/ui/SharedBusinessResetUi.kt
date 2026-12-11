@@ -193,6 +193,19 @@ private class SnapshotCache(context: Context, identity: String, private val book
         }
     }
     fun removeSource(source: String) {
+        // Persist a negative scope before deleting files after explicit revoke/deny.
+        // A stale grant list must not resurrect an incoming relationship on restart.
+        try {
+            val f=grantsFile()
+            if(cachedGrants()!=null) {
+                val raw=JSONObject(f.readFully().toString(Charsets.UTF_8))
+                val kept=raw.getJSONArray("grants").objects().filterNot {
+                    it.getString("source_book_id")==source && it.getString("recipient_book_id")==book
+                }
+                raw.put("grants",JSONArray().apply { kept.forEach { put(it) } })
+                storeGrants(raw)
+            }
+        } catch(e:Exception) { clear();return }
         files().filter { it.name.startsWith(Policy.uuid(source) + "_") }.forEach { AtomicFile(it).delete() }
     }
 }
@@ -1159,7 +1172,11 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     }
                 }
                 Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
-                targets.forEach { t ->
+                // Known outgoing relationships remain visible offline; invite targets
+                // are still populated exclusively by the online target endpoint.
+                val visibleTargets=(display.grants.filter { it.source==bookId && it.state in setOf("ACTIVE","INVITED") }
+                    .map { Target(it.recipient,it.recipientName) } + targets).distinctBy { it.id }
+                visibleTargets.forEach { t ->
                     val g = display.grants.firstOrNull { it.source == bookId && it.recipient == t.id }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(t.label, modifier = Modifier.weight(1f))
@@ -1170,7 +1187,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                 onClick = { change(bookId,t.id,g?.revision ?: 0L,"INVITE") }) { Text("邀请") }
                         }
                     }
-                    if (g?.state == "ACTIVE" && display.editEnabled) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (g?.state == "ACTIVE" && (display.editEnabled || !display.online)) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("允许对方修改我的营业", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         Switch(checked = g.editAllowed, enabled = display.online && !busy, onCheckedChange = { allow ->
                             perform {
@@ -1198,7 +1215,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled,
             visibilityOnline=display.online && !display.stale && display.ownVisibility!=null,
             onOpenManagement=if(selectedDay==BusinessDayClock.currentDay() || display.historyEnabled || display.visibilityEnabled) openManagement else null,
-            managementEnabled=(display.online || display.visibilityEnabled) && !busy && !gate.active)
+            managementEnabled=(display.online || display.visibilityEnabled || display.grants.isNotEmpty()) && !busy && !gate.active)
     }
 }
 
