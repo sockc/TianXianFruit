@@ -794,6 +794,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     manage=false
                     managementAccount=null
                     referenceSelection=emptyList()
+                    referenceSelectionFromEditor=false
                     referenceNote=""
                     referenceFailed=emptyMap()
                 } else if(!sharedBusinessSessionUnexpired(activeSession)) {
@@ -803,6 +804,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     display=display.copy(stale=true,online=false,ownVisibility=null,visibilityEnabled=false,
                         initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap())
                     referenceSelection=emptyList()
+                    referenceSelectionFromEditor=false
                 }
             }
         }
@@ -869,10 +871,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed } ?: return false
             return gate.active && !gate.overnightOnly && !draft.overnightOnly && !gate.needsRefresh &&
                 gate.target==(item.key.source to item.key.record) && display.editEnabled &&
-                proof.optString("source")==item.key.source && proof.optString("recipient")==bookId &&
-                proof.optString("original_record_id")==item.key.record && proof.optString("day")==selectedDay &&
-                proof.optLong("row_version")==item.version && proof.optLong("grant_revision")==item.grant &&
-                grant.revision==item.grant && proof.optLong("edit_revision")==grant.editRevision
+                grant.revision==item.grant && Reference.matchesEditorProof(proof,item,bookId,selectedDay,grant.editRevision)
         }
         fun canOpenEditorReference(item:Reference.Item):Boolean =
             !busy && pendingEdit==null && journalReady && display.online && !display.stale &&

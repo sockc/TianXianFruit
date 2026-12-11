@@ -43,6 +43,15 @@ internal object SharedBusinessReferenceV109 {
         require(value.matches(Regex("0|[1-9][0-9]{0,18}")))
         return value.toLong()
     }
+    /** Compare an open edit proof with the exact current source. Never round an Int64. */
+    fun matchesEditorProof(proof:JSONObject,item:Item,recipient:String,day:String,editRevision:Long):Boolean = runCatching {
+        require(proof.getString("source")==item.key.source && proof.getString("recipient")==recipient &&
+            proof.getString("original_record_id")==item.key.record && proof.getString("day")==day &&
+            !proof.optBoolean("overnight_only",false))
+        require(integer(proof,"row_version")==item.version && integer(proof,"grant_revision")==item.grant &&
+            integer(proof,"edit_revision")==editRevision)
+        true
+    }.getOrDefault(false)
     private fun splitMap(a:JSONArray):Map<Long,Map<String,BigDecimal>> {
         val result=linkedMapOf<Long,Map<String,BigDecimal>>()
         for(i in 0 until a.length()) {
