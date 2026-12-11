@@ -712,8 +712,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             entry(identity,selectedDay).also { saved ->
                 val now=android.os.SystemClock.elapsedRealtime()
                 val limit=if(selectedDay==BusinessDayClock.currentDay()) 15_000L else 60_000L
-                val fresh=saved.refreshedAt?.let { now-it in 0 until limit }==true
-                if(!fresh || !sharedBusinessSessionUnexpired(session)) {
+                val fresh=saved.refreshedAt?.let { now-it in 0L until limit }==true
+                if(!sharedBusinessSessionUnexpired(session)) {
+                    saved.refreshedAt=null
+                    saved.displayState.value=saved.displayState.value.copy(online=false,stale=true,
+                        ownVisibility=null,visibilityEnabled=false,initialVisibilityEnabled=false,
+                        referenceReport=null,referenceMappings=emptyMap())
+                } else if(!fresh) {
                     // Restore visual data immediately, never an expired write admission.
                     saved.displayState.value=saved.displayState.value.copy(online=false,stale=true)
                 }
@@ -745,7 +750,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             display.online && !display.stale && selectedDay==BusinessDayClock.currentDay())
         var localConfirmed by remember(pageState,proofInputs) {
             val previous=pageState.proofInputs
-            val stable=if(previous?.nativeVersion==nativeVersion) {
+            val stable=if(previous!=null && previous.nativeVersion==nativeVersion) {
                 visibleReferenceItems.filter { item ->
                     item in previous.items && item.key in pageState.confirmed &&
                         (proofInputs.report?.rows?.get(item.key)==previous.report?.rows?.get(item.key) ||
@@ -1047,7 +1052,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             val status=display.referenceStatus(item)
                             val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
                             val permission=g?.takeIf { it.revision==s.revision }?.editAllowed
-                            val abnormal=status?.state=="HELD" || referenceFailed[item.key]?.item==item
+                            val abnormal=status?.state=="HELD" || (status?.state!="SERVER_COMMITTED" && referenceFailed[item.key]?.item==item)
                             SharedBusinessRecordCard(sale, editing, confirmed,permission,abnormal) {
                                 error = ""
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
