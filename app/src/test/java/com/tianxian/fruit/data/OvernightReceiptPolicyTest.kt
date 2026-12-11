@@ -113,4 +113,56 @@ class OvernightReceiptPolicyTest {
         assertNull(OvernightReceiptPolicy.adjustment(day(),duplicate))
     }
 
+    @Test fun channelEditPreservesOtherDeviceChangesAndOriginalTransportStore() {
+        val live=morning("2026-11-16",3,wx=100.0,ali=95.0,cash=12.0)
+        val merged=OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            100.0,150.0,listOf(live))!!
+        assertEquals(150.0,merged.wechat,0.0)
+        assertEquals(95.0,merged.alipay,0.0)
+        assertEquals(12.0,merged.cash,0.0)
+        assertEquals(3L,merged.storeId)
+    }
+
+    @Test fun sameChannelConcurrentChangeIsNotOverwrittenButIdenticalRetryIsSafe() {
+        val live=morning("2026-11-16",wx=120.0)
+        assertNull(OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            100.0,150.0,listOf(live)))
+        assertEquals(live,OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            100.0,120.0,listOf(live)))
+    }
+
+    @Test fun channelMergeDistinguishesBlankZeroAndDuplicateCollectorDay() {
+        val blank=OvernightReceiptSnapshot("2026-11-16",1,5,wechatRecorded=false,
+            alipayRecorded=false,cashRecorded=false)
+        val zero=OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            null,0.0,listOf(blank))!!
+        assertEquals(0.0,zero.amount("WECHAT")!!,0.0)
+        assertNull(zero.amount("ALIPAY"))
+        assertNull(OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            null,20.0,listOf(zero)))
+        assertNull(OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            0.0,20.0,listOf(zero,blank)))
+        assertNull(OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",1,5,"WECHAT",
+            0.0,Double.NaN,listOf(zero)))
+    }
+
+    @Test fun channelMergeNeverUsesAnotherCollectorOrDate() {
+        val other=morning("2026-11-16",partner=6,wx=500.0)
+        val older=morning("2026-11-15",wx=700.0)
+        val saved=OvernightReceiptPolicy.mergeChannelEdit("2026-11-16",0,5,"CASH",
+            null,20.0,listOf(other,older))!!
+        assertEquals(5L,saved.partnerId)
+        assertEquals("2026-11-16",saved.calendarDate)
+        assertEquals(20.0,saved.cash,0.0)
+        assertNull(saved.amount("WECHAT"))
+        assertNull(saved.amount("ALIPAY"))
+    }
+
+    @Test fun adjacentBusinessDatesAreExactAcrossMonthAndYearBoundaries() {
+        assertEquals(listOf("2026-12-31","2027-01-01"),
+            OvernightReceiptPolicy.affectedBusinessDays("2027-01-01"))
+        assertEquals(listOf("2028-02-29","2028-03-01"),
+            OvernightReceiptPolicy.affectedBusinessDays("2028-03-01"))
+        assertTrue(OvernightReceiptPolicy.affectedBusinessDays("invalid").isEmpty())
+    }
 }
