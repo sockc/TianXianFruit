@@ -28,7 +28,8 @@ class SharedEditTest(unittest.TestCase):
         self.assertNotIn("ledgerManager.deviceId",helper)
         self.assertIn('optString("did")',identity)
         # RC2 adds a read-only history status lookup, with the same registered device identity.
-        self.assertEqual(5,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        self.assertEqual(6,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        self.assertIn("Reference.cancelRequest(book,day,cloud.sharedBusinessResetDeviceId(session),item,receipt)",UI)
         history=UI.split("private fun readHistoryReferences(",1)[1].split("fun manualReferences(",1)[0]
         self.assertIn("Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)",history)
         self.assertIn('cloud.sharedBusinessResetRequest(session,"POST","/reference-history-status",body)',history)

@@ -97,6 +97,9 @@ internal object SharedBusinessReferenceV109 {
                 }
             })
     }
+    private fun scope(raw:JSONObject,recipient:String,day:String) {
+        require(raw.getInt("protocol")==1 && raw.getString("recipient_book_id")==recipient && raw.getString("business_day")==day)
+    }
     fun cancelRequest(recipient:String,day:String,device:String,item:Item,receipt:Receipt):JSONObject {
         require(receipt.native?.day==day && receipt.amount.compareTo(item.amount)==0)
         require(receipt.version>0 && receipt.generation>0 && receipt.hash.matches(Regex("[0-9a-f]{64}")))
@@ -125,9 +128,6 @@ internal object SharedBusinessReferenceV109 {
             true
         } else matchesLocal(day,Receipt(proof.target,proof.version,"",0,BigDecimal.ZERO,"MANUAL",proof.native),row)
     }.getOrDefault(false)
-    private fun scope(raw:JSONObject,recipient:String,day:String) {
-        require(raw.getInt("protocol")==1 && raw.getString("recipient_book_id")==recipient && raw.getString("business_day")==day)
-    }
     private fun receipt(raw:JSONObject,i:Item,manual:Boolean):Receipt {
         require(integer(raw,"source_version")==i.version && integer(raw,"grant_revision")==i.grant)
         val amount=BigDecimal(raw.getString("amount"))

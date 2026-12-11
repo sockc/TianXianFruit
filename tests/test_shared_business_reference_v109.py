@@ -17,6 +17,24 @@ class ReferenceV109Contract(unittest.TestCase):
         self.assertEqual(C.count('"/reference-status", "/reference-manual"'),2)
         self.assertIn('body?.optString("device_id") != device',C)
 
+    def test_cancel_request_only_exact_existing_receipt_identity(self):
+        body=P.split("fun cancelRequest(",1)[1].split("private fun cancellation(",1)[0]
+        self.assertIn("request(recipient,day,device,listOf(item))",body)
+        for field in ('"target_record_id"','"target_version"','"target_hash"','"generation"'):
+            self.assertIn(field,body)
+        for field in ('"amount"','"revenue"','"expense"','"profit"'):
+            self.assertNotIn(field,body)
+        self.assertEqual(C.count('"/reference-cancel"'),3)
+        cancel=C.split("private fun submitReferenceCancelV112(",1)[1].split("private fun confirmReferenceCancelledV112(",1)[0]
+        self.assertIn('db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0',cancel)
+        self.assertIn('body.getString("device_id")==sharedBusinessResetDeviceId(expected)',cancel)
+        self.assertIn('referenceScopeMatchesV109(expected,book,db)',cancel)
+        self.assertEqual(cancel.count('sharedBusinessResetRequest(expected,"POST","/reference-cancel",body)'),1)
+        self.assertIn('scheduleReferenceReadbackV109(expected,book,db)',cancel)
+        self.assertIn('selected.all(::cancellationReadbackReady)',UI)
+        self.assertIn('nativeAccess.confirmed(day,receipt)',UI)
+        self.assertNotIn('"/sync/push',UI)
+
     def test_manual_admission_and_recovery(self):
         body=C.split("private fun submitReferenceManualV109(",1)[1].split("private fun confirmReferenceLocalV109(",1)[0]
         self.assertIn('db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0',body)
