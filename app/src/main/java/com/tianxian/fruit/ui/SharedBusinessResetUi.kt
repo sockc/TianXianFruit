@@ -821,7 +821,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         display = display.copy(online = false, stale = true)
                     }
                 }
-                delay(interval)
+                if(pageState.refreshedAt==null || owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==false) delay(interval)
             }
         }
         fun perform(action: suspend () -> Unit) {
@@ -992,18 +992,10 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     color = MaterialTheme.colorScheme.error)
                 if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
-                if(display.referenceMappingEnabled && isCurrent && display.online) {
-                    val waiting=display.referenceMappings.values.sumOf { it.pending }
-                    val held=display.referenceMappings.values.sumOf { it.held }
-                    val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
-                    if(waiting>0 || held>0 || unchecked>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
-                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔"+if(unchecked>0) " · $unchecked 个来源待同步" else "")
-                    }
-                }
                 if(display.visibilityQueueError.isNotBlank()) Text(display.visibilityQueueError,color=MaterialTheme.colorScheme.error)
                 if(display.visibilityIntents.isNotEmpty()) {
                     val failed=display.visibilityIntents.count { it.error.isNotEmpty() }
-                    Text("共享开关待确认 ${display.visibilityIntents.size-failed} 笔" + if(failed>0) " · 需核对 $failed 笔" else "",style=MaterialTheme.typography.labelSmall)
+                    if(failed>0) Text("共享开关需核对 $failed 笔",style=MaterialTheme.typography.labelSmall)
                     if(failed>0) TextButton(enabled=!busy,onClick={perform {
                         withContext(Dispatchers.IO) { client.discardFailedVisibility() }
                         display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
@@ -1024,44 +1016,6 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             gate.needsRefresh = gate.active
                             editNote = "原请求已被拒绝；未提交输入仍保留，可重新核对"
                         } }) { Text("结束失败操作") }
-                    }
-                }
-                if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
-                if(referenceNote.isNotBlank()) Text(referenceNote,style=MaterialTheme.typography.labelSmall)
-                if(display.referenceAutoBlock.isNotBlank() && (display.referenceReport?.auto==true || display.referenceReport?.rows?.values?.any { it.reason=="REFERENCE_REFRESH_REQUIRED" }==true))
-                    Text(display.referenceAutoBlock,style=MaterialTheme.typography.labelSmall)
-                val referenceItems=display.referenceItems()
-                val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
-                    display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
-                if(isCurrent && referenceItems.isNotEmpty()) {
-                    val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    val notReferenced=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
-                        .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    val referenced=referenceItems.filter { it.key in localConfirmed }
-                        .map { it.amount }
-                        .fold(BigDecimal.ZERO) { a,v -> a+v }
-                    val review=total-notReferenced-referenced
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
-                            Text("已计入 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("未计入 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
-                            Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    val eligible=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
-                    TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
-                        modifier=Modifier.fillMaxWidth()) { Text("一键计入全部（"+eligible.size+"笔可处理）") }
-                    TextButton(enabled=!busy && !gate.active,onClick={perform {
-                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                        if(display.online && !display.stale) {
-                            val report=display.referenceReport
-                            localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report,retry=true) }
-                        }
-                    }}) {
-                        Text("刷新计入状态")
                     }
                 }
                 val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
@@ -1099,25 +1053,6 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
                                 else if(historicalNight!=null && journalReady && pendingEdit==null && !busy) openNight(historicalNight)
                                 else if (!editing && !gate.active && !busy) detail = s.source to sale.id
-                            }
-                            if(isCurrent && !confirmed) {
-                                val running=item.key in referenceRunning
-                                val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
-                                val label=when {
-                                    running -> "计入中"
-                                    status?.state=="READY" && failed!=null -> "计入失败 · 重试"
-                                    status?.state=="READY" -> "计入"
-                                    status?.state=="MAPPING_REQUIRED" -> "待映射"
-                                    status?.state=="SERVER_COMMITTED" -> "待同步核对"
-                                    else -> "待核对"
-                                }
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                    Text((failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty().ifBlank {
-                                        if(status?.state=="SERVER_COMMITTED") "服务器已写入原营业，待本机确认" else if(status==null) "计入状态未确认" else ""
-                                    },modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
-                                    TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
-                                        onClick={openReferences(listOf(item))}) { Text(label) }
-                                }
                             }
                             if (editing) {
                                 editorRendered = true
@@ -1271,11 +1206,91 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     onClick={submitReferences(selected)}) { Text("确认计入") }},
                 dismissButton={TextButton(enabled=!busy,onClick={referenceSelection=emptyList()}) { Text("取消") }})
         }
-        if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
+        if (manage && referenceSelection.isEmpty()) AlertDialog(onDismissRequest = { if (!busy) manage = false },
             title = { Text("营业共享管理") },
             text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                val isCurrent=selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay
+                if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
+                if(referenceNote.isNotBlank()) Text(referenceNote,style=MaterialTheme.typography.labelSmall)
+                if(display.referenceAutoBlock.isNotBlank() && (display.referenceReport?.auto==true || display.referenceReport?.rows?.values?.any { it.reason=="REFERENCE_REFRESH_REQUIRED" }==true))
+                    Text(display.referenceAutoBlock,style=MaterialTheme.typography.labelSmall)
+                val referenceItems=display.referenceItems()
+                val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
+                    display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
+                if(isCurrent && referenceItems.isNotEmpty()) {
+                    val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
+                    val notReferenced=referenceItems.filter { it.key !in localConfirmed && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                        .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
+                    val referenced=referenceItems.filter { it.key in localConfirmed }
+                        .map { it.amount }
+                        .fold(BigDecimal.ZERO) { a,v -> a+v }
+                    val review=total-notReferenced-referenced
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
+                            Text("已计入 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("未计入 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
+                            Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    val eligible=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                    TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
+                        modifier=Modifier.fillMaxWidth()) { Text("一键计入全部（"+eligible.size+"笔可处理）") }
+                    TextButton(enabled=!busy && !gate.active,onClick={perform {
+                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                        if(display.online && !display.stale) {
+                            val report=display.referenceReport
+                            localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report,retry=true) }
+                            pageState.confirmed=localConfirmed
+                            pageState.proofInputs=ProofInputs(nativeVersion,display.referenceItems(),report,
+                                selectedDay==BusinessDayClock.currentDay())
+                            pageState.refreshedAt=android.os.SystemClock.elapsedRealtime()
+                        }
+                    }}) {
+                        Text("刷新计入状态")
+                    }
+                }
+
+                if(isCurrent) display.snapshots.forEach { snap ->
+                    snap.rows.forEach { sale ->
+                        val item=referenceItem(snap,sale)
+                        val status=display.referenceStatus(item)
+                        val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
+                            if(isCurrent && !confirmed) {
+                                val running=item.key in referenceRunning
+                                val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
+                                val label=when {
+                                    running -> "计入中"
+                                    status?.state=="READY" && failed!=null -> "计入失败 · 重试"
+                                    status?.state=="READY" -> "计入"
+                                    status?.state=="MAPPING_REQUIRED" -> "待映射"
+                                    status?.state=="SERVER_COMMITTED" -> "待同步核对"
+                                    else -> "待核对"
+                                }
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Text("${snap.label} · ${sale.place}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                                    TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
+                                        onClick={openReferences(listOf(item))}) { Text(label) }
+                                }
+                                val reason=(failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty()
+                                if(reason.isNotBlank()) Text(reason,style=MaterialTheme.typography.labelSmall)
+                            }
+
+                    }
+                }
+                if(display.referenceMappingEnabled && isCurrent && display.online) {
+                    val waiting=display.referenceMappings.values.sumOf { it.pending }
+                    val held=display.referenceMappings.values.sumOf { it.held }
+                    val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
+                    if(waiting>0 || held>0 || unchecked>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
+                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔"+if(unchecked>0) " · $unchecked 个来源待同步" else "")
+                    }
+                }
+                HorizontalDivider()
                 if(display.visibilityEnabled) {
                     val own=display.ownVisibility
                     Row(verticalAlignment=Alignment.CenterVertically) {
