@@ -3581,6 +3581,9 @@ class CloudSyncManager(
     internal fun referenceNativeAccess(expected:CloudSession,book:LedgerBook,db:AppDatabase):SharedBusinessReferenceV109.NativeAccess =
         object:SharedBusinessReferenceV109.NativeAccess {
             override fun submit(body:JSONObject)=submitReferenceManualV109(expected,book,db,body)
+            override fun cancel(body:JSONObject)=submitReferenceCancelV112(expected,book,db,body)
+            override fun cancelled(day:String,proof:SharedBusinessReferenceV109.Cancellation)=
+                confirmReferenceCancelledV112(expected,book,db,day,proof)
             override fun confirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
                 confirmReferenceLocalV109(expected,book,db,day,receipt)
             override fun cachedConfirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
@@ -3655,6 +3658,32 @@ class CloudSyncManager(
             scheduleReferenceReadbackV109(expected,book,db)
         }
     }
+
+    @Synchronized
+    private fun submitReferenceCancelV112(expected:CloudSession,book:LedgerBook,db:AppDatabase,body:JSONObject):JSONObject {
+        check(referenceScopeMatchesV109(expected,book,db) &&
+            body.getString("recipient")==book.id && body.getString("day")==com.tianxian.fruit.ui.BusinessDayClock.currentDay() &&
+            body.getString("device_id")==sharedBusinessResetDeviceId(expected)) {"账本、设备或营业日已变化"}
+        try {
+            check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {
+                "本机存在未上传数据或同步冲突，请同步后重新核对"
+            }
+            check(referenceScopeMatchesV109(expected,book,db))
+            return sharedBusinessResetRequest(expected,"POST","/reference-cancel",body)
+        } finally { scheduleReferenceReadbackV109(expected,book,db) }
+    }
+
+    @Synchronized
+    private fun confirmReferenceCancelledV112(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,proof:SharedBusinessReferenceV109.Cancellation):Boolean = runCatching {
+        check(referenceScopeMatchesV109(expected,book,db) && day==com.tianxian.fruit.ui.BusinessDayClock.currentDay())
+        repeat(2) {
+            check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0)
+            check(SharedBusinessReferenceV109.matchesCancellationLocal(day,proof,db.getSyncPayload("store_daily_record",proof.target)))
+        }
+        check(referenceScopeMatchesV109(expected,book,db))
+        true
+    }.getOrDefault(false)
 
     @Synchronized
     private fun confirmReferenceLocalV109(expected:CloudSession,book:LedgerBook,db:AppDatabase,
@@ -5127,9 +5156,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")

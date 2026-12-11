@@ -12,8 +12,11 @@ internal object SharedBusinessReferenceV109 {
         val splits:Map<Long,Map<String,BigDecimal>>)
     data class Receipt(val target:String,val version:Long,val hash:String,val generation:Long,val amount:BigDecimal,val mode:String,
         val native:NativeProjection?=null)
+    data class Cancellation(val target:String,val version:Long,val deleted:Boolean,val native:NativeProjection?)
     interface NativeAccess {
         fun submit(body:JSONObject):JSONObject
+        fun cancel(body:JSONObject):JSONObject = error("单笔取消计入未开放")
+        fun cancelled(day:String,proof:Cancellation):Boolean = false
         fun confirmed(day:String,receipt:Receipt):Boolean
         fun cachedConfirmed(day:String,receipt:Receipt):Boolean
         fun scheduleReadback()
@@ -78,8 +81,8 @@ internal object SharedBusinessReferenceV109 {
         require(splitMap(JSONArray(row.getString("receipt_splits_json")))==expected.splits)
         true
     }.getOrDefault(false)
-    data class Status(val item:Item,val state:String,val reason:String,val receipt:Receipt?,val mappings:Set<Pair<String,String>>)
-    data class Report(val manual:Boolean,val auto:Boolean,val rows:Map<Key,Status>)
+    data class Status(val item:Item,val state:String,val reason:String,val receipt:Receipt?,val mappings:Set<Pair<String,String>>,val cancellation:Cancellation?=null)
+    data class Report(val manual:Boolean,val auto:Boolean,val rows:Map<Key,Status>,val cancel:Boolean=false)
     private fun identity(value:String):String = value.also { require(it.isNotBlank() && it.length<=80 && it.trim()==it) }
     private fun uuid(value:String):String = java.util.UUID.fromString(value).toString().also { require(it==value) }
     fun request(recipient:String,day:String,device:String,items:List<Item>):JSONObject {
@@ -94,6 +97,34 @@ internal object SharedBusinessReferenceV109 {
                 }
             })
     }
+    fun cancelRequest(recipient:String,day:String,device:String,item:Item,receipt:Receipt):JSONObject {
+        require(receipt.native?.day==day && receipt.amount.compareTo(item.amount)==0)
+        require(receipt.version>0 && receipt.generation>0 && receipt.hash.matches(Regex("[0-9a-f]{64}")))
+        return request(recipient,day,device,listOf(item)).put("target_record_id",identity(receipt.target))
+            .put("target_version",receipt.version).put("target_hash",receipt.hash).put("generation",receipt.generation)
+    }
+    private fun cancellation(raw:JSONObject,day:String):Cancellation {
+        val deleted=raw.get("deleted") as? Boolean ?: error("取消凭据删除标记无效")
+        val native=if(deleted) { require(raw.has("native_readback") && raw.isNull("native_readback"));null }
+            else projection(raw.getJSONObject("native_readback")).also { require(it.day==day) }
+        return Cancellation(identity(raw.getString("target_record_id")),integer(raw,"target_version").also { require(it>0) },deleted,native)
+    }
+    fun parseCancel(raw:JSONObject,recipient:String,day:String,item:Item,receipt:Receipt):Cancellation {
+        scope(raw,recipient,day)
+        require(raw.getString("status")=="CANCELLED" && raw.getString("source")==item.key.source &&
+            raw.getString("record_sync_id")==item.key.record)
+        return cancellation(raw.getJSONObject("cancellation"),day).also {
+            require(it.target==receipt.target && it.version>receipt.version)
+        }
+    }
+    fun matchesCancellationLocal(day:String,proof:Cancellation,local:JSONObject?):Boolean = runCatching {
+        val row=requireNotNull(local)
+        if(proof.deleted) {
+            require(proof.native==null && row.getString("date")==day && row.getString("sync_id")==proof.target &&
+                integer(row,"row_version")==proof.version && integer(row,"deleted")==1L)
+            true
+        } else matchesLocal(day,Receipt(proof.target,proof.version,"",0,BigDecimal.ZERO,"MANUAL",proof.native),row)
+    }.getOrDefault(false)
     private fun scope(raw:JSONObject,recipient:String,day:String) {
         require(raw.getInt("protocol")==1 && raw.getString("recipient_book_id")==recipient && raw.getString("business_day")==day)
     }
@@ -162,13 +193,17 @@ internal object SharedBusinessReferenceV109 {
                 }
             }
             val reason=if(row.isNull("reason")) "" else row.getString("reason").take(80)
-            result[key]=Status(item,state,reason,proof,refs)
+            val withdrawn=if(!manual && !row.isNull("cancellation")) {
+                require(state!="SERVER_COMMITTED")
+                cancellation(row.getJSONObject("cancellation"),raw.getString("business_day"))
+            } else null
+            result[key]=Status(item,state,reason,proof,refs,withdrawn)
         }
         return result
     }
     fun parse(raw:JSONObject,recipient:String,day:String,items:List<Item>):Report {
         scope(raw,recipient,day)
-        return Report(raw.getBoolean("manual_enabled"),raw.getBoolean("auto_enabled"),parseRows(raw,items,false))
+        return Report(raw.getBoolean("manual_enabled"),raw.getBoolean("auto_enabled"),parseRows(raw,items,false),raw.opt("cancel_enabled")==true)
     }
     fun parseManual(raw:JSONObject,recipient:String,day:String,items:List<Item>):Map<Key,Status> {
         scope(raw,recipient,day)
@@ -183,6 +218,7 @@ internal object SharedBusinessReferenceV109 {
         "MANUAL_GATE_CLOSED" -> "服务器暂未开启手动引用"
         "REFERENCE_REFRESH_REQUIRED" -> "原引用版本变化，请先同步核对"
         "DAY_CHANGED" -> "营业日已变化，请重新进入"
+        "CANCEL_PROOF_CHANGED","CANCEL_READBACK_REQUIRED","EXCLUDED_RECEIPT_CONFLICT" -> "取消计入凭据待核对，请刷新后重试"
         "FINANCE_PROTECTED" -> "已结算或资金数据受保护，不能引用"
         "FINANCE_HISTORY_REVIEW_REQUIRED" -> "财务历史需核验，暂不能计入"
         "CUSTOMER_HISTORY_REVIEW_REQUIRED" -> "客户历史需核验，暂不能计入"

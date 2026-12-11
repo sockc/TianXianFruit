@@ -39,6 +39,32 @@ class SharedBusinessReferenceV109Test {
         assertFalse(p.matchesEditorProof(proof().put("day","2026-12-10"),exact,recipient,day,7))
         assertFalse(p.matchesEditorProof(proof().put("overnight_only",true),exact,recipient,day,7))
     }
+    @Test fun cancellationCapabilityAndReadbackAreExact() {
+        val p=SharedBusinessReferenceV109
+        assertFalse(parse(response(row())).cancel)
+        val prior=receipt()
+        val body=p.cancelRequest(recipient,day,"device-123",item,prior)
+        assertEquals(prior.version,body.getLong("target_version"))
+        assertEquals(prior.hash,body.getString("target_hash"))
+        assertFalse(body.has("amount"))
+        val evidence=JSONObject().put("target_record_id","target-a").put("target_version",5)
+            .put("deleted",true).put("native_readback",JSONObject.NULL)
+        val report=parse(response(row().put("cancellation",evidence)).put("cancel_enabled",true))
+        assertTrue(report.cancel)
+        val cancel=report.rows.getValue(item.key).cancellation!!
+        assertFalse(p.matchesCancellationLocal(day,cancel,local()))
+        assertFalse(p.matchesCancellationLocal(day,cancel,null))
+        assertTrue(p.matchesCancellationLocal(day,cancel,local().put("row_version",5).put("deleted",1)))
+        val raw=JSONObject().put("protocol",1).put("recipient_book_id",recipient).put("business_day",day)
+            .put("source",source).put("record_sync_id","record-a").put("status","CANCELLED").put("cancellation",evidence)
+        assertEquals(cancel,p.parseCancel(raw,recipient,day,item,prior))
+        assertTrue(runCatching { p.parseCancel(raw,recipient,day,item,prior.copy(version=5)) }.isFailure)
+        val active=JSONObject().put("target_record_id","target-a").put("target_version",6)
+            .put("deleted",false).put("native_readback",nativeProof().getJSONObject("native_readback"))
+        val retained=parse(response(row().put("cancellation",active))).rows.getValue(item.key).cancellation!!
+        assertTrue(p.matchesCancellationLocal(day,retained,local().put("row_version",6)))
+        assertFalse(p.matchesCancellationLocal(day,retained,local().put("row_version",6).put("revenue",999)))
+    }
     @Test fun exactRequestNoClientAmounts() {
         val body=SharedBusinessReferenceV109.request(recipient,day,"device-123",items)
         val i=body.getJSONArray("items").getJSONObject(0)

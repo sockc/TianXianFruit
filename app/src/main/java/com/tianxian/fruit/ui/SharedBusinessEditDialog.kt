@@ -274,10 +274,10 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                     CompactReadOnlyField("开始",draft.start,Modifier.weight(0.9f))
                     CompactReadOnlyField("结束",draft.end,Modifier.weight(0.9f))
                 }
-                // Independent reference of the saved source; no invented removal write.
+                // Independent reference of the saved source; server capability gates both directions.
                 if(showIncludeControl && !draft.overnightOnly)
-                    BusinessRecordVisibilityToggle(includeConfirmed,includeEnabled && !includeConfirmed && unlocked,
-                        pendingLabel="计入",onChange={ if(it) onIncludeChange(true) })
+                    BusinessRecordVisibilityToggle(includeConfirmed,includeEnabled && unlocked,
+                        pendingLabel="计入",onChange=onIncludeChange)
             }
             if(showIncludeControl && !draft.overnightOnly && includeHint.isNotBlank())
                 Text(includeHint,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
