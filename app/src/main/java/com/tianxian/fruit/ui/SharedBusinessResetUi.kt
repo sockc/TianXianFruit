@@ -37,6 +37,7 @@ import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
 import com.tianxian.fruit.sync.SharedBusinessVisibilityPolicy as Visibility
 import com.tianxian.fruit.sync.VisibilityIntent
 import com.tianxian.fruit.sync.SharedBusinessHistoryDelta
+import com.tianxian.fruit.sync.SharedBusinessCachePolicyV129 as CachePolicy
 import com.tianxian.fruit.sync.SharedBusinessMappingV108 as Mapping
 import com.tianxian.fruit.sync.SharedBusinessReferenceV109 as Reference
 import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
@@ -175,8 +176,10 @@ private class SnapshotCache(context: Context, identity: String, private val book
         val f=grantsFile()
         val parent=requireNotNull(f.baseFile.parentFile)
         check(parent.exists() || parent.mkdirs())
+        val payload=raw.toString().toByteArray(Charsets.UTF_8)
+        if(runCatching { f.readFully().contentEquals(payload) }.getOrDefault(false))return
         val stream=f.startWrite()
-        try { stream.write(raw.toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
+        try { stream.write(payload);f.finishWrite(stream) }
         catch(e:Exception) { f.failWrite(stream);throw e }
     }
     fun cachedGrants():GrantCache? {
@@ -311,11 +314,9 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             catch(e:Exception) { return@synchronized Display(issue="共享授权缓存需联网核对",stale=true) }
         val active=authorization?.grants?.filter { it.recipient==book && it.state=="ACTIVE" }?.associateBy { it.source }
         val visible=cache.list(day).filter { s ->
-            if(authorization==null) true
-            else authorization.history && active?.get(s.source)?.let { g ->
-                Policy.canDisplay(s.revision,g.revision) &&
-                    Visibility.mayPull(s.day,authorization.serverDay,true,g.periods)
-            }==true
+            CachePolicy.visible(stillSignedIn(),s.day,s.revision,authorization?.serverDay,
+                active?.get(s.source)?.let { g -> CachePolicy.Scope(authorization?.history==true,g.revision,g.periods) },
+                manifestExists=authorization!=null)
         }.map { s -> s.copy(label=active?.get(s.source)?.sourceName ?: s.label) }
         // Own visibility has a separate write-admission lease; do not relax it here.
         val own=cache.cachedOwn(day).takeIf { cloud.session()?.let(::sharedBusinessSessionUnexpired)==true }
@@ -396,9 +397,12 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val s=fetchHistory(g,day)
             if(stillSignedIn()) cache.store(s) else cache.clear()
         } catch(e:CloudApiException) {
-            if(e.statusCode==401) cache.clear()
-            else if(e.statusCode==403) cache.removeSource(g.source)
-            else if(e.statusCode in setOf(404,409,422)) cache.removeDay(g.source,day)
+            when(CachePolicy.readFailure(e.statusCode)) {
+                CachePolicy.ReadFailure.CLEAR_ACCOUNT -> cache.clear()
+                CachePolicy.ReadFailure.REMOVE_SOURCE -> cache.removeSource(g.source)
+                CachePolicy.ReadFailure.REMOVE_DAY -> cache.removeDay(g.source,day)
+                CachePolicy.ReadFailure.KEEP_READ_ONLY -> Unit
+            }
         } catch(e:Exception) {
             // Prefetch never interrupts business recording or replaces an intact cache on network failure.
         }
@@ -407,7 +411,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
         val response = try { get("/grants?book=$book&day_clock=0500") }
         catch (e: Exception) {
-            if (denied(e) || !stillSignedIn()) { cache.clear();lastOwn=null; return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
+            if (CachePolicy.readFailure((e as? CloudApiException)?.statusCode,grantEndpoint=true)==CachePolicy.ReadFailure.CLEAR_ACCOUNT || !stillSignedIn()) { cache.clear();lastOwn=null; return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
             return cached(day).copy(issue = "网络异常，请重试")
         }
         val grants: List<Grant>
@@ -448,15 +452,17 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 if(history) cache.store(s)
                 rows.add(s.copy(label=g.sourceName))
             } catch(e:Exception) {
-                if(e is CloudApiException && e.statusCode==401) {
-                    cache.clear();lastOwn=null
-                    return Display(issue="登录状态待核对")
+                when(CachePolicy.readFailure((e as? CloudApiException)?.statusCode)) {
+                    CachePolicy.ReadFailure.CLEAR_ACCOUNT -> {
+                        cache.clear();lastOwn=null
+                        return Display(issue="登录状态待核对")
+                    }
+                    CachePolicy.ReadFailure.REMOVE_SOURCE -> cache.removeSource(g.source)
+                    CachePolicy.ReadFailure.REMOVE_DAY -> cache.removeDay(g.source,day)
+                    CachePolicy.ReadFailure.KEEP_READ_ONLY -> if(history) {
+                        rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
+                    }
                 }
-                if(denied(e)) {
-                    if (e is CloudApiException && e.statusCode==404) cache.removeDay(g.source,day)
-                    else cache.removeSource(g.source)
-                } else if(e is CloudApiException && e.statusCode in setOf(409,422)) cache.removeDay(g.source,day)
-                else if(history) rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
                 stale=true
             }
         }
