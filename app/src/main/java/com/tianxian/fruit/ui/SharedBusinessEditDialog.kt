@@ -248,7 +248,8 @@ private fun inlineMoney(amount: BigDecimal?): String = amount?.let {
 internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: String, busy: Boolean,
     canSave: Boolean, needsRefresh: Boolean, error: String, pending: Boolean,
     onRefresh: () -> Unit, onClose: () -> Unit, onSave: (JSONObject) -> Unit,
-    showIncludeControl:Boolean=false, includeConfirmed:Boolean=false) {
+    showIncludeControl:Boolean=false, includeConfirmed:Boolean=false,
+    includeEnabled:Boolean=false, includeHint:String="", onIncludeChange:(Boolean)->Unit={}) {
     var menu by remember(draft) { mutableStateOf(false) }
     val unlocked = !busy && !pending
     val ordinaryUnlocked = unlocked && !draft.overnightOnly
@@ -273,11 +274,13 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                     CompactReadOnlyField("开始",draft.start,Modifier.weight(0.9f))
                     CompactReadOnlyField("结束",draft.end,Modifier.weight(0.9f))
                 }
-                // One-way reference protocol: display verified state, but do not
-                // invent a removal/combined-save write. Existing manual action remains available.
+                // Independent reference of the saved source; no invented removal write.
                 if(showIncludeControl && !draft.overnightOnly)
-                    BusinessRecordVisibilityToggle(includeConfirmed,false,pendingLabel="计入",onChange={})
+                    BusinessRecordVisibilityToggle(includeConfirmed,includeEnabled && !includeConfirmed && unlocked,
+                        pendingLabel="计入",onChange={ if(it) onIncludeChange(true) })
             }
+            if(showIncludeControl && !draft.overnightOnly && includeHint.isNotBlank())
+                Text(includeHint,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             draft.collectors.forEachIndexed { i, c ->
                 key(c.id) {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAF9)),

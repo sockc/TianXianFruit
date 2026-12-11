@@ -43,6 +43,15 @@ internal object SharedBusinessReferenceV109 {
         require(value.matches(Regex("0|[1-9][0-9]{0,18}")))
         return value.toLong()
     }
+    /** Compare an open edit proof with the exact current source. Never round an Int64. */
+    fun matchesEditorProof(proof:JSONObject,item:Item,recipient:String,day:String,editRevision:Long):Boolean = runCatching {
+        require(proof.getString("source")==item.key.source && proof.getString("recipient")==recipient &&
+            proof.getString("original_record_id")==item.key.record && proof.getString("day")==day &&
+            !proof.optBoolean("overnight_only",false))
+        require(integer(proof,"row_version")==item.version && integer(proof,"grant_revision")==item.grant &&
+            integer(proof,"edit_revision")==editRevision)
+        true
+    }.getOrDefault(false)
     private fun splitMap(a:JSONArray):Map<Long,Map<String,BigDecimal>> {
         val result=linkedMapOf<Long,Map<String,BigDecimal>>()
         for(i in 0 until a.length()) {
@@ -175,6 +184,10 @@ internal object SharedBusinessReferenceV109 {
         "REFERENCE_REFRESH_REQUIRED" -> "原引用版本变化，请先同步核对"
         "DAY_CHANGED" -> "营业日已变化，请重新进入"
         "FINANCE_PROTECTED" -> "已结算或资金数据受保护，不能引用"
+        "FINANCE_HISTORY_REVIEW_REQUIRED" -> "财务历史需核验，暂不能计入"
+        "CUSTOMER_HISTORY_REVIEW_REQUIRED" -> "客户历史需核验，暂不能计入"
+        "FINANCE_DATE_RULE_REVIEW_REQUIRED" -> "营业日期规则需核验，暂不能计入"
+        "FINANCE_REVIEW_REQUIRED" -> "财务凭据待核验，暂不能计入"
         "GRANT_CHANGED","SOURCE_SCOPE_CHANGED","BOOK_SCOPE_CHANGED" -> "账本或授权已变化"
         "NATIVE_LOCATION_CONFLICT","COPY_TARGET_ALIAS","DUPLICATE_TARGET" -> "目标营业位置存在冲突"
         "LINKED_WORKFLOW_REQUIRED","MORNING_EVIDENCE_INVALID","MORNING_NET_INVALID","NATURAL_PROOF_REQUIRED","PREVIOUS_BINDINGS_REQUIRED" -> "凌晨收款或关联营业凭据需核对"

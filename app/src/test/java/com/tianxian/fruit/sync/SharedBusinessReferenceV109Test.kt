@@ -22,6 +22,23 @@ class SharedBusinessReferenceV109Test {
     private fun proof()=JSONObject().put("target_record_id","target-a").put("target_version",4)
         .put("target_hash","a".repeat(64)).put("generation",2).put("source_version",9)
         .put("grant_revision",2).put("amount","600.00").put("mode","MANUAL")
+    @Test fun editorProofRequiresExactScopeAndInt64Versions() {
+        val exact=item.copy(version=9007199254740993L,grant=9007199254740995L)
+        fun proof()=JSONObject().put("source",source).put("recipient",recipient)
+            .put("original_record_id",item.key.record).put("day",day)
+            .put("row_version",exact.version.toString()).put("grant_revision",exact.grant)
+            .put("edit_revision",7L)
+        val p=SharedBusinessReferenceV109
+        assertTrue(p.matchesEditorProof(proof(),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("row_version",9007199254740992L),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("grant_revision",exact.grant.toDouble()),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("edit_revision",8),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("source",recipient),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("recipient",source),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("original_record_id","other"),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("day","2026-12-10"),exact,recipient,day,7))
+        assertFalse(p.matchesEditorProof(proof().put("overnight_only",true),exact,recipient,day,7))
+    }
     @Test fun exactRequestNoClientAmounts() {
         val body=SharedBusinessReferenceV109.request(recipient,day,"device-123",items)
         val i=body.getJSONArray("items").getJSONObject(0)
