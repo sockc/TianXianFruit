@@ -18,6 +18,22 @@ class SharedBusinessAdjacentNightV110Test {
         .put("adjacent_proof", "b".repeat(64)).put("morning_revision", 3)
         .put("following", value("20", "", "0").json())
         .put("days", JSONArray().put(row("2026-12-10", "left")).put(row("2026-12-11", "right")))
+    @Test fun localMorningRequiresExactRevisionAndFlags() {
+        val p=SharedBusinessAdjacentNightV110.parse(response(),scope)
+        assertTrue(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,3,listOf(20.0,null,0.0)))
+        assertFalse(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,2,listOf(20.0,null,0.0)))
+        assertFalse(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,3,listOf(20.0,0.0,0.0)))
+        assertFalse(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,3,listOf(20.01,null,0.0)))
+        assertFalse(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,3,null))
+    }
+    @Test fun noEvidenceIsNotConfirmedZero() {
+        val p=SharedBusinessAdjacentNightV110.parse(response().put("morning_revision",0)
+            .put("following",value("","","").json()),scope)
+        assertTrue(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,0,null))
+        assertFalse(SharedBusinessAdjacentNightV110.matchesLocalMorning(p,0,listOf(null,null,0.0)))
+        assertNotEquals(SharedBusinessAdjacentNightV110.fingerprint(value("","","")),
+            SharedBusinessAdjacentNightV110.fingerprint(value("0","","")))
+    }
     @Test fun rolloverRouting() {
         assertTrue(SharedBusinessAdjacentNightV110.isAdjacentDay("2026-12-10", "2026-12-11", "2026-12-11"))
         assertFalse(SharedBusinessAdjacentNightV110.isAdjacentDay("2026-12-10", "2026-12-10", "2026-12-11"))

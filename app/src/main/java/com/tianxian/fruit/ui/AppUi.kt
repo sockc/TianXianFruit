@@ -11290,6 +11290,9 @@ private fun SessionScreen(
     var referenceNightName by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
     var referenceNightError by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
     val referenceScopeNow=rememberUpdatedState(Triple(currentBook.id,date,sharedSessionKey))
+    val adjacentNightStatus=remember(currentBook.id,date,sharedSessionKey,dataVersion,referenceBusy) {
+        cloudSyncManager.adjacentNightReadbackStatus(currentBook,date)
+    }
     var newBusinessFormExpanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
@@ -11799,13 +11802,16 @@ private fun SessionScreen(
                     else cloudSyncManager.commitReferenceNight(session,currentBook,db,checkNotNull(proof),value)
                 }
                 if(referenceScopeValid()) {
-                    closeReferenceNight();message=if(adjacentProof!=null) "凌晨收款已保存，正在同步两日营业及相关共享营业"
+                    closeReferenceNight();message=if(adjacentProof!=null) "服务器已确认，正在后台同步两日营业"
                         else "本人凌晨收款已确认保存，共享金额保持不变，原同步将更新合计"
-                    isError=false;onChanged()
+                    isError=false
+                    // Adjacent commit schedules its own scoped readback even if this screen is closed.
+                    if(adjacentProof==null)onChanged()
                 }
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){if(referenceScopeValid()) {
-                referenceNightError="保存未确认，请关闭并同步核对后再修改："+(e.message?.take(140) ?: "网络或版本异常")
+                referenceNightError=(if(adjacentProof!=null) "保存结果未确认，系统将后台核对；请勿重复提交："
+                    else "保存未确认，请关闭并同步核对后再修改：")+(e.message?.take(140) ?: "网络或版本异常")
                 // Do not automatically resend a potentially committed financial operation.
                 referenceNightProof=null;referenceAdjacentProof=null
             }}
@@ -13112,6 +13118,8 @@ private fun SessionScreen(
 
 
         item {
+            if(adjacentNightStatus.isNotBlank())Text(adjacentNightStatus,
+                color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             HorizontalDivider(
                 modifier =
                     Modifier.padding(

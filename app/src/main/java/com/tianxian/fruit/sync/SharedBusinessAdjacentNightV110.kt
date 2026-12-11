@@ -10,6 +10,22 @@ internal object SharedBusinessAdjacentNightV110 {
     fun isAdjacentDay(day: String, operating: String, calendar: String): Boolean = runCatching {
         calendar == operating && LocalDate.parse(day).plusDays(1).toString() == operating
     }.getOrDefault(false)
+    // Compare confirmed cents and flags; absent/blank is never a confirmed zero.
+    fun matchesLocalMorning(p: Preview, ackRevision: Long, local: List<Double?>?): Boolean =
+        runCatching {
+            if (ackRevision != p.morningRevision) return@runCatching false
+            if (local == null) return@runCatching p.morningRevision == 0L && p.following.recorded.none { it }
+            if (local.size != 3 || p.morningRevision <= 0L) return@runCatching false
+            local.indices.all { i ->
+                val amount = local[i]
+                p.following.recorded[i] == (amount != null) &&
+                    (amount == null || (amount.isFinite() && amount >= 0 &&
+                        java.math.BigDecimal.valueOf(amount).compareTo(java.math.BigDecimal(p.following.amounts[i])) == 0))
+            }
+        }.getOrDefault(false)
+    fun fingerprint(value: SharedBusinessOwnNightV108.Value): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.json().toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     private val channels = listOf("wechat", "alipay", "cash")
     private val digest = Regex("[0-9a-f]{64}")
     data class Day(val day: String, val record: String, val version: Long,

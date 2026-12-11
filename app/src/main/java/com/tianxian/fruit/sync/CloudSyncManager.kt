@@ -169,6 +169,8 @@ class CloudSyncManager(
     private val referenceAutoNotesV109=java.util.concurrent.ConcurrentHashMap<String,String>()
     // Separate durable edit-protection metadata; no amount or settlement data.
     private val referenceEditorPrefs = appContext.getSharedPreferences("business_reference_edit_fence_v108", Context.MODE_PRIVATE)
+    // Readback-only journal. Never contains credentials, a replayable request or a writable ledger payload.
+    private val adjacentReadbackPrefs = appContext.getSharedPreferences("business_adjacent_readback_v110", Context.MODE_PRIVATE)
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
         SharedImportRecoveryPolicy.scope(current.baseUrl, current.username,
             prefs.getString("shared_import_login_epoch_v212", null) ?: "legacy", bookId)
@@ -3493,6 +3495,12 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
+        // Recover only after the existing native and customer readback has completed.
+        // No financial request is ever replayed here.
+        val adjacentNightNote = if(customerSyncConfirmed && conflictCount==0 &&
+            blockedTables.isEmpty() && storeDailyBackfill.unresolved==0 &&
+            db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0)
+            recoverAdjacentNightReadback(current,book,db) else ""
         // Expose local prerequisites separately from authoritative per-source
         // status. Keep the established automatic safety admission unchanged.
         val referenceAutoScope=sharedBusinessSessionKey(current)?.let { it+"\n"+book.id }
@@ -3561,7 +3569,7 @@ class CloudSyncManager(
                 conflictCount,
             serverCursor =
                 cursor,
-            message = listOf(message, customerSyncNote, referenceCopyNote).filter { it.isNotBlank() }.joinToString("；"),
+            message = listOf(message, customerSyncNote, referenceCopyNote, adjacentNightNote).filter { it.isNotBlank() }.joinToString("；"),
             changedTables = if (fullRefresh || uploadedCount > 0 || conflictCount > 0 ||
                 sharedCollisionDeferred || blockedTables.isNotEmpty() || priorFinance != db.v64FinanceCorrection()) null
                 else changedTables.toSet()
@@ -3743,6 +3751,62 @@ class CloudSyncManager(
         return SharedBusinessOwnNightV108.result(raw,proof.scope)
     }
 
+    private fun adjacentReadbackKey(expected:CloudSession,bookId:String):String? =
+        sharedBusinessSessionKey(expected)?.let { identity ->
+            MessageDigest.getInstance("SHA-256").digest((identity+"\\n"+bookId).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
+
+    internal fun adjacentNightReadbackStatus(book:LedgerBook,day:String):String {
+        val current=session() ?: return ""
+        val key=adjacentReadbackKey(current,book.id) ?: return ""
+        if(book.permission!="OWNER" || !book.cloudEnabled || book.cloudBookId!=book.id)return ""
+        if(adjacentReadbackPrefs.getString(key+"_day","")!=day)return ""
+        return adjacentReadbackPrefs.getString(key+"_status","").orEmpty()
+    }
+
+    private fun recoverAdjacentNightReadback(current:CloudSession,book:LedgerBook,db:AppDatabase):String {
+        val key=adjacentReadbackKey(current,book.id) ?: return ""
+        val saved=adjacentReadbackPrefs.getString(key,null) ?: return ""
+        if(!referenceScopeMatchesV109(current,book,db))return ""
+        val status=try {
+            val pending=JSONObject(saved)
+            val day=pending.getString("day")
+            val operating=com.tianxian.fruit.ui.BusinessDayClock.currentDay()
+            val calendar=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString()
+            if(!SharedBusinessAdjacentNightV110.isAdjacentDay(day,operating,calendar)) {
+                // No requests after the permitted server window. Keep the unresolved marker.
+                "凌晨联动核对时段已结束，请查看两日营业历史"
+            } else {
+                val partner=pending.getString("partner")
+                val preview=previewReferenceAdjacentNight(current,book,db,day,pending.getString("record"),partner)
+                val localId= db.getCustomerCollectorPartnerIds()[partner] ?: error("本机收款人尚未同步")
+                val storage=com.tianxian.fruit.ui.OvernightReceiptDraftStore(appContext,book.id)
+                val matches=storage.snapshots().filter { it.calendarDate==preview.calendarDay && it.partnerId==localId }
+                check(matches.size<=1) {"本机凌晨凭据重复"}
+                val snapshot=matches.singleOrNull()
+                val revision=db.readableDatabase.rawQuery(
+                    "SELECT remote_revision FROM customer_cloud_ack WHERE kind='OVERNIGHT' AND entity_key=?",
+                    arrayOf(preview.calendarDay+"|"+partner)).use { if(it.moveToFirst())it.getLong(0) else 0L }
+                check(SharedBusinessAdjacentNightV110.matchesLocalMorning(preview,revision,
+                    snapshot?.let { listOf(it.amount("WECHAT"),it.amount("ALIPAY"),it.amount("CASH")) })) {
+                    "本机凌晨凭据尚未完整回读"
+                }
+                requireAdjacentVersions(db,preview)
+                check(referenceScopeMatchesV109(current,book,db)) {"账号或账本已变化"}
+                val desired=SharedBusinessAdjacentNightV110.fingerprint(preview.following)==pending.getString("value_hash")
+                // This proves current server/local state, not causal success of an unknown request.
+                val result=if(desired) "" else "已同步服务器凌晨当前值，与上次输入不同；如需修改请重新打开"
+                check(adjacentReadbackPrefs.edit().remove(key).putString(key+"_status",result).commit()) {"保存核对状态失败"}
+                return result
+            }
+        } catch(e:Exception) {
+            "凌晨联动结果待同步核对："+(e.message?.take(80) ?: "网络或凭据异常")
+        }
+        adjacentReadbackPrefs.edit().putString(key+"_status",status).apply()
+        return status
+    }
+
     // V110 adjacent managed-own corrections never fall back to V108 single-day writes.
     private fun requireAdjacentVersions(db:AppDatabase, proof:SharedBusinessAdjacentNightV110.Preview) {
         check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
@@ -3754,7 +3818,7 @@ class CloudSyncManager(
     @Synchronized
     internal fun previewReferenceAdjacentNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
         day:String,recordId:String,partner:String):SharedBusinessAdjacentNightV110.Preview {
-        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+        check(referenceScopeMatchesV109(expected,book,db) &&
             referenceOwnEditProtected(book.id,recordId)) {"仅账本所有者可修改已引用营业的本人凌晨收款"}
         check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {"请先完成本机营业同步"}
         val scope=SharedBusinessOwnNightV108.Scope(SharedBusinessOwnEditorV108.Scope(
@@ -3769,13 +3833,26 @@ class CloudSyncManager(
     internal fun commitReferenceAdjacentNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
         proof:SharedBusinessAdjacentNightV110.Preview,value:SharedBusinessOwnNightV108.Value):String {
         val s=proof.scope.native
-        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+        check(referenceScopeMatchesV109(expected,book,db) &&
             s.book==book.id && s.device==sharedBusinessResetDeviceId(expected) &&
             referenceOwnEditProtected(book.id,s.record)) {"引用营业身份已变化"}
-        requireAdjacentVersions(db,proof)
-        val raw=sharedBusinessResetRequest(expected,"POST",SharedBusinessAdjacentNightV110.COMMIT,proof.commit(value))
-        // Caller must pull authoritative rows/evidence before reflecting success in the UI.
-        return SharedBusinessAdjacentNightV110.result(raw,proof,value)
+        val key=checkNotNull(adjacentReadbackKey(expected,book.id))
+        try {
+            requireAdjacentVersions(db,proof)
+            check(adjacentReadbackPrefs.getString(key,null)==null ||
+                adjacentReadbackPrefs.getString(key+"_day","")!=s.day) {"上次凌晨联动结果待同步核对"}
+            val body=proof.commit(value)
+            val marker=JSONObject().put("day",s.day).put("record",s.record)
+                .put("partner",proof.scope.partner).put("value_hash",SharedBusinessAdjacentNightV110.fingerprint(value))
+            // Persist before the network write so process death cannot trigger a blind replay.
+            check(adjacentReadbackPrefs.edit().putString(key,marker.toString()).putString(key+"_day",s.day)
+                .putString(key+"_status","凌晨联动待同步核对").commit()) {"保存本机核对标记失败"}
+            val raw=sharedBusinessResetRequest(expected,"POST",SharedBusinessAdjacentNightV110.COMMIT,body)
+            return SharedBusinessAdjacentNightV110.result(raw,proof,value)
+        } finally {
+            // A successful response and a lost response have the same readback path.
+            scheduleReferenceReadbackV109(expected,book,db)
+        }
     }
 
     private fun dispatchBusinessReferenceV108(expected: CloudSession, bookId: String): JSONObject? {
