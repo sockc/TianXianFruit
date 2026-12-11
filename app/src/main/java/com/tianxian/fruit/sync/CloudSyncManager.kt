@@ -3743,6 +3743,41 @@ class CloudSyncManager(
         return SharedBusinessOwnNightV108.result(raw,proof.scope)
     }
 
+    // V110 adjacent managed-own corrections never fall back to V108 single-day writes.
+    private fun requireAdjacentVersions(db:AppDatabase, proof:SharedBusinessAdjacentNightV110.Preview) {
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+            proof.days.all { d ->
+                db.getSyncPayload("store_daily_record",d.record)?.optLong("row_version",-1L)==d.version
+            }) {"相邻营业记录尚未同步，请完成同步后重试"}
+    }
+
+    @Synchronized
+    internal fun previewReferenceAdjacentNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,recordId:String,partner:String):SharedBusinessAdjacentNightV110.Preview {
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+            referenceOwnEditProtected(book.id,recordId)) {"仅账本所有者可修改已引用营业的本人凌晨收款"}
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {"请先完成本机营业同步"}
+        val scope=SharedBusinessOwnNightV108.Scope(SharedBusinessOwnEditorV108.Scope(
+            book.id,day,recordId,sharedBusinessResetDeviceId(expected)),partner)
+        val proof=SharedBusinessAdjacentNightV110.parse(sharedBusinessResetRequest(expected,"POST",
+            SharedBusinessAdjacentNightV110.PREVIEW,scope.body()),scope)
+        requireAdjacentVersions(db,proof)
+        return proof
+    }
+
+    @Synchronized
+    internal fun commitReferenceAdjacentNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        proof:SharedBusinessAdjacentNightV110.Preview,value:SharedBusinessOwnNightV108.Value):String {
+        val s=proof.scope.native
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+            s.book==book.id && s.device==sharedBusinessResetDeviceId(expected) &&
+            referenceOwnEditProtected(book.id,s.record)) {"引用营业身份已变化"}
+        requireAdjacentVersions(db,proof)
+        val raw=sharedBusinessResetRequest(expected,"POST",SharedBusinessAdjacentNightV110.COMMIT,proof.commit(value))
+        // Caller must pull authoritative rows/evidence before reflecting success in the UI.
+        return SharedBusinessAdjacentNightV110.result(raw,proof,value)
+    }
+
     private fun dispatchBusinessReferenceV108(expected: CloudSession, bookId: String): JSONObject? {
         val live = requireSession()
         val identity = sharedBusinessSessionKey(live) ?: return null
@@ -5012,9 +5047,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")
