@@ -247,7 +247,8 @@ private fun inlineMoney(amount: BigDecimal?): String = amount?.let {
 @Composable
 internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: String, busy: Boolean,
     canSave: Boolean, needsRefresh: Boolean, error: String, pending: Boolean,
-    onRefresh: () -> Unit, onClose: () -> Unit, onSave: (JSONObject) -> Unit) {
+    onRefresh: () -> Unit, onClose: () -> Unit, onSave: (JSONObject) -> Unit,
+    showIncludeControl:Boolean=false, includeConfirmed:Boolean=false) {
     var menu by remember(draft) { mutableStateOf(false) }
     val unlocked = !busy && !pending
     val ordinaryUnlocked = unlocked && !draft.overnightOnly
@@ -255,11 +256,11 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
     val data = draft.data
     LaunchedEffect(unlocked) { if (!unlocked) menu = false }
     Surface(color = Color(0xFFEAF3FF), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("共享 · 来源：$source", color = InlineBlue, fontWeight = FontWeight.SemiBold,
+                Text("编辑来源营业 · $source", color = InlineBlue, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f))
-                Text(if (draft.overnightOnly) "补录昨夜凌晨" else "正在编辑", color = InlineBlue, style = MaterialTheme.typography.labelSmall)
+                if(draft.overnightOnly) Text("补录昨夜凌晨", color = InlineBlue, style = MaterialTheme.typography.labelSmall)
             }
             if (draft.overnightOnly) Text("归属营业日：${data.getString("day")} · 仅可登记凌晨，其他字段只读。",
                 color=InlineBlue,style=MaterialTheme.typography.labelSmall)
@@ -272,6 +273,10 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                     CompactReadOnlyField("开始",draft.start,Modifier.weight(0.9f))
                     CompactReadOnlyField("结束",draft.end,Modifier.weight(0.9f))
                 }
+                // One-way reference protocol: display verified state, but do not
+                // invent a removal/combined-save write. Existing manual action remains available.
+                if(showIncludeControl && !draft.overnightOnly)
+                    BusinessRecordVisibilityToggle(includeConfirmed,false,pendingLabel="计入",onChange={})
             }
             draft.collectors.forEachIndexed { i, c ->
                 key(c.id) {
@@ -326,8 +331,8 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                 CompactReadOnlyField("客户合计",customers?.toString() ?: "—",Modifier.weight(1.15f))
             }
             Surface(color = Color(0xFFDCEBFA), shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp)) {
-                    Text("共享营业额", color=InlineBlue,style=MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text("营业额", color=InlineBlue,style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f))
                     Text(inlineMoney(draft.total()),color=InlineBlue,fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
                 }
             }
@@ -343,7 +348,6 @@ internal fun SharedBusinessInlineEditor(draft: SharedBusinessEditDraft, source: 
                     Text(if (busy) "保存中…" else if (draft.overnightOnly) "保存凌晨收款" else "保存共享修改")
                 }
             }
-            Text("修改来源账本原记录，不参与本人结算。",style=MaterialTheme.typography.labelSmall,color=InlineBlue)
         }
     }
 }
