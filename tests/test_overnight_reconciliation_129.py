@@ -22,8 +22,10 @@ class OvernightReconciliation129Test(unittest.TestCase):
         store=EDITOR.split("internal class OvernightReceiptDraftStore(",1)[1]
         save=store.split("fun saveSnapshot(",1)[1].split("fun saveNatural(",1)[0]
         self.assertIn('putStringSet("needs_review", flags)',save)
-        self.assertIn("morning.minusDays(1)",save)
-        self.assertIn("morning.toString()",save)
+        self.assertIn("OvernightReceiptPolicy.affectedBusinessDays(s.calendarDate)",save)
+        self.assertIn("listOf(morning.minusDays(1).toString(),morning.toString())",POLICY)
+        self.assertIn("if(old==s) return true",save)
+        self.assertIn("val old=matches.singleOrNull()",save)
         self.assertNotIn("saveStoreDailyRecord(",save)
         self.assertNotIn("invalidateCashSettlement",save)
 
