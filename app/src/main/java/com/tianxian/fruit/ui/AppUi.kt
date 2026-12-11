@@ -12279,7 +12279,8 @@ private fun SessionScreen(
     }
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
     val sharedBusinessSection = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
-        sharedEditGate, onRequestEdit = { action ->
+        sharedEditGate, nativeVersion=dataVersion,
+        nativeAccess={ session -> cloudSyncManager.referenceNativeAccess(session,currentBook,db) }, onRequestEdit = { action ->
             onRequestLeave {
                 discardBusinessEdits()
                 action()
