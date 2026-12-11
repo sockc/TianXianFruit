@@ -85,6 +85,16 @@ private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_
     o.optString("recipient_account_name", o.getString("recipient_name")), o.getString("state"),
     o.getLong("revision").also { require(it > 0) },
     o.optBoolean("edit_allowed", false), o.optLong("edit_revision", 0L), Visibility.periods(o))
+private data class GrantCache(val grants:List<Grant>,val serverDay:String,val history:Boolean)
+private fun checkedGrantCache(raw:JSONObject,book:String):GrantCache {
+    val grants=raw.getJSONArray("grants").objects().map(::grant)
+    require(grants.all { it.source==book || it.recipient==book })
+    require(grants.map { it.source to it.recipient }.distinct().size==grants.size)
+    val day=Policy.day(raw.getString("business_day"))
+    require(!raw.has("day_clock") || raw.getString("day_clock")=="0500")
+    return GrantCache(grants,day,raw.optString("day_clock")=="0500" &&
+        raw.optBoolean("history_enabled",false) && raw.optBoolean("visibility_enabled",false))
+}
 private fun snapshot(o: JSONObject, book: String, source: String, day: String, revision: Long): Snapshot {
     require(o.getInt("protocol") == 1 && o.getBoolean("complete") &&
         o.getBoolean("read_only") && !o.getBoolean("settlement_eligible"))
@@ -157,6 +167,23 @@ private class SnapshotCache(context: Context, identity: String, private val book
         val age=java.time.Duration.between(java.time.Instant.parse(payload.getString("verified_at")),java.time.Instant.now()).seconds
         age in 0L..900L && payload.optBoolean("initial_visibility_push_enabled",false)
     }.getOrDefault(false)
+    // Last successful authoritative grant response, separate from sale files.
+    // Write before pruning so a crash cannot resurrect a revoked source.
+    private fun grantsFile()=AtomicFile(File(dir,"authorization/grants.json"))
+    fun storeGrants(raw:JSONObject) {
+        require(checkedGrantCache(raw,book).history)
+        val f=grantsFile()
+        val parent=requireNotNull(f.baseFile.parentFile)
+        check(parent.exists() || parent.mkdirs())
+        val stream=f.startWrite()
+        try { stream.write(raw.toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream) }
+        catch(e:Exception) { f.failWrite(stream);throw e }
+    }
+    fun cachedGrants():GrantCache? {
+        val f=grantsFile()
+        if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists())return null
+        return checkedGrantCache(JSONObject(f.readFully().toString(Charsets.UTF_8)),book)
+    }
     fun removeOwn(day:String) { ownFile(day).delete() }
     fun clear() { dir.deleteRecursively() }
     fun prune(active: Map<String, Long>) {
@@ -263,13 +290,27 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         sharedBusinessSessionKey(it) != null && sharedBusinessSessionKey(it) == sharedBusinessSessionKey(session)
     } == true
     fun cached(day: String): Display = synchronized(cache.lock) {
-        if (stillSignedIn() && cloud.session()?.let(::sharedBusinessSessionUnexpired) == true) cache.list(day).let {
-            // A short authorization lease limits stale history exposure after offline revocation.
-            val fresh=it.filter { snapshotFresh(it,900) }
-            val own=cache.cachedOwn(day)
-            queueStatus(Display(available = fresh.isNotEmpty() || own!=null, snapshots = fresh, stale = true, historyEnabled=fresh.isNotEmpty(),
-                ownVisibility=own,visibilityEnabled=own!=null,initialVisibilityEnabled=own!=null && cache.cachedInitialCapability(day)))
-        } else Display()
+        if (!stillSignedIn()) return@synchronized Display()
+        // Cache age schedules revalidation; it never expires received display data.
+        // Existing V107 cache files were already validated before being stored.
+        // Once a grant snapshot exists, its exact revision and date scope are mandatory.
+        val authorization=try { cache.cachedGrants() }
+            catch(e:Exception) { return@synchronized Display(issue="共享授权缓存需联网核对",stale=true) }
+        val active=authorization?.grants?.filter { it.recipient==book && it.state=="ACTIVE" }?.associateBy { it.source }
+        val visible=cache.list(day).filter { s ->
+            if(authorization==null) true
+            else authorization.history && active?.get(s.source)?.let { g ->
+                Policy.canDisplay(s.revision,g.revision) &&
+                    Visibility.mayPull(s.day,authorization.serverDay,true,g.periods)
+            }==true
+        }.map { s -> s.copy(label=active?.get(s.source)?.sourceName ?: s.label) }
+        // Own visibility has a separate write-admission lease; do not relax it here.
+        val own=cache.cachedOwn(day).takeIf { cloud.session()?.let(::sharedBusinessSessionUnexpired)==true }
+        if(!stillSignedIn())return@synchronized Display()
+        queueStatus(Display(available=visible.isNotEmpty() || own!=null || authorization!=null,
+            grants=authorization?.grants.orEmpty(),snapshots=visible,stale=true,
+            serverDay=authorization?.serverDay.orEmpty(),historyEnabled=authorization?.history==true || visible.isNotEmpty(),
+            ownVisibility=own,visibilityEnabled=own!=null,initialVisibilityEnabled=own!=null && cache.cachedInitialCapability(day)))
     }
     fun queue(intent:VisibilityIntent)=synchronized(cache.lock) {
         require(stillSignedIn() && intent.book==book)
@@ -342,7 +383,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val s=fetchHistory(g,day)
             if(stillSignedIn()) cache.store(s) else cache.clear()
         } catch(e:CloudApiException) {
-            if(e.statusCode==401 || e.statusCode==403 || e.statusCode==503) cache.clear()
+            if(e.statusCode==401) cache.clear()
+            else if(e.statusCode==403) cache.removeSource(g.source)
             else if(e.statusCode in setOf(404,409,422)) cache.removeDay(g.source,day)
         } catch(e:Exception) {
             // Prefetch never interrupts business recording or replaces an intact cache on network failure.
@@ -352,20 +394,19 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if (!stillSignedIn()) return Display(issue = "账号已切换，请重新进入营业表")
         val response = try { get("/grants?book=$book&day_clock=0500") }
         catch (e: Exception) {
-            if (denied(e) || !stillSignedIn() || (e is CloudApiException && e.statusCode==503)) { cache.clear();lastOwn=null; return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
+            if (denied(e) || !stillSignedIn()) { cache.clear();lastOwn=null; return Display(issue = if (e is CloudApiException && e.statusCode == 404) "服务器共享营业未开启或账本未授权" else "账号或账本权限异常") }
             return cached(day).copy(issue = "网络异常，请重试")
         }
         val grants: List<Grant>
         val serverDay: String
         try {
-            grants = response.getJSONArray("grants").objects().map(::grant)
-            require(grants.all { it.source == book || it.recipient == book })
-            serverDay = Policy.day(response.getString("business_day"))
-            require(!response.has("day_clock") || response.getString("day_clock") == "0500")
-            clock0500 = response.optString("day_clock") == "0500"
+            val verified=checkedGrantCache(response,book)
+            grants=verified.grants
+            serverDay=verified.serverDay
+            clock0500=response.optString("day_clock")=="0500"
         } catch (e: Exception) {
-            cache.clear();lastOwn=null
-            return Display(issue="服务器共享响应异常，已隐藏未核对记录")
+            lastOwn=null
+            return cached(day).copy(issue="服务器共享响应异常，保留上次核对记录")
         }
         val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }.associateBy { it.source }
         val history = clock0500 && response.optBoolean("history_enabled",false) && response.optBoolean("visibility_enabled",false)
@@ -373,9 +414,17 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         initialEnabled=history && response.optBoolean("initial_visibility_push_enabled",false)
         val current = Policy.shouldPull(day, serverDay) && day == BusinessDayClock.currentDay()
         fun authorized(g:Grant,d:String)=if(history) Visibility.mayPull(d,serverDay,g.state=="ACTIVE",g.periods) else current && d==day
-        cache.prune(active.mapValues { it.value.revision })
+        if(!stillSignedIn()) { cache.clear();return Display() }
         if (!history) { cache.clear();lastOwn=null }
-        else cache.pruneDates { s -> active[s.source]?.let { authorized(it,s.day) } == true }
+        else {
+            // Persist confirmed scope first, then remove records outside that scope.
+            // If durable authorization cannot be saved, fail closed rather than
+            // retaining an obsolete manifest that could resurrect revoked data.
+            try { cache.storeGrants(response) }
+            catch(e:Exception) { cache.clear();lastOwn=null;return Display(issue="本机共享授权保存失败，请重试") }
+            cache.prune(active.mapValues { it.value.revision })
+            cache.pruneDates { s -> active[s.source]?.let { authorized(it,s.day) } == true }
+        }
         var stale=false
         val rows=mutableListOf<Snapshot>()
         for (g in active.values.filter { authorized(it,day) }) {
@@ -386,12 +435,15 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 if(history) cache.store(s)
                 rows.add(s.copy(label=g.sourceName))
             } catch(e:Exception) {
+                if(e is CloudApiException && e.statusCode==401) {
+                    cache.clear();lastOwn=null
+                    return Display(issue="登录状态待核对")
+                }
                 if(denied(e)) {
                     if (e is CloudApiException && e.statusCode==404) cache.removeDay(g.source,day)
                     else cache.removeSource(g.source)
-                } else if(e is CloudApiException && e.statusCode in setOf(409,422,503)) cache.removeDay(g.source,day)
-                else if(history && e !is IllegalArgumentException && e !is org.json.JSONException) rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
-                else cache.removeDay(g.source,day)
+                } else if(e is CloudApiException && e.statusCode in setOf(409,422)) cache.removeDay(g.source,day)
+                else if(history) rows.addAll(cached(day).snapshots.filter { it.source==g.source && it.revision==g.revision }.map { it.copy(label=g.sourceName) })
                 stale=true
             }
         }
@@ -400,7 +452,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
         val own=if(history && day<=serverDay) try { readOwn(day).also { lastOwn=it } }
             catch(e:Exception) { stale=true;lastOwn=null
-                if(denied(e) || e is IllegalArgumentException || e is org.json.JSONException || (e is CloudApiException && e.statusCode in setOf(409,422,503))) cache.removeOwn(day)
+                if(denied(e) || (e is CloudApiException && e.statusCode in setOf(409,422))) cache.removeOwn(day)
                 null
             } else null
         val mappingEnabled=history && response.optBoolean("reference_mapping_enabled",false)
@@ -580,26 +632,23 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             }
         }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
-        // Network requests can stall. Expire the visible leased snapshots independently of the polling job.
+        // Network requests can stall. Fence identity independently; never expire received cache by age.
         LaunchedEffect(client, selectedDay, identity) {
             while(true) {
                 delay(10_000)
                 val activeSession=cloud.session()
-                if(activeSession==null || sharedBusinessSessionKey(activeSession)!=sharedBusinessSessionKey(session) ||
-                    !sharedBusinessSessionUnexpired(activeSession)) {
+                if(activeSession==null || sharedBusinessSessionKey(activeSession)!=sharedBusinessSessionKey(session)) {
                     display=Display(issue="登录状态已变化，请重新核对共享")
                     detail=null
                     referenceSelection=emptyList()
                     referenceNote=""
                     referenceFailed=emptyMap()
-                } else {
-                    val visible=display.snapshots.filter { snapshotFresh(it,900) }
-                    if(visible.size!=display.snapshots.size) {
-                        display=display.copy(snapshots=visible,stale=true,online=false,
-                            issue="共享缓存已过期，请联网核对")
-                        if(detail?.let { d -> visible.none { s -> s.source==d.first && s.rows.any { it.id==d.second } } }==true)
-                            detail=null
-                    }
+                } else if(!sharedBusinessSessionUnexpired(activeSession)) {
+                    // Expired access token is not a revoked sharing relationship.
+                    // Keep read-only cache, disable actions until renewed online.
+                    display=display.copy(stale=true,online=false,ownVisibility=null,visibilityEnabled=false,
+                        initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap())
+                    referenceSelection=emptyList()
                 }
             }
         }
