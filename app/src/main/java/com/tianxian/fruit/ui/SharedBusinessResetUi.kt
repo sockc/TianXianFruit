@@ -168,7 +168,8 @@ private fun snapshotFresh(s:Snapshot,maxAge:Long):Boolean = runCatching {
 }.getOrDefault(false)
 
 private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
-    private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal) {
+    private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal,
+    private val nativeAccess:Reference.NativeAccess) {
     private var lastOwn:Visibility.OwnState?=null
     private var prefetchCursor=0
     private var deltaEnabled=false
@@ -205,8 +206,29 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val fresh=requireNotNull(readReferences(day,batch))
             require(fresh.manual && fresh.rows.values.all { it.state in setOf("READY","SERVER_COMMITTED") })
             val body=Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)
-            Reference.parseManual(cloud.sharedBusinessResetRequest(session,"POST","/reference-manual",body),book,day,batch).values.toList()
+            Reference.parseManual(nativeAccess.submit(body),book,day,batch).values.toList()
         }
+    }
+    private val scheduledProofs=linkedSetOf<Triple<String,Long,String>>()
+    fun confirmNative(day:String,report:Reference.Report?,retry:Boolean=false):Set<Reference.Key> = synchronized(cache.lock) {
+        if(!stillSignedIn() || day!=BusinessDayClock.currentDay() || report==null) return@synchronized emptySet()
+        val confirmed=linkedSetOf<Reference.Key>()
+        var needsSync=false
+        report.rows.forEach { (key,status) ->
+            val receipt=status.receipt
+            if(status.state=="SERVER_COMMITTED" && receipt!=null && receipt.native!=null) {
+                val proof=Triple(receipt.target,receipt.version,receipt.hash)
+                if(nativeAccess.confirmed(day,receipt)) {
+                    confirmed.add(key)
+                } else if(retry || proof !in scheduledProofs) {
+                    needsSync=true
+                    if(scheduledProofs.size>=256)scheduledProofs.clear()
+                    scheduledProofs.add(proof)
+                }
+            }
+        }
+        if(needsSync && stillSignedIn())nativeAccess.scheduleReadback()
+        if(stillSignedIn())confirmed else emptySet()
     }
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
     private fun stillSignedIn() = cloud.session()?.let {
@@ -476,7 +498,8 @@ internal data class SharedBusinessSection(val hasRecords: Boolean, val content: 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
-    selectedDay: String, gate: SharedBusinessInlineGate, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
+    selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
+    nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
     val session = cloud.session() ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("请先登录云端账号") })
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
@@ -489,8 +512,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
     val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("登录身份需要重新验证") })) + "\n" + bookId
     return key(identity, selectedDay) {
         val visibilityJournal=remember(identity) { SharedBusinessVisibilityJournal(context.applicationContext,identity,bookId) }
-        val client = remember(identity) { ResetClient(cloud, session, bookId,
-            SnapshotCache(context.applicationContext, identity, bookId),visibilityJournal) }
+        val client = remember(identity,book) { ResetClient(cloud, session, bookId,
+            SnapshotCache(context.applicationContext, identity, bookId),visibilityJournal,nativeAccess(session)) }
         val mutex = remember { Mutex() }
         val scope = rememberCoroutineScope()
         var display by remember { mutableStateOf(Display()) }
@@ -512,6 +535,17 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var nightOptions by remember { mutableStateOf(emptyList<NightOption>()) }
         var nightListed by remember { mutableStateOf(false) }
         var nightTarget by remember { mutableStateOf<NightOption?>(null) }
+        // Revalidate against the current native ledger whenever the ordinary
+        // sync/data refresh changes. Clear the prior result immediately on key change.
+        var localConfirmed by remember(client,display.referenceReport,display.online,display.stale,nativeVersion) {
+            mutableStateOf<Set<Reference.Key>>(emptySet())
+        }
+        LaunchedEffect(client,display.referenceReport,display.online,display.stale,nativeVersion) {
+            if(display.online && !display.stale) {
+                val report=display.referenceReport
+                localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report) }
+            }
+        }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
         // Network requests can stall. Expire the visible leased snapshots independently of the polling job.
         LaunchedEffect(client, selectedDay, identity) {
@@ -589,8 +623,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val committed=result.count { it.state=="SERVER_COMMITTED" }
                     val held=result.size-committed
                     referenceFailed=referenceFailed+result.filter { it.state=="HELD" }.associateBy { it.item.key }
-                    referenceNote="服务器确认 $committed 笔，待本机同步核对"+if(held>0)
-                        "；$held 笔引用失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
+                    referenceNote=if(held>0)
+                        "服务器确认 $committed 笔；$held 笔引用失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
                         else ""
                     display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                 } catch(e:CancellationException) { throw e }
@@ -768,13 +802,14 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
                     val notReferenced=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                         .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    // RC4 deliberately never calls server proof local confirmation.
-                    // All committed or unknown amounts are held for native sync readback (RC5).
-                    val review=total-notReferenced
+                    val referenced=referenceItems.filter { it.key in localConfirmed }
+                        .mapNotNull { display.referenceStatus(it)?.receipt?.amount }
+                        .fold(BigDecimal.ZERO) { a,v -> a+v }
+                    val review=total-notReferenced-referenced
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
-                            Text("已引用金额 待本机核对",style=MaterialTheme.typography.labelSmall)
+                            Text("已引用 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
                         }
                         Column(Modifier.weight(1f)) {
                             Text("未引用 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
@@ -784,7 +819,13 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val eligible=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                     TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
                         modifier=Modifier.fillMaxWidth()) { Text("一键引用全部（"+eligible.size+"笔可处理）") }
-                    TextButton(enabled=!busy && !gate.active,onClick={perform { display=withContext(Dispatchers.IO) { client.refresh(selectedDay) } }}) {
+                    TextButton(enabled=!busy && !gate.active,onClick={perform {
+                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                        if(display.online && !display.stale) {
+                            val report=display.referenceReport
+                            localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report,retry=true) }
+                        }
+                    }}) {
                         Text("刷新引用状态")
                     }
                 }
@@ -824,21 +865,23 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                 val item=referenceItem(s,sale)
                                 val status=display.referenceStatus(item)
                                 val running=item.key in referenceRunning
+                                val confirmed=item.key in localConfirmed && status?.state=="SERVER_COMMITTED"
                                 val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
                                 val label=when {
                                     running -> "引用中"
                                     status?.state=="READY" && failed!=null -> "引用失败 · 重试"
                                     status?.state=="READY" -> "引用"
                                     status?.state=="MAPPING_REQUIRED" -> "待映射"
+                                    confirmed -> "已引用"
                                     status?.state=="SERVER_COMMITTED" -> "待同步核对"
                                     else -> "待核对"
                                 }
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                     Text((failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty().ifBlank {
-                                        if(status?.state=="SERVER_COMMITTED") "服务器已写入原营业，待本机确认" else if(status==null) "引用状态未确认" else ""
+                                        if(confirmed) "已计入原营业 "+sharedMoney(requireNotNull(status?.receipt).amount) else if(status?.state=="SERVER_COMMITTED") "服务器已写入原营业，待本机确认" else if(status==null) "引用状态未确认" else ""
                                     },modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
                                     TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
-                                        onClick={openReferences(listOf(item))}) { Text(label) }
+                                        onClick={openReferences(listOf(item))}) { Text(label,color=if(confirmed)Color(0xFF16803C) else Color.Unspecified) }
                                 }
                             }
                             if (editing) {
