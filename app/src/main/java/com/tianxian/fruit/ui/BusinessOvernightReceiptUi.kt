@@ -17,6 +17,7 @@ import com.tianxian.fruit.sync.NaturalCashFlagPresence
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -27,6 +28,8 @@ internal object OvernightReceiptRefresh {
     val revision = mutableIntStateOf(0)
     fun changed() { revision.intValue += 1 }
 }
+
+internal enum class OvernightChannelSave { SAVED, UNCHANGED, CONFLICT, FAILED }
 
 internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
     private val prefs=context.getSharedPreferences(
@@ -120,11 +123,26 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
         return ok
     }
 
+    /** Compare and merge inside the same preference lock as remote snapshot writes. */
+    fun saveChannel(calendarDate:String,storeId:Long,partnerId:Long,channel:String,
+        expected:Double?,requested:Double?):OvernightChannelSave = synchronized(prefs) {
+        val saved=snapshots()
+        val merged=OvernightReceiptPolicy.mergeChannelEdit(calendarDate,storeId,partnerId,
+            channel,expected,requested,saved) ?: return OvernightChannelSave.CONFLICT
+        val existing=saved.singleOrNull { it.calendarDate==calendarDate && it.partnerId==partnerId }
+        if(existing==merged || (existing==null && requested==null))
+            return OvernightChannelSave.UNCHANGED
+        if(saveSnapshot(merged)) OvernightChannelSave.SAVED else OvernightChannelSave.FAILED
+    }
+
     fun saveSnapshot(s: OvernightReceiptSnapshot): Boolean = synchronized(prefs) {
-        val old = snapshots().firstOrNull {
+        val savedRows=snapshots()
+        val matches=savedRows.filter {
             it.calendarDate == s.calendarDate && it.partnerId == s.partnerId
         }
-        val next=OvernightReceiptPolicy.replace(s,snapshots()) ?: return false
+        val old=matches.singleOrNull()
+        if(old==s) return true
+        val next=OvernightReceiptPolicy.replace(s,savedRows) ?: return false
         val a=JSONArray()
         next.forEach { row ->
             a.put(JSONObject().put("date",row.calendarDate)
@@ -141,10 +159,8 @@ internal class OvernightReceiptDraftStore(context: Context, bookId: String) {
             old.cashRecorded != s.cashRecorded
         val flags = reviewSet()
         if (changed) {
-            val morning = runCatching { LocalDate.parse(s.calendarDate) }.getOrNull()
-            if (morning != null) {
-                flags.add(reviewKey(morning.minusDays(1).toString(), s.partnerId))
-                flags.add(reviewKey(morning.toString(), s.partnerId))
+            OvernightReceiptPolicy.affectedBusinessDays(s.calendarDate).forEach { day ->
+                flags.add(reviewKey(day,s.partnerId))
             }
         }
         val saved = prefs.edit().putString("snapshots", a.toString())
@@ -303,16 +319,19 @@ internal fun OvernightInlineNumber(
         runCatching { LocalDate.parse(date).plusDays(1) }.getOrNull()
     }
     val refreshVersion = OvernightReceiptRefresh.revision.intValue
-    val snapshot=remember(tick,date,partnerId,refreshVersion) {
+    val snapshot=remember(bookId,tick,date,partnerId,refreshVersion) {
         if (morning!=null && partnerId!=null)
-            store.findSnapshot(morning.toString(),partnerId) else null
+            store.snapshots().filter { it.calendarDate==morning.toString() && it.partnerId==partnerId }.singleOrNull()
+        else null
     }
     val amount=snapshot?.amount(channel)
-    var open by remember(date,storeId,partnerId,channel) { mutableStateOf(false) }
-    var input by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
-    var error by remember(date,storeId,partnerId,channel) { mutableStateOf("") }
+    var open by remember(bookId,date,storeId,partnerId,channel) { mutableStateOf(false) }
+    var input by remember(bookId,date,storeId,partnerId,channel) { mutableStateOf("") }
+    var error by remember(bookId,date,storeId,partnerId,channel) { mutableStateOf("") }
+    var baseline by remember(bookId,date,storeId,partnerId,channel) { mutableStateOf<Double?>(null) }
     OvernightAmountNumber(amount,enabled=partnerId!=null) {
         error=""
+        baseline=amount
         input=amount?.let { if(it==0.0) "0" else
             String.format(Locale.US,"%.2f",it) }.orEmpty()
         open=true
@@ -329,7 +348,7 @@ internal fun OvernightInlineNumber(
                         singleLine=true,
                         label={Text("凌晨金额（元）")},
                         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
-                    if(morning.isAfter(LocalDate.now()))
+                    if(morning.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai"))))
                         Text("需在次日凌晨发生后才能记录。",color=MaterialTheme.colorScheme.error)
                     if(error.isNotBlank())
                         Text(error,color=MaterialTheme.colorScheme.error)
@@ -342,17 +361,18 @@ internal fun OvernightInlineNumber(
                             money<0.0 || money>100000000.0)) {
                         error="金额格式不正确";return@TextButton
                     }
-                    if(morning.isAfter(LocalDate.now())) {
+                    if(morning.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) {
                         error="不能提前登记未来的凌晨收款";return@TextButton
                     }
-                    val updated=(snapshot ?: OvernightReceiptSnapshot(
-                        morning.toString(),storeId ?: 0L,partnerId,0.0,0.0,0.0,
-                        wechatRecorded=false,alipayRecorded=false,cashRecorded=false))
-                        .withAmount(channel,money)
-                    if(store.saveSnapshot(updated)) {
-                        open=false;onChanged()
-                    } else error="保存失败，请检查收款人及金额，或重新同步后再试"
-                },enabled=!morning.isAfter(LocalDate.now())) {Text("保存")}
+                    when(store.saveChannel(morning.toString(),storeId ?: 0L,partnerId,channel,baseline,money)) {
+                        OvernightChannelSave.SAVED -> { open=false;onChanged() }
+                        OvernightChannelSave.UNCHANGED -> { open=false }
+                        OvernightChannelSave.CONFLICT -> {
+                            error="该凌晨收款已变化或存在重复记录，请取消后重新打开核对；其他渠道未被覆盖"
+                        }
+                        OvernightChannelSave.FAILED -> error="保存失败，请重新同步后再试"
+                    }
+                },enabled=!morning.isAfter(LocalDate.now(ZoneId.of("Asia/Shanghai")))) {Text("保存")}
             },
             dismissButton={TextButton(onClick={open=false}){Text("取消")}}
         )
