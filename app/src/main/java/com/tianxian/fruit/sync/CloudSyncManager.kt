@@ -3547,6 +3547,72 @@ class CloudSyncManager(
         )
     }
 
+    // UI receives only a narrow read/submit facade. No shared display cache may
+    // write the native ledger. Ordinary push/pull remains the sole local writer.
+    internal fun referenceNativeAccess(expected:CloudSession,book:LedgerBook,db:AppDatabase):SharedBusinessReferenceV109.NativeAccess =
+        object:SharedBusinessReferenceV109.NativeAccess {
+            override fun submit(body:JSONObject)=submitReferenceManualV109(expected,book,db,body)
+            override fun confirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
+                confirmReferenceLocalV109(expected,book,db,day,receipt)
+            override fun scheduleReadback()=scheduleReferenceReadbackV109(expected,book,db)
+        }
+
+    private fun referenceScopeMatchesV109(expected:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        val live=session() ?: return false
+        val actual=ledgerManager.getBook(book.id) ?: return false
+        return !closed && sharedBusinessSessionKey(live)!=null &&
+            sharedBusinessSessionKey(live)==sharedBusinessSessionKey(expected) &&
+            sharedBusinessSessionUnexpired(live) && book.permission=="OWNER" &&
+            actual.permission=="OWNER" && actual.cloudEnabled && actual.cloudBookId==book.id &&
+            book.cloudEnabled && book.cloudBookId==book.id && db.ledgerId==book.id
+    }
+
+    private fun scheduleReferenceReadbackV109(expected:CloudSession,book:LedgerBook,db:AppDatabase) {
+        if(!referenceScopeMatchesV109(expected,book,db))return
+        val current=session() ?: return
+        val actual=ledgerManager.getBook(book.id) ?: return
+        val key=AutoSyncBookKey(current.baseUrl,current.username,book.id)
+        synchronized(autoQueueLock) {
+            if(closed || sharedBusinessSessionKey(session() ?: return)!=sharedBusinessSessionKey(expected))return
+            autoQueue.offer(key,actual,android.os.SystemClock.elapsedRealtime(),purchasePriority=false)
+            startAutoWorkerLocked()
+        }
+    }
+
+    @Synchronized
+    private fun submitReferenceManualV109(expected:CloudSession,book:LedgerBook,db:AppDatabase,body:JSONObject):JSONObject {
+        check(referenceScopeMatchesV109(expected,book,db) &&
+            body.getString("recipient")==book.id && body.getString("day")==com.tianxian.fruit.ui.BusinessDayClock.currentDay() &&
+            body.getString("device_id")==sharedBusinessResetDeviceId(expected)) {"账本、设备或营业日已变化"}
+        try {
+            // Same monitor as the ordinary sync. Never use a cached admission.
+            check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {
+                "本机存在未上传数据或同步冲突，已请求原同步，请处理后重新引用"
+            }
+            check(referenceScopeMatchesV109(expected,book,db)) {"账号已切换"}
+            return sharedBusinessResetRequest(expected,"POST","/reference-manual",body)
+        } finally {
+            // Also recover a possible committed response lost to a timeout.
+            // No automatic replay of the mutation; refresh authoritative status.
+            scheduleReferenceReadbackV109(expected,book,db)
+        }
+    }
+
+    @Synchronized
+    private fun confirmReferenceLocalV109(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,receipt:SharedBusinessReferenceV109.Receipt):Boolean = runCatching {
+        check(referenceScopeMatchesV109(expected,book,db))
+        check(day==com.tianxian.fruit.ui.BusinessDayClock.currentDay())
+        check(referenceOwnEditProtected(book.id,receipt.target))
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0)
+        check(SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        // Recheck the native row and queue after reading; never certify a new local edit.
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+            SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        check(referenceScopeMatchesV109(expected,book,db))
+        true
+    }.getOrDefault(false)
+
     private fun referenceFenceKey(bookId:String)="records:"+bookId
 
     // Thread-safe SharedPreferences read; never wait on the network sync monitor from UI.
