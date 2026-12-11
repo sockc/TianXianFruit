@@ -24,18 +24,27 @@ internal object SharedBusinessReferenceV109 {
     private fun numbers(o:JSONObject,fields:List<String>)=fields.associateWith { key ->
         BigDecimal(o.getString(key)).stripTrailingZeros()
     }
+    // Android org.json may coerce decimal strings through Double in getLong().
+    // Master identity and versions are exact Int64, not floating-point values.
+    private fun integer(o:JSONObject,key:String):Long {
+        val raw=o.get(key)
+        require(raw is String || raw is Long || raw is Int)
+        val value=raw.toString()
+        require(value.matches(Regex("0|[1-9][0-9]{0,18}")))
+        return value.toLong()
+    }
     private fun splitMap(a:JSONArray):Map<Long,Map<String,BigDecimal>> {
         val result=linkedMapOf<Long,Map<String,BigDecimal>>()
         for(i in 0 until a.length()) {
             val row=a.getJSONObject(i)
-            val id=row.getLong("partner_id")
+            val id=integer(row,"partner_id")
             require(id>0 && id !in result)
             result[id]=numbers(row,splitFields)
         }
         return result
     }
     private fun projection(o:JSONObject)=NativeProjection(identity(o.getString("store_sync_id")),
-        o.getString("date"),o.getLong("expense_payer_id"),numbers(o.getJSONObject("money"),moneyFields),
+        o.getString("date"),integer(o,"expense_payer_id"),numbers(o.getJSONObject("money"),moneyFields),
         splitMap(o.getJSONArray("splits")))
     /** Server hash binds the original server payload; SQLite uses local numeric row IDs
      * and representation. Compare the server's verified native business projection instead
@@ -44,8 +53,8 @@ internal object SharedBusinessReferenceV109 {
         val expected=requireNotNull(receipt.native)
         val row=requireNotNull(local)
         require(expected.day==day && row.getString("date")==day && row.getString("sync_id")==receipt.target &&
-            row.getLong("row_version")==receipt.version && row.getInt("deleted")==0 &&
-            row.getString("store_sync_id")==expected.store && row.getLong("expense_payer_id")==expected.payer)
+            integer(row,"row_version")==receipt.version && integer(row,"deleted")==0L &&
+            row.getString("store_sync_id")==expected.store && integer(row,"expense_payer_id")==expected.payer)
         require(numbers(row,moneyFields)==expected.money)
         require(splitMap(JSONArray(row.getString("receipt_splits_json")))==expected.splits)
         true
@@ -70,12 +79,12 @@ internal object SharedBusinessReferenceV109 {
         require(raw.getInt("protocol")==1 && raw.getString("recipient_book_id")==recipient && raw.getString("business_day")==day)
     }
     private fun receipt(raw:JSONObject,i:Item,manual:Boolean):Receipt {
-        require(raw.getLong("source_version")==i.version && raw.getLong("grant_revision")==i.grant)
+        require(integer(raw,"source_version")==i.version && integer(raw,"grant_revision")==i.grant)
         val amount=BigDecimal(raw.getString("amount"))
         require(amount.compareTo(i.amount)==0)
-        return Receipt(identity(raw.getString("target_record_id")),raw.getLong("target_version").also { require(it>0) },
+        return Receipt(identity(raw.getString("target_record_id")),integer(raw,"target_version").also { require(it>0) },
             raw.getString("target_hash").also { require(it.matches(Regex("[0-9a-f]{64}"))) },
-            raw.getLong("generation").also { require(it>0) },amount,
+            integer(raw,"generation").also { require(it>0) },amount,
             (if(manual) "MANUAL" else raw.getString("mode")).also { require(it in setOf("MANUAL","AUTO")) },
             if(manual) null else raw.optJSONObject("native_readback")?.let(::projection))
     }
@@ -90,7 +99,7 @@ internal object SharedBusinessReferenceV109 {
             val key=Key(row.getString("source"),row.getString("record_sync_id"))
             val item=requireNotNull(expected[key])
             require(key !in result)
-            if(!manual) require(row.getLong("source_version")==item.version && row.getLong("grant_revision")==item.grant)
+            if(!manual) require(integer(row,"source_version")==item.version && integer(row,"grant_revision")==item.grant)
             val state=row.getString("status")
             require(state in if(manual) setOf("SERVER_COMMITTED","HELD") else setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED","HELD"))
             val proof=if(state=="SERVER_COMMITTED") receipt(row.getJSONObject("receipt"),item,manual) else {
