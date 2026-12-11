@@ -75,6 +75,7 @@ import com.tianxian.fruit.sync.CloudBookInfo
 import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
+import com.tianxian.fruit.sync.SharedBusinessOwnNightV108 as ReferenceOwnNight
 import com.tianxian.fruit.sync.CustomerCloudBridge
 import com.tianxian.fruit.sync.CustomerCashConflictStore
 import com.tianxian.fruit.sync.WeatherAlert
@@ -11260,6 +11261,11 @@ private fun SessionScreen(
     var referencePreview by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf<ReferenceOwnEditor.Preview?>(null) }
     var referenceOriginal by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf<StoreDailyRecord?>(null) }
     var referenceBusy by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf(false) }
+    var referenceNightRecord by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<StoreDailyRecord?>(null) }
+    var referenceNightProof by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<ReferenceOwnNight.Preview?>(null) }
+    var referenceNightInput by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf(listOf("","","")) }
+    var referenceNightName by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
+    var referenceNightError by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
     val referenceScopeNow=rememberUpdatedState(Triple(currentBook.id,date,sharedSessionKey))
     var newBusinessFormExpanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -11687,6 +11693,73 @@ private fun SessionScreen(
     fun isReferenceRecord(r:StoreDailyRecord)=cloudSyncManager.referenceOwnEditProtected(currentBook.id,referenceId(r))
     fun referenceScopeValid()=referenceScopeNow.value==Triple(currentBook.id,date,sharedSessionKey) &&
         cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }==sharedSessionKey
+    fun referenceNightAllowed(r:StoreDailyRecord):Boolean = runCatching {
+        val day=LocalDate.parse(r.date)
+        val operating=LocalDate.parse(BusinessDayClock.currentDay())
+        val calendar=LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+        r.date==date && !day.plusDays(1).isAfter(calendar) &&
+            (day==operating || (calendar==operating && day==operating.minusDays(1)))
+    }.getOrDefault(false)
+
+    fun closeReferenceNight() {
+        referenceNightRecord=null;referenceNightProof=null
+        referenceNightInput=listOf("","","");referenceNightError="";referenceNightName=""
+    }
+
+    fun requestReferenceNight(r:StoreDailyRecord) {
+        if(referenceBusy || !isReferenceRecord(r) || !referenceNightAllowed(r))return
+        closeReferenceNight();referenceNightRecord=r
+    }
+
+    fun selectReferenceNightPartner(r:StoreDailyRecord,partnerId:Long) {
+        if(referenceBusy)return
+        val sid=referenceId(r)
+        val session=cloudSyncManager.session()
+        val stable=db.getCustomerCollectorPartnerIds().entries.filter { it.value==partnerId }.singleOrNull()?.key
+        if(sid==null || stable==null || session==null || sharedSessionKey==null || !referenceScopeValid() ||
+            !referenceNightAllowed(r) || currentBook.permission!="OWNER") {
+            referenceNightError="账本、收款人或营业日期已变化，请同步后重试";return
+        }
+        referenceBusy=true;referenceNightError=""
+        businessFormScrollScope.launch {
+            try {
+                val p=withContext(Dispatchers.IO) {
+                    cloudSyncManager.previewReferenceNight(session,currentBook,db,r.date,sid,stable)
+                }
+                if(!referenceScopeValid())return@launch
+                referenceNightName=db.getPartnerById(partnerId)?.name.orEmpty()
+                referenceNightProof=p;referenceNightInput=p.following.inputs()
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){if(referenceScopeValid())referenceNightError=e.message?.take(180) ?: "凌晨原值未确认，不能修改"}
+            finally {if(referenceScopeValid())referenceBusy=false}
+        }
+    }
+
+    fun saveReferenceNight() {
+        val proof=referenceNightProof ?: return
+        val session=cloudSyncManager.session() ?: return
+        if(referenceBusy || !referenceScopeValid())return
+        val value=runCatching { ReferenceOwnNight.inputs(referenceNightInput) }.getOrElse {
+            referenceNightError="金额格式不正确，最多两位小数；留空表示未登记";return
+        }
+        referenceBusy=true;referenceNightError=""
+        businessFormScrollScope.launch {
+            try {
+                withContext(Dispatchers.IO) { cloudSyncManager.commitReferenceNight(session,currentBook,db,proof,value) }
+                if(referenceScopeValid()) {
+                    closeReferenceNight();message="本人凌晨收款已确认保存，共享金额保持不变，原同步将更新合计"
+                    isError=false;onChanged()
+                }
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){if(referenceScopeValid()) {
+                referenceNightError="保存未确认，请关闭并同步核对后再修改："+(e.message?.take(140) ?: "网络或版本异常")
+                // Do not automatically resend a potentially committed financial operation.
+                referenceNightProof=null
+            }}
+            finally {if(referenceScopeValid())referenceBusy=false}
+        }
+    }
+
     fun loadRecord(r:StoreDailyRecord) {
         if(referenceBusy)return
         if(!isReferenceRecord(r)) {
@@ -12134,8 +12207,10 @@ private fun SessionScreen(
     val latestBusinessSave = rememberUpdatedState<() -> Boolean>({ saveBusinessEdits() })
     val latestBusinessDiscard = rememberUpdatedState<() -> Unit>({ discardBusinessEdits() })
     LaunchedEffect(businessDirtyNow, date, editingRecordId, editingRecordDate, newBusinessFormExpanded,
-        sharedEditGate.active, sharedEditGate.busy, referenceBusy, referencePreview) {
-        if(referenceBusy || referencePreview!=null) {
+        sharedEditGate.active, sharedEditGate.busy, referenceBusy, referencePreview, referenceNightRecord) {
+        if(referenceNightRecord!=null) {
+            onEditGuardChange(true,"本人凌晨收款",null,if(referenceBusy)null else ({ closeReferenceNight() }))
+        } else if(referenceBusy || referencePreview!=null) {
             onEditGuardChange(true,"本人营业编辑",null,if(referenceBusy)null else ({ latestBusinessDiscard.value() }))
         } else if (sharedEditGate.active) {
             // Remote saves require a confirmed response. The synchronous local save-and-leave
@@ -12151,7 +12226,7 @@ private fun SessionScreen(
     }
     SideEffect {
         onRolloverBlockedChange(businessDirtyNow || editingRecordId != null || newBusinessFormExpanded ||
-            sharedEditGate.active || sharedEditGate.busy || referenceBusy || referencePreview!=null || deleteRecord != null || pendingBusinessSupplement != null)
+            sharedEditGate.active || sharedEditGate.busy || referenceBusy || referencePreview!=null || referenceNightRecord!=null || deleteRecord != null || pendingBusinessSupplement != null)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -12559,6 +12634,16 @@ private fun SessionScreen(
                                 )
                                 Spacer(Modifier.width(12.dp))
                             } else Spacer(Modifier.weight(1f))
+                            if(isReferenceRecord(record) && referenceNightAllowed(record) && currentBook.permission=="OWNER") {
+                                Text("凌晨收款",style=MaterialTheme.typography.labelSmall,color=BrandGreen,
+                                    modifier=Modifier.clickable(enabled=!referenceBusy && !sharedEditGate.busy) {
+                                        onRequestLeave {
+                                            protectHistoricalAction(record.date,"修改本人凌晨收款") {
+                                                discardBusinessEdits();requestReferenceNight(record)
+                                            }
+                                        }
+                                    }.padding(horizontal=6.dp,vertical=5.dp))
+                            }
                             Text(
                                 "删除",
                                 style = MaterialTheme.typography.labelSmall,
@@ -12743,6 +12828,13 @@ private fun SessionScreen(
                     // A non-owner location's saved net figure must never
                     // offer to add the same collector morning a second time.
                     allowOvernight = referencePreview==null,
+                    managedNightAction = referenceOriginal?.takeIf { referenceNightAllowed(it) }?.let { record ->
+                        { onRequestLeave {
+                            protectHistoricalAction(record.date,"修改本人凌晨收款") {
+                                discardBusinessEdits();requestReferenceNight(record)
+                            }
+                        } }
+                    },
                     legacyNet = row.rowId in legacyNetRowIds &&
                         (row.partnerId?.let(::collectorOwnsAdjustment) == true),
                     overnightState = row.partnerId?.let { partnerId ->
@@ -13393,6 +13485,43 @@ private fun SessionScreen(
         }
     }
 
+    referenceNightRecord?.let { r ->
+        val proof=referenceNightProof
+        val ids=r.receiptSplits.map { it.partnerId }.filter { it>0L }.distinct()
+        AlertDialog(
+            onDismissRequest={ if(!referenceBusy)closeReferenceNight() },
+            title={ Text("本人凌晨收款 · "+r.storeName) },
+            text={
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("${LocalDate.parse(r.date).plusDays(1)} 凌晨，归属 ${r.date} 营业。只修改本人部分，共享金额保持不变。",
+                        style=MaterialTheme.typography.bodySmall)
+                    if(proof==null) {
+                        Text("选择本人收款人，服务器将核对原自然日凭据。",style=MaterialTheme.typography.bodySmall)
+                        ids.forEach { id ->
+                            db.getPartnerById(id)?.let { p ->
+                                TextButton(onClick={selectReferenceNightPartner(r,id)},enabled=!referenceBusy) { Text(p.name) }
+                            }
+                        }
+                        if(ids.isEmpty())Text("没有可核对的收款人，请先同步。")
+                    } else {
+                        Text(referenceNightName,style=MaterialTheme.typography.bodyMedium)
+                        Text("留空为未登记，0 为确认无收款。",style=MaterialTheme.typography.bodySmall)
+                        listOf("微信","支付宝","现金").forEachIndexed { i,label ->
+                            OutlinedTextField(value=referenceNightInput[i],onValueChange={ v ->
+                                referenceNightInput=referenceNightInput.mapIndexed { index,old -> if(index==i)v else old }
+                            },enabled=!referenceBusy,label={ Text(label) },singleLine=true,
+                                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth())
+                        }
+                    }
+                    if(referenceBusy)Text("正在核对服务器营业凭据…",style=MaterialTheme.typography.bodySmall)
+                    if(referenceNightError.isNotBlank())Text(referenceNightError,color=MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton={ if(proof!=null)TextButton(onClick={saveReferenceNight()},enabled=!referenceBusy){ Text("保存") } },
+            dismissButton={ TextButton(onClick={closeReferenceNight()},enabled=!referenceBusy){Text("关闭")} }
+        )
+    }
+
     deleteRecord?.let { r ->
         ConfirmDelete(
             if(isReferenceRecord(r)) "仅删除 ${r.storeName} 的本人营业？共享营业保留。"
@@ -13449,6 +13578,7 @@ private fun ReceiptSplitDraftRow(
     legacyNet: Boolean,
     overnightState: OvernightInlineState?,
     allowOvernight:Boolean=true,
+    managedNightAction:(()->Unit)?=null,
     onOvernightChanged: () -> Unit,
     onWechatToggle: () -> Unit,
     onAlipayToggle: () -> Unit,
@@ -13621,6 +13751,9 @@ private fun ReceiptSplitDraftRow(
                 Text("同一收款人跨多个位置：凌晨只扣减一次，营业额请按位置分别填写",
                     fontSize=10.sp,color=Color(0xFF996A00))
             }
+            } else if(managedNightAction!=null) {
+                Text("凌晨收款 · 核对本人",style=MaterialTheme.typography.labelSmall,color=BrandGreen,
+                    modifier=Modifier.clickable(onClick=managedNightAction).padding(vertical=4.dp))
             }
         }
     }
