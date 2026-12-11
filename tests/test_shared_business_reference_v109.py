@@ -31,7 +31,7 @@ class ReferenceV109Contract(unittest.TestCase):
         self.assertIn('splitMap(JSONArray(row.getString("receipt_splits_json")))==expected.splits',P)
         self.assertIn('referenceOwnEditProtected(book.id,receipt.target)',C)
         self.assertIn('referenceItems.filter { it.key in localConfirmed }',UI)
-        self.assertIn('val confirmed=item.key in localConfirmed && status?.state=="SERVER_COMMITTED"',UI)
+        self.assertIn('val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")',UI)
         self.assertIn('if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)',UI)
         self.assertIn('if(isCurrent && !confirmed)',UI)
         self.assertIn('nativeVersion=dataVersion',APP)
