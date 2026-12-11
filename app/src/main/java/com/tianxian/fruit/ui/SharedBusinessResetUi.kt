@@ -661,17 +661,41 @@ internal data class SharedBusinessSection(val hasRecords: Boolean, val content: 
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val initialVisibilityEnabled:Boolean=false,
     val visibilityOnline:Boolean=false,
     val onOpenManagement:(()->Unit)?=null,
-    val managementEnabled:Boolean=false)
+    val managementEnabled:Boolean=false,
+    val outgoingEditPermission:Boolean?=null)
+
+/** Owned by TianXianApp, not a tab composition or a process-global singleton.
+ * Only one exact account/book/day is retained. No write journal is stored here. */
+internal class SharedBusinessPageState {
+    private data class ProofInputs(val nativeVersion:Int,val items:List<Reference.Item>,
+        val report:Reference.Report?,val live:Boolean)
+    private class Retained(val identity:String,val day:String) {
+        val displayState=mutableStateOf(Display())
+        var initialized=false
+        var refreshedAt:Long?=null
+        var proofInputs:ProofInputs?=null
+        var confirmed:Set<Reference.Key> = emptySet()
+    }
+    private var retained:Retained?=null
+    private fun entry(identity:String,day:String):Retained {
+        return retained?.takeIf { it.identity==identity && it.day==day }
+            ?: Retained(identity,day).also { retained=it }
+    }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: LedgerBook,
+internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
-    val session = cloud.session() ?: return SharedBusinessSection(false, content = {})
-    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
+    val session = cloud.session() ?: run {
+        retained=null
         return SharedBusinessSection(false, content = {})
+    }
+    if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) {
+        retained=null
+        return SharedBusinessSection(false, content = {})
+    }
     val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
         ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("云端账本身份异常") })
     if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false, content = { SharedBusinessUnavailable("营业日期异常") })
@@ -684,7 +708,18 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             SnapshotCache(context.applicationContext, identity, bookId),visibilityJournal,nativeAccess(session)) }
         val mutex = remember { Mutex() }
         val scope = rememberCoroutineScope()
-        var display by remember { mutableStateOf(Display()) }
+        val pageState=remember(identity,selectedDay) {
+            entry(identity,selectedDay).also { saved ->
+                val now=android.os.SystemClock.elapsedRealtime()
+                val limit=if(selectedDay==BusinessDayClock.currentDay()) 15_000L else 60_000L
+                val fresh=saved.refreshedAt?.let { now-it in 0 until limit }==true
+                if(!fresh || !sharedBusinessSessionUnexpired(session)) {
+                    // Restore visual data immediately, never an expired write admission.
+                    saved.displayState.value=saved.displayState.value.copy(online=false,stale=true)
+                }
+            }
+        }
+        var display by pageState.displayState
         var manage by remember { mutableStateOf(false) }
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
         var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
@@ -706,15 +741,31 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         // Revalidate against the current native ledger whenever the ordinary
         // sync/data refresh changes. Clear the prior result immediately on key change.
         val visibleReferenceItems=display.referenceItems()
-        var localConfirmed by remember(client,display.referenceReport,display.online,display.stale,nativeVersion,visibleReferenceItems) {
-            mutableStateOf<Set<Reference.Key>>(emptySet())
+        val proofInputs=ProofInputs(nativeVersion,visibleReferenceItems,display.referenceReport,
+            display.online && !display.stale && selectedDay==BusinessDayClock.currentDay())
+        var localConfirmed by remember(pageState,proofInputs) {
+            val previous=pageState.proofInputs
+            val stable=if(previous?.nativeVersion==nativeVersion) {
+                visibleReferenceItems.filter { item ->
+                    item in previous.items && item.key in pageState.confirmed &&
+                        (proofInputs.report?.rows?.get(item.key)==previous.report?.rows?.get(item.key) ||
+                            (!proofInputs.live && proofInputs.report==null))
+                }.map { it.key }.toSet()
+            } else emptySet()
+            mutableStateOf(stable)
         }
-        LaunchedEffect(client,display.referenceReport,display.online,display.stale,nativeVersion,visibleReferenceItems) {
-            val report=display.referenceReport
-            localConfirmed=withContext(Dispatchers.IO) {
-                if(display.online && !display.stale && report!=null && selectedDay==BusinessDayClock.currentDay())
-                    client.confirmNative(selectedDay,report)
-                else client.confirmCachedNative(selectedDay,visibleReferenceItems)
+        LaunchedEffect(client,proofInputs) {
+            if(pageState.proofInputs!=proofInputs) {
+                val confirmed=withContext(Dispatchers.IO) {
+                    if(proofInputs.live && proofInputs.report!=null)
+                        client.confirmNative(selectedDay,proofInputs.report)
+                    else client.confirmCachedNative(selectedDay,proofInputs.items)
+                }
+                if(cloud.session()?.let(::sharedBusinessSessionKey)==sharedBusinessSessionKey(session)) {
+                    pageState.proofInputs=proofInputs
+                    pageState.confirmed=confirmed
+                    localConfirmed=confirmed
+                }
             }
         }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
@@ -724,6 +775,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 delay(10_000)
                 val activeSession=cloud.session()
                 if(activeSession==null || sharedBusinessSessionKey(activeSession)!=sharedBusinessSessionKey(session)) {
+                    pageState.refreshedAt=null
+                    pageState.proofInputs=null
+                    pageState.confirmed=emptySet()
                     display=Display(issue="登录状态已变化，请重新核对共享")
                     detail=null
                     referenceSelection=emptyList()
@@ -732,6 +786,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 } else if(!sharedBusinessSessionUnexpired(activeSession)) {
                     // Expired access token is not a revoked sharing relationship.
                     // Keep read-only cache, disable actions until renewed online.
+                    pageState.refreshedAt=null
                     display=display.copy(stale=true,online=false,ownVisibility=null,visibilityEnabled=false,
                         initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap())
                     referenceSelection=emptyList()
@@ -743,20 +798,36 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 pendingEdit = withContext(Dispatchers.IO) { journal.read() }
                 journalReady = true
             } catch (e: Exception) { journalError = "未确认操作日志无法读取，请勿重复提交" }
-            display = withContext(Dispatchers.IO) { client.cached(selectedDay) }
+            if(!pageState.initialized) {
+                display = withContext(Dispatchers.IO) { client.cached(selectedDay) }
+                pageState.initialized=true
+            }
             while (true) {
+                val interval=if(selectedDay==BusinessDayClock.currentDay()) 15_000L else 60_000L
+                val remaining=pageState.refreshedAt?.let {
+                    (interval-(android.os.SystemClock.elapsedRealtime()-it)).coerceIn(0L,interval)
+                } ?: 0L
+                if(remaining>0L) delay(remaining)
                 if (owner == null || owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     try {
-                        mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } }
+                        mutex.withLock {
+                            display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                            pageState.refreshedAt=android.os.SystemClock.elapsedRealtime()
+                        }
                         if(!busy && !gate.active) mutex.withLock { withContext(Dispatchers.IO) { client.prefetchOne(display,selectedDay) } }
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { display = display.copy(online = false, stale = true) }
+                    catch (_: Exception) {
+                        pageState.refreshedAt=null
+                        display = display.copy(online = false, stale = true)
+                    }
                 }
-                delay(if(selectedDay==BusinessDayClock.currentDay()) 15_000 else 60_000)
+                delay(interval)
             }
         }
         fun perform(action: suspend () -> Unit) {
             if (busy) return
+            // An interrupted mutation must force a fresh read on return.
+            pageState.refreshedAt=null
             busy = true
             gate.busy = gate.active
             if (gate.active) gate.error = ""
@@ -1021,7 +1092,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             val item=referenceItem(s,sale)
                             val status=display.referenceStatus(item)
                             val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
-                            SharedBusinessRecordCard(sale, display.stale || !display.online, editing, confirmed) {
+                            val permission=g?.takeIf { it.revision==s.revision }?.editAllowed
+                            val abnormal=status?.state=="HELD" || referenceFailed[item.key]?.item==item
+                            SharedBusinessRecordCard(sale, editing, confirmed,permission,abnormal) {
                                 error = ""
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
                                 else if(historicalNight!=null && journalReady && pendingEdit==null && !busy) openNight(historicalNight)
@@ -1288,9 +1361,21 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled,
             visibilityOnline=display.online && !display.stale && display.ownVisibility!=null,
             onOpenManagement=if(selectedDay==BusinessDayClock.currentDay() || display.historyEnabled || display.visibilityEnabled) openManagement else null,
-            managementEnabled=(display.online || display.visibilityEnabled || display.grants.isNotEmpty()) && !busy && !gate.active)
+            managementEnabled=(display.online || display.visibilityEnabled || display.grants.isNotEmpty()) && !busy && !gate.active,
+            outgoingEditPermission=display.grants.filter { it.source==bookId && it.state=="ACTIVE" &&
+                (if(display.historyEnabled) it.periods.any { p -> p.includes(selectedDay) }
+                else selectedDay==display.serverDay) }.takeIf { it.isNotEmpty() }?.any { it.editAllowed })
     }
 }
+
+}
+
+@Composable
+internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:LedgerBook,
+    selectedDay:String,gate:SharedBusinessInlineGate,nativeVersion:Int,
+    nativeAccess:(CloudSession)->Reference.NativeAccess,onRequestEdit:(()->Unit)->Unit,
+    pageState:SharedBusinessPageState):SharedBusinessSection =
+    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit)
 
 /** Compact editor switch; the caller owns draft persistence. */
 @Composable
@@ -1348,10 +1433,47 @@ internal fun BusinessShareStatusIcon(color:Color, confirmed:Boolean=false) {
     }
 }
 
+/** Permission is an authorization indicator, not a financial-edit admission. */
+@Composable
+internal fun BusinessSharePermissionIcon(color:Color,allowEdit:Boolean,abnormal:Boolean=false) {
+    Canvas(Modifier.size(14.dp).semantics {
+        contentDescription=if(abnormal) "共享事项需要处理" else if(allowEdit) "允许修改" else "仅查看"
+    }) {
+        val w=size.width
+        val h=size.height
+        val stroke=1.5.dp.toPx()
+        if(abnormal) {
+            drawCircle(color,radius=w*0.42f,style=Stroke(stroke))
+            drawLine(color,Offset(w*0.5f,h*0.25f),Offset(w*0.5f,h*0.56f),stroke)
+            drawCircle(color,radius=stroke/2,center=Offset(w*0.5f,h*0.72f))
+        } else if(allowEdit) {
+            val path=androidx.compose.ui.graphics.Path().apply {
+                moveTo(w*0.18f,h*0.82f)
+                lineTo(w*0.25f,h*0.52f)
+                lineTo(w*0.68f,h*0.09f)
+                lineTo(w*0.91f,h*0.32f)
+                lineTo(w*0.48f,h*0.75f)
+                close()
+            }
+            drawPath(path,color,style=Stroke(stroke))
+            drawLine(color,Offset(w*0.58f,h*0.20f),Offset(w*0.80f,h*0.42f),stroke)
+        } else {
+            val path=androidx.compose.ui.graphics.Path().apply {
+                moveTo(w*0.06f,h*0.50f)
+                quadraticBezierTo(w*0.50f,-h*0.12f,w*0.94f,h*0.50f)
+                quadraticBezierTo(w*0.50f,h*1.12f,w*0.06f,h*0.50f)
+                close()
+            }
+            drawPath(path,color,style=Stroke(stroke))
+            drawCircle(color,radius=w*0.15f,style=Stroke(stroke))
+        }
+    }
+}
+
 /** Shared snapshots remain separate from native business records and settlement. */
 @Composable
-private fun SharedBusinessRecordCard(sale: Sale, stale: Boolean, editing: Boolean,
-    confirmed:Boolean, onOpen: () -> Unit) {
+private fun SharedBusinessRecordCard(sale: Sale, editing: Boolean,
+    confirmed:Boolean, permission:Boolean?, abnormal:Boolean, onOpen: () -> Unit) {
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = if (editing) Color(0xFFE1EEFC) else Color(0xFFF1F6FC))) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1363,13 +1485,14 @@ private fun SharedBusinessRecordCard(sale: Sale, stale: Boolean, editing: Boolea
                     Text(sale.place, modifier = Modifier.weight(1f,fill=false), fontWeight = FontWeight.Bold,
                         color = Color(0xFF202124), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BusinessShareStatusIcon(SharedBlue)
+                    if(permission!=null) BusinessSharePermissionIcon(SharedBlue,permission)
                     if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)
+                    if(abnormal) BusinessSharePermissionIcon(Color(0xFFD97706),false,abnormal=true)
                 }
                 Text(sharedMoney(sale.amount), color = SharedBlue, fontWeight = FontWeight.SemiBold)
             }
             Text("微信 ${sharedDisplayMoney(sale.details, "wechat_income")}   支付宝 ${sharedDisplayMoney(sale.details, "alipay_income")}   现金 ${sharedDisplayMoney(sale.details, "cash_income")}",
                 style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
-            if(stale) Text("待同步核对",color=SharedBlue,style=MaterialTheme.typography.labelSmall)
         }
     }
 }
