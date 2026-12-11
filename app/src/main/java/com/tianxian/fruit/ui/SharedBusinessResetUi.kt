@@ -173,6 +173,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private var prefetchCursor=0
     private var deltaEnabled=false
     private var initialEnabled=false
+    private var referenceUnavailableUntil=0L
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun mappings(g:Grant,day:String):Mapping.State {
@@ -363,11 +364,16 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
         var referenceIssue=""
         val references=if(mappingEnabled && current && !stale && rows.any { it.rows.isNotEmpty() }) {
-            try { readReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } }) }
+            if(android.os.SystemClock.elapsedRealtime()<referenceUnavailableUntil) {
+                referenceIssue="当前服务器尚未开放手动引用及逐笔核对"
+                null
+            } else try { readReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } }) }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 referenceIssue=if(e is CloudApiException && e.statusCode in setOf(404,405))
-                    "当前服务器尚未开放手动引用及逐笔核对"
+                    "当前服务器尚未开放手动引用及逐笔核对".also {
+                        referenceUnavailableUntil=android.os.SystemClock.elapsedRealtime()+600_000L
+                    }
                     else "引用状态未确认，请联网刷新核对"
                 null
             }
@@ -492,6 +498,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
         var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
         var referenceNote by remember { mutableStateOf("") }
+        var referenceFailed by remember { mutableStateOf<Map<Reference.Key,Reference.Status>>(emptyMap()) }
         var targets by remember { mutableStateOf(emptyList<Target>()) }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
@@ -517,6 +524,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     detail=null
                     referenceSelection=emptyList()
                     referenceNote=""
+                    referenceFailed=emptyMap()
                 } else {
                     val visible=display.snapshots.filter { snapshotFresh(it,900) }
                     if(visible.size!=display.snapshots.size) {
@@ -572,6 +580,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 display.referenceReport?.manual!=true || items.isEmpty()) return
             if(items.any { display.referenceStatus(it)?.state !in setOf("READY","SERVER_COMMITTED") }) return
             referenceRunning=items.map { it.key }.toSet()
+            referenceFailed=referenceFailed-items.map { it.key }.toSet()
             referenceNote=""
             referenceSelection=emptyList()
             perform {
@@ -579,6 +588,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val result=withContext(Dispatchers.IO) { client.manualReferences(selectedDay,items) }
                     val committed=result.count { it.state=="SERVER_COMMITTED" }
                     val held=result.size-committed
+                    referenceFailed=referenceFailed+result.filter { it.state=="HELD" }.associateBy { it.item.key }
                     referenceNote="服务器确认 $committed 笔，待本机同步核对"+if(held>0)
                         "；$held 笔引用失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
                         else ""
@@ -594,8 +604,12 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             if(busy || gate.active || pendingEdit!=null || !journalReady || !display.online || display.stale ||
                 display.referenceReport?.manual!=true || selectedDay!=BusinessDayClock.currentDay() ||
                 display.serverDay!=selectedDay || items.isEmpty()) return
-            if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" }) referenceSelection=items
-            else submitReferences(items)
+            latestRequestEdit.value {
+                if(!busy && !gate.active && pendingEdit==null && items.all { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }) {
+                    if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" }) referenceSelection=items
+                    else submitReferences(items)
+                }
+            }
         }
         fun enqueueVisibility(intent:VisibilityIntent) = perform {
             withContext(Dispatchers.IO) { client.queue(intent) }
@@ -810,15 +824,17 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                 val item=referenceItem(s,sale)
                                 val status=display.referenceStatus(item)
                                 val running=item.key in referenceRunning
+                                val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
                                 val label=when {
                                     running -> "引用中"
+                                    status?.state=="READY" && failed!=null -> "引用失败 · 重试"
                                     status?.state=="READY" -> "引用"
                                     status?.state=="MAPPING_REQUIRED" -> "待映射"
                                     status?.state=="SERVER_COMMITTED" -> "待同步核对"
                                     else -> "待核对"
                                 }
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                    Text(status?.let { Reference.reason(it.reason) }.orEmpty().ifBlank {
+                                    Text((failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty().ifBlank {
                                         if(status?.state=="SERVER_COMMITTED") "服务器已写入原营业，待本机确认" else if(status==null) "引用状态未确认" else ""
                                     },modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
                                     TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
