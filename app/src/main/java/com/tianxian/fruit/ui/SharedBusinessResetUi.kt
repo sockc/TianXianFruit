@@ -187,6 +187,33 @@ private class SnapshotCache(context: Context, identity: String, private val book
         if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists())return null
         return checkedGrantCache(JSONObject(f.readFully().toString(Charsets.UTF_8)),book)
     }
+    private fun evidenceFile(day:String)=AtomicFile(File(dir,"reference-evidence/${Policy.day(day)}.json"))
+    fun storeEvidence(day:String,report:Reference.Report?) {
+        val f=evidenceFile(day)
+        val rows=report?.rows?.values.orEmpty().mapNotNull(Reference::encodeEvidence)
+        val payload=JSONObject().put("protocol",1).put("recipient",book).put("day",day)
+            .put("rows",JSONArray().apply { rows.forEach { put(it) } }).toString().toByteArray(Charsets.UTF_8)
+        val parent=requireNotNull(f.baseFile.parentFile)
+        try {
+            check(parent.exists() || parent.mkdirs())
+            if(runCatching { f.readFully().contentEquals(payload) }.getOrDefault(false))return
+            val stream=f.startWrite()
+            try { stream.write(payload);f.finishWrite(stream) }
+            catch(e:Exception) { f.failWrite(stream);throw e }
+        } catch(e:Exception) {
+            // A newer authoritative result must never leave an older positive proof.
+            f.delete()
+        }
+    }
+    fun evidence(day:String,items:List<Reference.Item>):Map<Reference.Key,Reference.Receipt> = runCatching {
+        val raw=JSONObject(evidenceFile(day).readFully().toString(Charsets.UTF_8))
+        require(raw.getInt("protocol")==1 && raw.getString("recipient")==book && raw.getString("day")==day)
+        val rows=raw.getJSONArray("rows").objects()
+        val grouped=rows.groupBy { Reference.Key(it.getString("source"),it.getString("record_sync_id")) }
+        items.mapNotNull { item ->
+            grouped[item.key]?.singleOrNull()?.let { Reference.decodeEvidence(it,item,day) }?.let { item.key to it }
+        }.toMap()
+    }.getOrDefault(emptyMap())
     fun removeOwn(day:String) { ownFile(day).delete() }
     fun clear() { dir.deleteRecursively() }
     fun prune(active: Map<String, Long>) {
@@ -299,6 +326,11 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             }
         }
         if(needsSync && stillSignedIn())nativeAccess.scheduleReadback()
+        if(stillSignedIn())confirmed else emptySet()
+    }
+    fun confirmCachedNative(day:String,items:List<Reference.Item>):Set<Reference.Key> = synchronized(cache.lock) {
+        if(!stillSignedIn() || items.isEmpty())return@synchronized emptySet()
+        val confirmed=cache.evidence(day,items).filterValues { nativeAccess.cachedConfirmed(day,it) }.keys
         if(stillSignedIn())confirmed else emptySet()
     }
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
@@ -500,8 +532,11 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             }
         } else null
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
-        if(mappingEnabled && current && !stale && (references!=null || rows.isEmpty()))
+        if(mappingEnabled && current && !stale && (references!=null || rows.all { it.rows.isEmpty() })) {
+            // Only a complete live status refresh may replace the daily evidence.
+            cache.storeEvidence(day,references)
             wakeForSourceChanges(day,rows,references)
+        }
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
@@ -641,13 +676,16 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         var nightTarget by remember { mutableStateOf<NightOption?>(null) }
         // Revalidate against the current native ledger whenever the ordinary
         // sync/data refresh changes. Clear the prior result immediately on key change.
-        var localConfirmed by remember(client,display.referenceReport,display.online,display.stale,nativeVersion) {
+        val visibleReferenceItems=display.referenceItems()
+        var localConfirmed by remember(client,display.referenceReport,display.online,display.stale,nativeVersion,visibleReferenceItems) {
             mutableStateOf<Set<Reference.Key>>(emptySet())
         }
-        LaunchedEffect(client,display.referenceReport,display.online,display.stale,nativeVersion) {
-            if(display.online && !display.stale) {
-                val report=display.referenceReport
-                localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report) }
+        LaunchedEffect(client,display.referenceReport,display.online,display.stale,nativeVersion,visibleReferenceItems) {
+            val report=display.referenceReport
+            localConfirmed=withContext(Dispatchers.IO) {
+                if(display.online && !display.stale && report!=null && selectedDay==BusinessDayClock.currentDay())
+                    client.confirmNative(selectedDay,report)
+                else client.confirmCachedNative(selectedDay,visibleReferenceItems)
             }
         }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
@@ -900,7 +938,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val notReferenced=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                         .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
                     val referenced=referenceItems.filter { it.key in localConfirmed }
-                        .mapNotNull { display.referenceStatus(it)?.receipt?.amount }
+                        .map { it.amount }
                         .fold(BigDecimal.ZERO) { a,v -> a+v }
                     val review=total-notReferenced-referenced
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -953,7 +991,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             val permittedMode=canEdit || historicalNight!=null
                             val item=referenceItem(s,sale)
                             val status=display.referenceStatus(item)
-                            val confirmed=item.key in localConfirmed && status?.state=="SERVER_COMMITTED"
+                            val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
                             SharedBusinessRecordCard(sale, display.stale || !display.online, editing, confirmed) {
                                 error = ""
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
