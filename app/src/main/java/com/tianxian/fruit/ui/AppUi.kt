@@ -11971,7 +11971,7 @@ private fun SessionScreen(
         if (referenceBusy) return false
         val shareWrite=existingShareOverride?.let { enabled ->
             val id=editingRecordId
-            val action=if(id!=null && editingRecordDate==date) resolveExistingShare(id,enabled) else null
+            val action=if(id!=null && editingRecordDate==date && sharedSessionKey!=null && referenceScopeValid()) resolveExistingShare(id,enabled) else null
             if(action==null) {
                 message="共享状态已变化，请重新打开营业记录核对";isError=true;return false
             }
@@ -12379,10 +12379,10 @@ private fun SessionScreen(
         val initial=ownInitialShares[id]
         if(initial!=null) {
             val sessionKey=sharedSessionKey ?: return@resolve null
-            return@resolve { db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sessionKey,enabled) }
+            return@resolve { referenceScopeValid() && db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sessionKey,enabled) }
         }
         val sid=ownVisibilityIds[id] ?: return@resolve null
-        return@resolve { sharedBusinessSection.onRecordShare(sid,enabled) }
+        return@resolve { referenceScopeValid() && sharedBusinessSection.onRecordShare(sid,enabled) }
     }
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
@@ -12679,6 +12679,10 @@ private fun SessionScreen(
                 ) {
                     Text("＋ 新增营业记录")
                 }
+                // A business save may have succeeded while the independent share
+                // operation was not accepted. Keep that failure visible after collapse.
+                if(isError && message.isNotBlank()) Text(message,
+                    color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
             }
         } else {
 
