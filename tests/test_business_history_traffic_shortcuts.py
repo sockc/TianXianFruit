@@ -31,7 +31,9 @@ class BusinessHistoryTrafficShortcutsTest(unittest.TestCase):
         self.assertIn('"客流 ›"', self.history_section)
         self.assertIn('trafficPreviewRecord = record', self.history_section)
         self.assertIn('if (canViewCustomerAnalysis)', self.history_section)
-        self.assertIn('"营业额 ${money(record.revenue)}"', self.history_section)
+        self.assertIn('money(record.revenue),', self.history_section)
+        self.assertNotIn('"营业额 ${money(record.revenue)}"', self.history_section)
+        self.assertIn('compactBusinessReceiptSummary(record)', self.history_section)
 
 
 if __name__ == "__main__":
