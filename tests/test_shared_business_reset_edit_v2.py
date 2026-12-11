@@ -27,10 +27,16 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("sharedBusinessTokenDeviceId(actual) != device",helper)
         self.assertNotIn("ledgerManager.deviceId",helper)
         self.assertIn('optString("did")',identity)
-        self.assertEqual(4,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        # RC2 adds a read-only history status lookup, with the same registered device identity.
+        self.assertEqual(5,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        history=UI.split("private fun readHistoryReferences(",1)[1].split("fun manualReferences(",1)[0]
+        self.assertIn("Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)",history)
+        self.assertIn('cloud.sharedBusinessResetRequest(session,"POST","/reference-history-status",body)',history)
+        self.assertIn("!it.manual && !it.auto",history)
+        self.assertNotIn("nativeAccess.submit(",history)
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
