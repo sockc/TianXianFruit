@@ -246,7 +246,9 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("local_business_initial_share_review_v107",store)
         self.assertIn("请确认实际共享状态",page)
         self.assertIn("sharedBusinessSection.visibilityOnline,onClick=",page)
-        self.assertIn("display.snapshots.filter { snapshotFresh(it,900) }",UI)
+        self.assertNotIn("display.snapshots.filter { snapshotFresh(it,900) }",UI)
+        self.assertIn("!sharedBusinessSessionUnexpired(activeSession)",UI)
+        self.assertIn("stale=true,online=false,ownVisibility=null",UI)
 
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
