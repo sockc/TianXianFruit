@@ -28,7 +28,7 @@ class HistoricalReferenceEvidenceTest(unittest.TestCase):
     def test_only_complete_fresh_status_overwrites_evidence(self):
         self.assertIn('if(mappingEnabled && current && !stale && (references!=null || rows.all { it.rows.isEmpty() }))',UI)
         self.assertEqual(UI.count('cache.storeEvidence(day,references)'),1)
-        self.assertIn('else client.confirmCachedNative(selectedDay,visibleReferenceItems)',UI)
+        self.assertIn('else client.confirmCachedNative(selectedDay,proofInputs.items)',UI)
         self.assertIn('if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)',UI)
 
 if __name__ == "__main__":
