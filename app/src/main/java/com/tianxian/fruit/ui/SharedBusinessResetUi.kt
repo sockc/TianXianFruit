@@ -415,16 +415,16 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         var referenceIssue=""
         val references=if(mappingEnabled && current && !stale && rows.any { it.rows.isNotEmpty() }) {
             if(android.os.SystemClock.elapsedRealtime()<referenceUnavailableUntil) {
-                referenceIssue="当前服务器尚未开放手动引用及逐笔核对"
+                referenceIssue="当前服务器尚未开放手动计入及逐笔核对"
                 null
             } else try { readReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } }) }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) {
                 referenceIssue=if(e is CloudApiException && e.statusCode in setOf(404,405))
-                    "当前服务器尚未开放手动引用及逐笔核对".also {
+                    "当前服务器尚未开放手动计入及逐笔核对".also {
                         referenceUnavailableUntil=android.os.SystemClock.elapsedRealtime()+600_000L
                     }
-                    else "引用状态未确认，请联网刷新核对"
+                    else "计入状态未确认，请联网刷新核对"
                 null
             }
         } else null
@@ -657,12 +657,12 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     val held=result.size-committed
                     referenceFailed=referenceFailed+result.filter { it.state=="HELD" }.associateBy { it.item.key }
                     referenceNote=if(held>0)
-                        "服务器确认 $committed 笔；$held 笔引用失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
+                        "服务器确认 $committed 笔；$held 笔计入失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
                         else ""
                     display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                 } catch(e:CancellationException) { throw e }
                 catch(e:Exception) {
-                    referenceNote="引用结果未确认，请刷新核对后重试；不会按共享卡片金额重复入账"
+                    referenceNote="计入结果未确认，请刷新核对后重试；不会按共享卡片金额重复入账"
                     throw e
                 } finally { referenceRunning=emptySet() }
             }
