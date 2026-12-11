@@ -152,10 +152,11 @@ class SharedEditTest(unittest.TestCase):
     def test_owner_visibility_and_history_never_enter_ledger(self):
         page=(B/"ui/AppUi.kt").read_text()
         self.assertIn('db.businessVisibilitySyncId(it.id,it.date)',page)
-        self.assertIn('return pending?.enabled ?: visibility.enabled',page)
+        self.assertIn('return pending?.takeIf { it.error.isEmpty() }?.enabled ?: visibility.enabled',page)
+        self.assertIn('currentBusinessFingerprint(ignoreExistingShare=true)==businessBaselineFingerprint',page)
+        self.assertIn('return "\\n"+collectors.joinToString',page)
         self.assertIn('if(shareValue(record.id)==true) BusinessShareStatusIcon(BrandGreen)',page)
         self.assertIn('BusinessRecordVisibilityToggle(existingShareOverride ?: editShareValue ?: false',page)
-        self.assertIn('currentBusinessFingerprint(ignoreExistingShare=true)==businessBaselineFingerprint',page)
         self.assertIn('existingShareOverride=null',page)
         self.assertIn('compactBusinessReceiptSummary(record)',page)
         self.assertIn('"/visibility-default"',UI)
