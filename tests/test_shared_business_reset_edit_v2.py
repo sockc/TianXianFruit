@@ -46,7 +46,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("if (isCurrent || display.historyEnabled) display.snapshots.forEach",UI)
         self.assertIn('!o.getBoolean("settlement_eligible")',UI)
         self.assertIn('!r.getBoolean("settlement_eligible")',UI)
-        self.assertIn('val confirmed=item.key in localConfirmed && status?.state=="SERVER_COMMITTED"',UI)
+        self.assertIn('val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")',UI)
         self.assertIn('if(isCurrent && !confirmed)',UI)
         self.assertIn('BusinessRecordVisibilityToggle(includeConfirmed,false,pendingLabel="计入",onChange={})',EDIT)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
