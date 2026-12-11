@@ -253,6 +253,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private var deltaEnabled=false
     private var initialEnabled=false
     private var referenceUnavailableUntil=0L
+    private var historyReferenceUnavailableUntil=0L
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
     private fun mappings(g:Grant,day:String):Mapping.State {
@@ -275,6 +276,18 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         }
         require(stillSignedIn() && reports.all { it.manual==reports.first().manual && it.auto==reports.first().auto })
         return Reference.Report(reports.first().manual,reports.first().auto,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
+    }
+    private fun readHistoryReferences(day:String,items:List<Reference.Item>):Reference.Report? {
+        if(items.isEmpty())return null
+        require(day<BusinessDayClock.currentDay() && stillSignedIn())
+        val reports=items.chunked(100).map { batch ->
+            val body=Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)
+            Reference.parse(cloud.sharedBusinessResetRequest(session,"POST","/reference-history-status",body),book,day,batch)
+        }
+        // Historical endpoint is evidence only; reject any advertised write capability.
+        require(stillSignedIn() && reports.all { !it.manual && !it.auto &&
+            it.rows.values.all { row -> row.state in setOf("SERVER_COMMITTED","HELD") } })
+        return Reference.Report(false,false,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
     }
     fun manualReferences(day:String,items:List<Reference.Item>):List<Reference.Status> = synchronized(cache.lock) {
         require(stillSignedIn() && day==BusinessDayClock.currentDay())
@@ -532,6 +545,22 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             }
         } else null
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
+        // V110 historical proof is optional on V109; keep verified local evidence
+        // for previously confirmed sales when the endpoint is unavailable.
+        val historyReferences=if(history && mappingEnabled && !current && day<serverDay && !stale &&
+            rows.any { it.rows.isNotEmpty() } && android.os.SystemClock.elapsedRealtime()>=historyReferenceUnavailableUntil) {
+            try {
+                readHistoryReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } })
+                    ?.also { cache.storeEvidence(day,it) }
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                if(e is CloudApiException && e.statusCode in setOf(404,405))
+                    historyReferenceUnavailableUntil=android.os.SystemClock.elapsedRealtime()+600_000L
+                else if(e is CloudApiException && e.statusCode in setOf(401,403,409,422)) cache.storeEvidence(day,null)
+                null
+            }
+        } else null
+        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
         if(mappingEnabled && current && !stale && (references!=null || rows.all { it.rows.isEmpty() })) {
             // Only a complete live status refresh may replace the daily evidence.
             cache.storeEvidence(day,references)
@@ -541,7 +570,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
             visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null,
-            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references,referenceIssue=referenceIssue,
+            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references ?: historyReferences,referenceIssue=referenceIssue,
             referenceAutoBlock=if(current && references!=null)nativeAccess.automaticBlock() else "")
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
