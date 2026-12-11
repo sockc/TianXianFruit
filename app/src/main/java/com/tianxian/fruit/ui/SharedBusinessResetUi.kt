@@ -1312,7 +1312,9 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
 
-                if(isCurrent && selectedAccount?.second!=null && selectedAccount.second==bookId) display.snapshots.filter { it.source==selectedAccount.first }.forEach { snap ->
+                if(selectedAccount!=null && selectedAccount.second==bookId) display.snapshots.filter { it.source==selectedAccount.first }.forEach { snap ->
+                    Text("共享小计 "+sharedMoney(snap.rows.fold(BigDecimal.ZERO) { a,row -> a+row.amount })+" · ${snap.rows.size}笔",
+                        fontWeight=FontWeight.SemiBold)
                     snap.rows.forEach { sale ->
                         val item=referenceItem(snap,sale)
                         val status=display.referenceStatus(item)
@@ -1335,8 +1337,14 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 }
                                 val reason=(failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty()
                                 if(reason.isNotBlank()) Text(reason,style=MaterialTheme.typography.labelSmall)
+                            } else {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                                    horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                                    Text(sale.place,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                                    if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)
+                                    Text(sharedMoney(sale.amount),color=SharedBlue)
+                                }
                             }
-
                     }
                 }
                 if(selectedAccount==null && display.referenceMappingEnabled && isCurrent && display.online) {
@@ -1363,25 +1371,25 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         if(pending!=null) Text(if(pending.error.isEmpty()) "待同步" else "需核对",style=MaterialTheme.typography.labelSmall)
                     }
                 }
-                Text("接收对方的营业", fontWeight = FontWeight.SemiBold)
+                if(selectedAccount==null || selectedAccount.second==bookId) Text("接收对方的营业", fontWeight = FontWeight.SemiBold)
                 incoming.filter { selectedAccount==null || selectedAccount==(it.source to it.recipient) }.forEach { g ->
                     if(selectedAccount==null) SharedManagementAccount(g.sourceName,g.state,g.editAllowed,SharedBlue,
                         enabled=!busy,onOpen={managementAccount=g.source to g.recipient})
                     else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(g.sourceName, modifier = Modifier.weight(1f))
                         if (g.state == "INVITED") {
-                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
-                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"DECLINE") }) { Text("拒绝") }
+                            TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
+                            TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"DECLINE") }) { Text("拒绝") }
                         } else {
                             Text(if (g.editAllowed) "可修改" else "仅查看", style = MaterialTheme.typography.labelSmall)
-                            TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
+                            TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
                         }
                     }
                     if(selectedAccount!=null && g.state=="ACTIVE" && display.referenceMappingEnabled) {
                         if(!isCurrent) Text("请切换当前营业日配置映射",style=MaterialTheme.typography.labelSmall)
                         else key(g.source,g.revision,display.serverDay) {
                             val mappingState=display.referenceMappings[g.source]
-                            SharedBusinessMappingV108Ui(mappingState,display.online && !busy && !gate.active) { row,target ->
+                            SharedBusinessMappingV108Ui(mappingState,display.online && !display.stale && !busy && !gate.active) { row,target ->
                                 if(mappingState!=null) perform {
                                     val saved=withContext(Dispatchers.IO) { client.saveMapping(g,mappingState,row,target) }
                                     display=display.copy(referenceMappings=display.referenceMappings+(g.source to saved))
@@ -1391,28 +1399,28 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         }
                     }
                 }
-                Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
+                if(selectedAccount==null || selectedAccount.first==bookId) Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
                 // Known outgoing relationships remain visible offline; invite targets
                 // are still populated exclusively by the online target endpoint.
                 val visibleTargets=(display.grants.filter { it.source==bookId && it.state in setOf("ACTIVE","INVITED") }
                     .map { Target(it.recipient,it.recipientName) } + targets).distinctBy { it.id }
                 visibleTargets.filter { selectedAccount==null || selectedAccount==(bookId to it.id) }.forEach { t ->
                     val g = display.grants.firstOrNull { it.source == bookId && it.recipient == t.id }
-                    if(selectedAccount==null && g?.state in setOf("ACTIVE","INVITED")) {
-                        SharedManagementAccount(t.label,g!!.state,g.editAllowed,Color(0xFF13A868),
+                    if(selectedAccount==null && g!=null && g.state in setOf("ACTIVE","INVITED")) {
+                        SharedManagementAccount(t.label,g.state,g.editAllowed,Color(0xFF13A868),
                             enabled=!busy,onOpen={managementAccount=bookId to t.id})
                     } else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(t.label, modifier = Modifier.weight(1f))
                         when (g?.state) {
-                            "ACTIVE", "INVITED" -> TextButton(enabled = display.online && !busy,
+                            "ACTIVE", "INVITED" -> TextButton(enabled = display.online && !display.stale && !busy,
                                 onClick = { change(bookId,t.id,g.revision,"REVOKE") }) { Text(if (g.state == "ACTIVE") "撤销" else "取消邀请") }
-                            else -> TextButton(enabled = display.online && !busy,
+                            else -> TextButton(enabled = display.online && !display.stale && !busy,
                                 onClick = { change(bookId,t.id,g?.revision ?: 0L,"INVITE") }) { Text("邀请") }
                         }
                     }
                     if (selectedAccount!=null && g?.state == "ACTIVE" && (display.editEnabled || !display.online)) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("允许对方修改我的营业", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = g.editAllowed, enabled = display.online && !busy, onCheckedChange = { allow ->
+                        Switch(checked = g.editAllowed, enabled = display.online && !display.stale && !busy, onCheckedChange = { allow ->
                             perform {
                                 withContext(Dispatchers.IO) { client.consent(g,allow) }
                                 display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
