@@ -21,11 +21,25 @@ class CollectorScopedMorning128Test(unittest.TestCase):
 
     def test_editor_reads_cross_stall_and_deletion_keeps_morning(self):
         self.assertIn("val amount=snapshot?.amount(channel)",EDITOR)
-        self.assertIn("remember(tick,date,partnerId,refreshVersion)",EDITOR)
+        self.assertIn("remember(bookId,tick,date,partnerId,refreshVersion)",EDITOR)
         deletion=EDITOR.split("fun clearForDeletedBusiness(",1)[1].split("fun findSnapshot(",1)[0]
         self.assertIn('putString("natural"',deletion)
         self.assertNotIn('putString("snapshots"',deletion)
         self.assertNotIn("clearedSnapshot(",deletion)
+
+    def test_channel_edit_rechecks_latest_collector_snapshot_under_lock(self):
+        save=EDITOR.split("fun saveChannel(",1)[1].split("fun saveSnapshot(",1)[0]
+        self.assertIn("synchronized(prefs)",save)
+        self.assertIn("val saved=snapshots()",save)
+        self.assertIn("OvernightReceiptPolicy.mergeChannelEdit",save)
+        self.assertIn("if(saveSnapshot(merged))",save)
+        self.assertIn("OvernightChannelSave.UNCHANGED",save)
+        self.assertIn("store.saveChannel(morning.toString()",EDITOR)
+        self.assertIn("baseline=amount",EDITOR)
+        self.assertIn('ZoneId.of("Asia/Shanghai")',EDITOR)
+        self.assertNotIn("store.saveSnapshot(updated)",EDITOR)
+        self.assertIn("actual!=expected && actual!=requested",POLICY)
+        self.assertIn("if(rows.size>1) return null",POLICY)
 
     def test_shared_collector_is_not_blocked_or_double_adjusted(self):
         self.assertIn("collectorOwnsAdjustment(partner)",UI)
