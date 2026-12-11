@@ -7,6 +7,9 @@ import java.time.LocalDate
 internal object SharedBusinessAdjacentNightV110 {
     const val PREVIEW = "/reference-adjacent-night-preview"
     const val COMMIT = "/reference-adjacent-night-commit"
+    fun isAdjacentDay(day: String, operating: String, calendar: String): Boolean = runCatching {
+        calendar == operating && LocalDate.parse(day).plusDays(1).toString() == operating
+    }.getOrDefault(false)
     private val channels = listOf("wechat", "alipay", "cash")
     private val digest = Regex("[0-9a-f]{64}")
     data class Day(val day: String, val record: String, val version: Long,

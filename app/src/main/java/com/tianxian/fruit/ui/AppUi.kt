@@ -76,6 +76,7 @@ import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
 import com.tianxian.fruit.sync.SharedBusinessOwnNightV108 as ReferenceOwnNight
+import com.tianxian.fruit.sync.SharedBusinessAdjacentNightV110 as ReferenceAdjacentNight
 import com.tianxian.fruit.sync.CustomerCloudBridge
 import com.tianxian.fruit.sync.CustomerCashConflictStore
 import com.tianxian.fruit.sync.WeatherAlert
@@ -11284,6 +11285,7 @@ private fun SessionScreen(
     var referenceBusy by remember(currentBook.id, date, sharedSessionKey) { mutableStateOf(false) }
     var referenceNightRecord by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<StoreDailyRecord?>(null) }
     var referenceNightProof by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<ReferenceOwnNight.Preview?>(null) }
+    var referenceAdjacentProof by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<ReferenceAdjacentNight.Preview?>(null) }
     var referenceNightInput by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf(listOf("","","")) }
     var referenceNightName by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
     var referenceNightError by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf("") }
@@ -11726,13 +11728,8 @@ private fun SessionScreen(
     }.getOrDefault(false)
 
     fun closeReferenceNight() {
-        referenceNightRecord=null;referenceNightProof=null
+        referenceNightRecord=null;referenceNightProof=null;referenceAdjacentProof=null
         referenceNightInput=listOf("","","");referenceNightError="";referenceNightName=""
-    }
-
-    fun requestReferenceNight(r:StoreDailyRecord) {
-        if(referenceBusy || !isReferenceRecord(r) || !referenceNightAllowed(r))return
-        closeReferenceNight();referenceNightRecord=r
     }
 
     fun selectReferenceNightPartner(r:StoreDailyRecord,partnerId:Long) {
@@ -11747,38 +11744,70 @@ private fun SessionScreen(
         referenceBusy=true;referenceNightError=""
         businessFormScrollScope.launch {
             try {
+                val adjacent=ReferenceAdjacentNight.isAdjacentDay(r.date,BusinessDayClock.currentDay(),
+                    LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString())
+                // After rollover the old single-day writer is never a fallback.
                 val p=withContext(Dispatchers.IO) {
-                    cloudSyncManager.previewReferenceNight(session,currentBook,db,r.date,sid,stable)
+                    if(adjacent) cloudSyncManager.previewReferenceAdjacentNight(session,currentBook,db,r.date,sid,stable)
+                    else cloudSyncManager.previewReferenceNight(session,currentBook,db,r.date,sid,stable)
                 }
                 if(!referenceScopeValid())return@launch
                 referenceNightName=db.getPartnerById(partnerId)?.name.orEmpty()
-                referenceNightProof=p;referenceNightInput=p.following.inputs()
+                when(p) {
+                    is ReferenceAdjacentNight.Preview -> {
+                        referenceAdjacentProof=p;referenceNightProof=null;referenceNightInput=p.following.inputs()
+                    }
+                    is ReferenceOwnNight.Preview -> {
+                        referenceNightProof=p;referenceAdjacentProof=null;referenceNightInput=p.following.inputs()
+                    }
+                    else -> error("凌晨凭据类型异常")
+                }
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){if(referenceScopeValid())referenceNightError=e.message?.take(180) ?: "凌晨原值未确认，不能修改"}
             finally {if(referenceScopeValid())referenceBusy=false}
         }
     }
 
+    fun requestReferenceNight(r:StoreDailyRecord) {
+        if(referenceBusy || !isReferenceRecord(r) || !referenceNightAllowed(r))return
+        closeReferenceNight();referenceNightRecord=r
+        val ids=r.receiptSplits.map { it.partnerId }.filter { it>0L }.distinct()
+        ids.singleOrNull()?.let { selectReferenceNightPartner(r,it) }
+    }
+
     fun saveReferenceNight() {
-        val proof=referenceNightProof ?: return
+        val proof=referenceNightProof
+        val adjacentProof=referenceAdjacentProof
+        if((proof==null)==(adjacentProof==null))return
         val session=cloudSyncManager.session() ?: return
         if(referenceBusy || !referenceScopeValid())return
+        val r=referenceNightRecord ?: return
+        val adjacentNow=ReferenceAdjacentNight.isAdjacentDay(r.date,BusinessDayClock.currentDay(),
+            LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString())
+        if(!referenceNightAllowed(r) || adjacentNow!=(adjacentProof!=null)) {
+            referenceNightProof=null;referenceAdjacentProof=null
+            referenceNightError="营业日已切换，请重新打开凌晨收款";return
+        }
         val value=runCatching { ReferenceOwnNight.inputs(referenceNightInput) }.getOrElse {
             referenceNightError="金额格式不正确，最多两位小数；留空表示未登记";return
         }
         referenceBusy=true;referenceNightError=""
         businessFormScrollScope.launch {
             try {
-                withContext(Dispatchers.IO) { cloudSyncManager.commitReferenceNight(session,currentBook,db,proof,value) }
+                withContext(Dispatchers.IO) {
+                    if(adjacentProof!=null) cloudSyncManager.commitReferenceAdjacentNight(session,currentBook,db,adjacentProof,value)
+                    else cloudSyncManager.commitReferenceNight(session,currentBook,db,checkNotNull(proof),value)
+                }
                 if(referenceScopeValid()) {
-                    closeReferenceNight();message="本人凌晨收款已确认保存，共享金额保持不变，原同步将更新合计"
+                    closeReferenceNight();message=if(adjacentProof!=null) "凌晨收款已保存，正在同步两日营业及相关共享营业"
+                        else "本人凌晨收款已确认保存，共享金额保持不变，原同步将更新合计"
                     isError=false;onChanged()
                 }
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){if(referenceScopeValid()) {
                 referenceNightError="保存未确认，请关闭并同步核对后再修改："+(e.message?.take(140) ?: "网络或版本异常")
                 // Do not automatically resend a potentially committed financial operation.
-                referenceNightProof=null
+                referenceNightProof=null;referenceAdjacentProof=null
             }}
             finally {if(referenceScopeValid())referenceBusy=false}
         }
@@ -13466,17 +13495,17 @@ private fun SessionScreen(
     }
 
     referenceNightRecord?.let { r ->
-        val proof=referenceNightProof
+        val ready=referenceNightProof!=null || referenceAdjacentProof!=null
         val ids=r.receiptSplits.map { it.partnerId }.filter { it>0L }.distinct()
         AlertDialog(
             onDismissRequest={ if(!referenceBusy)closeReferenceNight() },
             title={ Text("本人凌晨收款 · "+r.storeName) },
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("${LocalDate.parse(r.date).plusDays(1)} 凌晨，归属 ${r.date} 营业。只修改本人部分，共享金额保持不变。",
+                    Text("${LocalDate.parse(r.date).plusDays(1)} 凌晨，归属 ${r.date} 营业。系统自动核对并联动相关营业。",
                         style=MaterialTheme.typography.bodySmall)
-                    if(proof==null) {
-                        Text("选择本人收款人，服务器将核对原自然日凭据。",style=MaterialTheme.typography.bodySmall)
+                    if(!ready) {
+                        if(ids.size>1)Text("选择收款人",style=MaterialTheme.typography.bodySmall)
                         ids.forEach { id ->
                             db.getPartnerById(id)?.let { p ->
                                 TextButton(onClick={selectReferenceNightPartner(r,id)},enabled=!referenceBusy) { Text(p.name) }
@@ -13497,7 +13526,7 @@ private fun SessionScreen(
                     if(referenceNightError.isNotBlank())Text(referenceNightError,color=MaterialTheme.colorScheme.error)
                 }
             },
-            confirmButton={ if(proof!=null)TextButton(onClick={saveReferenceNight()},enabled=!referenceBusy){ Text("保存") } },
+            confirmButton={ if(ready)TextButton(onClick={saveReferenceNight()},enabled=!referenceBusy){ Text("保存") } },
             dismissButton={ TextButton(onClick={closeReferenceNight()},enabled=!referenceBusy){Text("关闭")} }
         )
     }

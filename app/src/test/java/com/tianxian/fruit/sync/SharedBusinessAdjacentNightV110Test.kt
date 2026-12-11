@@ -18,6 +18,12 @@ class SharedBusinessAdjacentNightV110Test {
         .put("adjacent_proof", "b".repeat(64)).put("morning_revision", 3)
         .put("following", value("20", "", "0").json())
         .put("days", JSONArray().put(row("2026-12-10", "left")).put(row("2026-12-11", "right")))
+    @Test fun rolloverRouting() {
+        assertTrue(SharedBusinessAdjacentNightV110.isAdjacentDay("2026-12-10", "2026-12-11", "2026-12-11"))
+        assertFalse(SharedBusinessAdjacentNightV110.isAdjacentDay("2026-12-10", "2026-12-10", "2026-12-11"))
+        assertFalse(SharedBusinessAdjacentNightV110.isAdjacentDay("2026-12-09", "2026-12-11", "2026-12-11"))
+        assertFalse(SharedBusinessAdjacentNightV110.isAdjacentDay("bad", "2026-12-11", "2026-12-11"))
+    }
     @Test fun exactWireAndConfirmation() {
         val p = SharedBusinessAdjacentNightV110.parse(response(), scope)
         assertEquals(listOf("20.00", "", "0.00"), p.following.inputs())
