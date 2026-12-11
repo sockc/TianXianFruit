@@ -166,6 +166,7 @@ class CloudSyncManager(
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     // In-memory negative capability cache; no independent job or recurring request.
     private val referenceDispatchCooldown = linkedMapOf<String, Long>()
+    private val referenceAutoNotesV109=java.util.concurrent.ConcurrentHashMap<String,String>()
     // Separate durable edit-protection metadata; no amount or settlement data.
     private val referenceEditorPrefs = appContext.getSharedPreferences("business_reference_edit_fence_v108", Context.MODE_PRIVATE)
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
@@ -177,6 +178,7 @@ class CloudSyncManager(
         sharedImportScheduled.clear()
         sharedImportReadbackLimiter.clear()
         referenceDispatchCooldown.clear()
+        referenceAutoNotesV109.clear()
     }
 
     private val autoRunning =
@@ -3491,6 +3493,23 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
+        // Expose local prerequisites separately from authoritative per-source
+        // status. Keep the established automatic safety admission unchanged.
+        val referenceAutoScope=sharedBusinessSessionKey(current)?.let { it+"\n"+book.id }
+        val referenceAutoBlock=when {
+            cloudBook.role!="OWNER" || cloudBook.id!=book.id -> "当前账号不是接收账本所有者"
+            sharedCollisionDeferred -> "关联共享采购冲突待核对"
+            conflictCount>0 || db.getManualSyncConflictCount()>0 -> "本机同步冲突待处理"
+            blockedTables.isNotEmpty() -> "部分业务表同步待完成"
+            storeDailyBackfill.unresolved>0 -> "历史营业回填待完成"
+            db.getPendingSyncChangeCount()>0 -> "本机待上传数据尚未同步"
+            !customerSyncConfirmed -> "客流同步未完成，自动引用暂缓"
+            else -> ""
+        }
+        if(scheduleSharedImport && referenceAutoScope!=null) {
+            if(referenceAutoNotesV109.size>=128)referenceAutoNotesV109.clear()
+            referenceAutoNotesV109[referenceAutoScope]=referenceAutoBlock
+        }
         // V108: one server-side reconciliation wakeup within the existing ordinary
         // sync, after local uploads, ordinary downloads and customer sync succeeded.
         // Nothing is calculated or inserted into the local ledger by this request.
@@ -3500,6 +3519,7 @@ class CloudSyncManager(
             db.getPendingSyncChangeCount() == 0 && db.getManualSyncConflictCount() == 0) {
             try {
                 val report = dispatchBusinessReferenceV108(current, cloudBook.id)
+                if(report==null && referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]="自动引用接口暂不可用或正在退避"
                 if (report != null) {
                     val changed = report.getInt("changed_count")
                     val held = report.getInt("held_source_count") + report.getInt("held_target_count")
@@ -3520,6 +3540,7 @@ class CloudSyncManager(
                 }
             } catch (e: Exception) {
                 referenceCopyNote = "共享营业引用未确认，下次正常同步重新核对"
+                if(referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]=referenceCopyNote
                 db.setLastCloudSync(db.getLastCloudSyncAt(), referenceCopyNote)
                 android.util.Log.w("TianXianSync", "V108 reference reconciliation/readback incomplete", e)
             }
@@ -3546,6 +3567,74 @@ class CloudSyncManager(
                 else changedTables.toSet()
         )
     }
+
+    // UI receives only a narrow read/submit facade. No shared display cache may
+    // write the native ledger. Ordinary push/pull remains the sole local writer.
+    internal fun referenceNativeAccess(expected:CloudSession,book:LedgerBook,db:AppDatabase):SharedBusinessReferenceV109.NativeAccess =
+        object:SharedBusinessReferenceV109.NativeAccess {
+            override fun submit(body:JSONObject)=submitReferenceManualV109(expected,book,db,body)
+            override fun confirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
+                confirmReferenceLocalV109(expected,book,db,day,receipt)
+            override fun scheduleReadback()=scheduleReferenceReadbackV109(expected,book,db)
+            override fun automaticBlock():String = if(referenceScopeMatchesV109(expected,book,db))
+                referenceAutoNotesV109[sharedBusinessSessionKey(expected)+"\n"+book.id].orEmpty() else "账本身份待核对"
+        }
+
+    private fun referenceScopeMatchesV109(expected:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        val live=session() ?: return false
+        val actual=ledgerManager.getBook(book.id) ?: return false
+        return !closed && sharedBusinessSessionKey(live)!=null &&
+            sharedBusinessSessionKey(live)==sharedBusinessSessionKey(expected) &&
+            sharedBusinessSessionUnexpired(live) && book.permission=="OWNER" &&
+            actual.permission=="OWNER" && actual.cloudEnabled && actual.cloudBookId==book.id &&
+            book.cloudEnabled && book.cloudBookId==book.id && db.ledgerId==book.id
+    }
+
+    private fun scheduleReferenceReadbackV109(expected:CloudSession,book:LedgerBook,db:AppDatabase) {
+        if(!referenceScopeMatchesV109(expected,book,db))return
+        val current=session() ?: return
+        val actual=ledgerManager.getBook(book.id) ?: return
+        val key=AutoSyncBookKey(current.baseUrl,current.username,book.id)
+        synchronized(autoQueueLock) {
+            if(closed || sharedBusinessSessionKey(session() ?: return)!=sharedBusinessSessionKey(expected))return
+            autoQueue.offer(key,actual,android.os.SystemClock.elapsedRealtime(),purchasePriority=false)
+            startAutoWorkerLocked()
+        }
+    }
+
+    @Synchronized
+    private fun submitReferenceManualV109(expected:CloudSession,book:LedgerBook,db:AppDatabase,body:JSONObject):JSONObject {
+        check(referenceScopeMatchesV109(expected,book,db) &&
+            body.getString("recipient")==book.id && body.getString("day")==com.tianxian.fruit.ui.BusinessDayClock.currentDay() &&
+            body.getString("device_id")==sharedBusinessResetDeviceId(expected)) {"账本、设备或营业日已变化"}
+        try {
+            // Same monitor as the ordinary sync. Never use a cached admission.
+            check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {
+                "本机存在未上传数据或同步冲突，已请求原同步，请处理后重新引用"
+            }
+            check(referenceScopeMatchesV109(expected,book,db)) {"账号已切换"}
+            return sharedBusinessResetRequest(expected,"POST","/reference-manual",body)
+        } finally {
+            // Also recover a possible committed response lost to a timeout.
+            // No automatic replay of the mutation; refresh authoritative status.
+            scheduleReferenceReadbackV109(expected,book,db)
+        }
+    }
+
+    @Synchronized
+    private fun confirmReferenceLocalV109(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,receipt:SharedBusinessReferenceV109.Receipt):Boolean = runCatching {
+        check(referenceScopeMatchesV109(expected,book,db))
+        check(day==com.tianxian.fruit.ui.BusinessDayClock.currentDay())
+        check(referenceOwnEditProtected(book.id,receipt.target))
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0)
+        check(SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        // Recheck the native row and queue after reading; never certify a new local edit.
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+            SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        check(referenceScopeMatchesV109(expected,book,db))
+        true
+    }.getOrDefault(false)
 
     private fun referenceFenceKey(bookId:String)="records:"+bookId
 
@@ -4896,9 +4985,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")

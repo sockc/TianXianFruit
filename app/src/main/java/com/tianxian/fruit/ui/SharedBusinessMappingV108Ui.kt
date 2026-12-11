@@ -11,8 +11,8 @@ import com.tianxian.fruit.sync.SharedBusinessMappingV108 as Mapping
 /** Existing management dialog only; no card-level import or new posting switch. */
 @Composable
 internal fun SharedBusinessMappingV108Ui(state:Mapping.State?,enabled:Boolean,
-    onSave:(Mapping.Row,Mapping.Target)->Unit) {
-    var expanded by remember { mutableStateOf(false) }
+    initiallyExpanded:Boolean=false, onSave:(Mapping.Row,Mapping.Target)->Unit) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     if(state==null) {
         Text("位置及收款人映射待核对",style=MaterialTheme.typography.labelSmall)
         return

@@ -27,10 +27,10 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("sharedBusinessTokenDeviceId(actual) != device",helper)
         self.assertNotIn("ledgerManager.deviceId",helper)
         self.assertIn('optString("did")',identity)
-        self.assertEqual(2,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        self.assertEqual(4,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
@@ -42,7 +42,8 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('if(history) Visibility.mayPull(d,serverDay',UI)
         self.assertIn('else current && d==day',UI)
         self.assertIn("if (isCurrent || display.historyEnabled) display.snapshots.forEach",UI)
-        self.assertIn("共享记录不参与本人营业、统计或结算",UI)
+        self.assertIn("经引用事务写入原营业且完成本机核对后",UI)
+        self.assertIn("未引用仅展示",UI)
         self.assertEqual(1,page.count("item { renderSharedBusiness() }"))
         self.assertLess(page.index("item { renderSharedBusiness() }"),page.index("val showBusinessEntryForm ="))
         for field in ("wechat_income","alipay_income","cash_income","expense","actual_start_time","actual_end_time"):
