@@ -420,7 +420,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val verified=checkedGrantCache(response,book)
             grants=verified.grants
             serverDay=verified.serverDay
-            clock0500=response.optString("day_clock")=="0500"
+            clock0500 = response.optString("day_clock") == "0500"
         } catch (e: Exception) {
             lastOwn=null
             return cached(day).copy(issue="服务器共享响应异常，保留上次核对记录")
