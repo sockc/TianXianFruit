@@ -3575,10 +3575,37 @@ class CloudSyncManager(
             override fun submit(body:JSONObject)=submitReferenceManualV109(expected,book,db,body)
             override fun confirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
                 confirmReferenceLocalV109(expected,book,db,day,receipt)
+            override fun cachedConfirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
+                confirmCachedReferenceV129(expected,book,db,day,receipt)
             override fun scheduleReadback()=scheduleReferenceReadbackV109(expected,book,db)
             override fun automaticBlock():String = if(referenceScopeMatchesV109(expected,book,db))
                 referenceAutoNotesV109[sharedBusinessSessionKey(expected)+"\n"+book.id].orEmpty() else "账本身份待核对"
         }
+
+    // Read-only cache scope does not grant network mutation authority.
+    private fun cachedReferenceScopeV129(expected:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
+        val live=session() ?: return false
+        val actual=ledgerManager.getBook(book.id) ?: return false
+        return !closed && sharedBusinessSessionKey(live)!=null &&
+            sharedBusinessSessionKey(live)==sharedBusinessSessionKey(expected) &&
+            book.permission=="OWNER" && actual.permission=="OWNER" &&
+            actual.cloudEnabled && actual.cloudBookId==book.id &&
+            book.cloudEnabled && book.cloudBookId==book.id && db.ledgerId==book.id
+    }
+
+    @Synchronized
+    private fun confirmCachedReferenceV129(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,receipt:SharedBusinessReferenceV109.Receipt):Boolean = runCatching {
+        check(cachedReferenceScopeV129(expected,book,db))
+        check(java.time.LocalDate.parse(day).toString()==day && day<=com.tianxian.fruit.ui.BusinessDayClock.currentDay())
+        check(referenceOwnEditProtected(book.id,receipt.target))
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0)
+        check(SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+            SharedBusinessReferenceV109.matchesLocal(day,receipt,db.getSyncPayload("store_daily_record",receipt.target)))
+        check(cachedReferenceScopeV129(expected,book,db))
+        true
+    }.getOrDefault(false)
 
     private fun referenceScopeMatchesV109(expected:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
         val live=session() ?: return false
