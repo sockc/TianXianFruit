@@ -835,10 +835,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
-                            Text("已引用 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
+                            Text("已计入 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
                         }
                         Column(Modifier.weight(1f)) {
-                            Text("未引用 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
+                            Text("未计入 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
                             Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -942,7 +942,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                             onRefresh={ if(gate.overnightOnly) historicalNight?.let { refreshNight(it) }
                                                 else if(g != null && canEdit) refreshEditor(g,sale) },
                                             onClose={gate.close();error=""},
-                                            onSave=::saveEdit)
+                                            onSave=::saveEdit,showIncludeControl=true,includeConfirmed=confirmed)
                                     }
                                 }
                             }
@@ -1013,6 +1013,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     Text("日期：$selectedDay")
                     Text("位置：${current.place}")
                     Text("营业额：${current.amount.stripTrailingZeros().toPlainString()}")
+                    val start=current.details.optString("actual_start_time")
+                    val end=current.details.optString("actual_end_time")
+                    if(start.isNotBlank() && end.isNotBlank()) Text("营业时间：$start–$end")
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     listOf("wechat_income" to "微信", "alipay_income" to "支付宝", "cash_income" to "现金", "expense" to "开销")
                         .forEach { (k, name) -> if (current.details.has(k) && !current.details.isNull(k))
