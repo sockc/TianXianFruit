@@ -1754,7 +1754,7 @@ private fun BusinessDateHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 4.dp),
+            .padding(top = if(pageTitle=="营业") 1.dp else 4.dp, bottom = if(pageTitle=="营业") 1.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -12139,7 +12139,7 @@ private fun SessionScreen(
             initialShareOverride?.let { BusinessInitialShareChoice(currentBook.id,sharedSessionKey,date,it) } ?: confirmedInitialShare
         } else null
         if(initialShareOverride!=null && initialChoice==null) {
-            message="原营业身份已存在或共享权限变化，请取消初始共享设置后保存，再从营业记录设置共享"
+            message="原营业身份已存在或共享权限变化，请恢复默认共享设置后保存，再打开原营业编辑器设置共享"
             isError=true
             return false
         }
@@ -12359,7 +12359,7 @@ private fun SessionScreen(
         val sid=ownVisibilityIds[recordId] ?: return null
         val visibility=ownerShareState?.records?.firstOrNull { it.recordId==sid } ?: return null
         val pending=sharedBusinessSection.visibilityIntents.firstOrNull { it.record==sid && it.day==date }
-        return pending?.enabled ?: visibility.enabled
+        return pending?.takeIf { it.error.isEmpty() }?.enabled ?: visibility.enabled
     }
     fun canChangeShare(recordId:Long):Boolean {
         val initial=ownInitialShares[recordId]
@@ -12624,12 +12624,7 @@ private fun SessionScreen(
                         Text(
                             "微信 ${money(record.wechatIncome)}   " +
                                 "支付宝 ${money(record.alipayIncome)}   " +
-                                "现金 ${money(record.cashIncome)}" +
-                                if (receiptSummary.isNotBlank()) {
-                                    "   ·   $receiptSummary"
-                                } else {
-                                    ""
-                                },
+                                "现金 ${money(record.cashIncome)}" + receiptSummary,
                             style =
                                 MaterialTheme
                                     .typography
@@ -13259,12 +13254,7 @@ private fun SessionScreen(
                             Text(
                                 "微信 ${money(record.wechatIncome)}   " +
                                     "支付宝 ${money(record.alipayIncome)}   " +
-                                    "现金 ${money(record.cashIncome)}" +
-                                    if (receiptSummary.isNotBlank()) {
-                                        "   ·   $receiptSummary"
-                                    } else {
-                                        ""
-                                    },
+                                    "现金 ${money(record.cashIncome)}" + receiptSummary,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.Gray
                             )
@@ -13550,10 +13540,16 @@ private fun compactBusinessReceiptSummary(record:StoreDailyRecord):String {
         Triple(record.alipayCollectorId,record.alipayCollectorName,record.alipayIncome),
         Triple(record.cashCollectorId,record.cashCollectorName,record.cashIncome)
     ).filter { it.third>0.005 }
-    val collectors=rows.filter { it.second.isNotBlank() && it.second!="未指定" }
-        .groupBy { if(it.first>0L) "id:${it.first}" else "name:${it.second}" }.values
-    return if(collectors.size==1) collectors.single().first().second
-        else collectors.joinToString(" · ") { group -> "${group.first().second} ${money(group.sumOf { it.third })}" }
+    val collectors=rows.filter { it.third>0.005 || it.second=="多人收款明细未同步" }
+        .groupBy { if(it.first>0L) "id:${it.first}" else "name:${it.second.ifBlank { "未指定" }}" }.values
+    if(collectors.isEmpty()) return ""
+    if(collectors.size==1) {
+        val name=collectors.single().first().second
+        return if(name.isBlank() || name=="未指定") "" else "   ·   $name"
+    }
+    return "\n"+collectors.joinToString(" · ") { group ->
+        "${group.first().second.ifBlank { "未指定" }} ${money(group.sumOf { it.third })}"
+    }
 }
 
 @Composable
