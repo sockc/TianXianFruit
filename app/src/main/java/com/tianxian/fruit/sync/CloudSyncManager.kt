@@ -166,6 +166,7 @@ class CloudSyncManager(
     private val sharedImportReadbackLimiter = SharedImportReadbackLimiter()
     // In-memory negative capability cache; no independent job or recurring request.
     private val referenceDispatchCooldown = linkedMapOf<String, Long>()
+    private val referenceAutoNotesV109=java.util.concurrent.ConcurrentHashMap<String,String>()
     // Separate durable edit-protection metadata; no amount or settlement data.
     private val referenceEditorPrefs = appContext.getSharedPreferences("business_reference_edit_fence_v108", Context.MODE_PRIVATE)
     private fun importRecoveryScope(current: CloudSession, bookId: String) =
@@ -177,6 +178,7 @@ class CloudSyncManager(
         sharedImportScheduled.clear()
         sharedImportReadbackLimiter.clear()
         referenceDispatchCooldown.clear()
+        referenceAutoNotesV109.clear()
     }
 
     private val autoRunning =
@@ -3491,6 +3493,23 @@ class CloudSyncManager(
                     "Customer sync failed; ledgerMs=$ledgerElapsedMs", customer.exceptionOrNull())
             }
         }
+        // Expose local prerequisites separately from authoritative per-source
+        // status. Keep the established automatic safety admission unchanged.
+        val referenceAutoScope=sharedBusinessSessionKey(current)?.let { it+"\n"+book.id }
+        val referenceAutoBlock=when {
+            cloudBook.role!="OWNER" || cloudBook.id!=book.id -> "当前账号不是接收账本所有者"
+            sharedCollisionDeferred -> "关联共享采购冲突待核对"
+            conflictCount>0 || db.getManualSyncConflictCount()>0 -> "本机同步冲突待处理"
+            blockedTables.isNotEmpty() -> "部分业务表同步待完成"
+            storeDailyBackfill.unresolved>0 -> "历史营业回填待完成"
+            db.getPendingSyncChangeCount()>0 -> "本机待上传数据尚未同步"
+            !customerSyncConfirmed -> "客流同步未完成，自动引用暂缓"
+            else -> ""
+        }
+        if(scheduleSharedImport && referenceAutoScope!=null) {
+            if(referenceAutoNotesV109.size>=128)referenceAutoNotesV109.clear()
+            referenceAutoNotesV109[referenceAutoScope]=referenceAutoBlock
+        }
         // V108: one server-side reconciliation wakeup within the existing ordinary
         // sync, after local uploads, ordinary downloads and customer sync succeeded.
         // Nothing is calculated or inserted into the local ledger by this request.
@@ -3500,6 +3519,7 @@ class CloudSyncManager(
             db.getPendingSyncChangeCount() == 0 && db.getManualSyncConflictCount() == 0) {
             try {
                 val report = dispatchBusinessReferenceV108(current, cloudBook.id)
+                if(report==null && referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]="自动引用接口暂不可用或正在退避"
                 if (report != null) {
                     val changed = report.getInt("changed_count")
                     val held = report.getInt("held_source_count") + report.getInt("held_target_count")
@@ -3520,6 +3540,7 @@ class CloudSyncManager(
                 }
             } catch (e: Exception) {
                 referenceCopyNote = "共享营业引用未确认，下次正常同步重新核对"
+                if(referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]=referenceCopyNote
                 db.setLastCloudSync(db.getLastCloudSyncAt(), referenceCopyNote)
                 android.util.Log.w("TianXianSync", "V108 reference reconciliation/readback incomplete", e)
             }
@@ -3555,6 +3576,8 @@ class CloudSyncManager(
             override fun confirmed(day:String,receipt:SharedBusinessReferenceV109.Receipt)=
                 confirmReferenceLocalV109(expected,book,db,day,receipt)
             override fun scheduleReadback()=scheduleReferenceReadbackV109(expected,book,db)
+            override fun automaticBlock():String = if(referenceScopeMatchesV109(expected,book,db))
+                referenceAutoNotesV109[sharedBusinessSessionKey(expected)+"\n"+book.id].orEmpty() else "账本身份待核对"
         }
 
     private fun referenceScopeMatchesV109(expected:CloudSession,book:LedgerBook,db:AppDatabase):Boolean {
