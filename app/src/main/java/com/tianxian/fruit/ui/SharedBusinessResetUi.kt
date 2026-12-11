@@ -29,6 +29,7 @@ import com.tianxian.fruit.sync.SharedBusinessResetPolicy as Policy
 import com.tianxian.fruit.sync.SharedBusinessVisibilityPolicy as Visibility
 import com.tianxian.fruit.sync.VisibilityIntent
 import com.tianxian.fruit.sync.SharedBusinessHistoryDelta
+import com.tianxian.fruit.sync.SharedBusinessMappingV108 as Mapping
 import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
@@ -59,7 +60,8 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val issue: String = "", val nightEnabled:Boolean=false, val historyEnabled:Boolean=false,
     val visibilityEnabled:Boolean=false, val ownVisibility:Visibility.OwnState?=null,
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="",
-    val initialVisibilityEnabled:Boolean=false)
+    val initialVisibilityEnabled:Boolean=false, val referenceMappingEnabled:Boolean=false,
+    val referenceMappings:Map<String,Mapping.State> = emptyMap())
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
@@ -165,6 +167,17 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
     private var initialEnabled=false
     private var clock0500 = false // set only after server acknowledges the requested protocol
     private fun get(path: String) = cloud.sharedBusinessResetRequest(session, "GET", path)
+    private fun mappings(g:Grant,day:String):Mapping.State {
+        require(g.recipient==book && g.state=="ACTIVE")
+        return Mapping.parse(get("/reference-mappings?source=${g.source}&recipient=$book&day=$day&grant_revision=${g.revision}"),
+            g.source,book,day,g.revision)
+    }
+    fun saveMapping(g:Grant,state:Mapping.State,row:Mapping.Row,target:Mapping.Target):Mapping.State = synchronized(cache.lock) {
+        require(stillSignedIn() && g.recipient==book && g.state=="ACTIVE" &&
+            state.source==g.source && state.recipient==book && state.grant==g.revision)
+        val raw=cloud.sharedBusinessResetRequest(session,"POST","/reference-mappings",Mapping.change(state,row,target))
+        Mapping.parse(raw,g.source,book,state.day,g.revision)
+    }
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
     private fun stillSignedIn() = cloud.session()?.let {
         sharedBusinessSessionKey(it) != null && sharedBusinessSessionKey(it) == sharedBusinessSessionKey(session)
@@ -310,10 +323,20 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 if(denied(e) || e is IllegalArgumentException || e is org.json.JSONException || (e is CloudApiException && e.statusCode in setOf(409,422,503))) cache.removeOwn(day)
                 null
             } else null
+        val mappingEnabled=history && response.optBoolean("reference_mapping_enabled",false)
+        // Use the existing refresh cycle; no independent polling or cache-based financial operation.
+        val mappingStates=mutableMapOf<String,Mapping.State>()
+        if(mappingEnabled && current) for(g in active.values.filter { authorized(it,serverDay) }) {
+            try { mappingStates[g.source]=mappings(g,serverDay) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* Unknown is not complete; management shows a retryable status. */ }
+        }
+        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
-            visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null)
+            visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null,
+            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates)
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
         require(state.book==book)
@@ -611,6 +634,14 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 if (!display.available && display.issue.isBlank()) Text("正在检查共享营业授权…", style = MaterialTheme.typography.labelSmall)
                 if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 if (journalError.isNotBlank()) Text(journalError, color = MaterialTheme.colorScheme.error)
+                if(display.referenceMappingEnabled && isCurrent && display.online) {
+                    val waiting=display.referenceMappings.values.sumOf { it.pending }
+                    val held=display.referenceMappings.values.sumOf { it.held }
+                    val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
+                    if(waiting>0 || held>0 || unchecked>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
+                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔"+if(unchecked>0) " · $unchecked 个来源待同步" else "")
+                    }
+                }
                 if(display.visibilityQueueError.isNotBlank()) Text(display.visibilityQueueError,color=MaterialTheme.colorScheme.error)
                 if(display.visibilityIntents.isNotEmpty()) {
                     val failed=display.visibilityIntents.count { it.error.isNotEmpty() }
@@ -813,6 +844,19 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         } else {
                             Text(if (g.editAllowed) "可修改" else "仅查看", style = MaterialTheme.typography.labelSmall)
                             TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
+                        }
+                    }
+                    if(g.state=="ACTIVE" && display.referenceMappingEnabled) {
+                        if(!isCurrent) Text("请切换当前营业日配置映射",style=MaterialTheme.typography.labelSmall)
+                        else key(g.source,g.revision,display.serverDay) {
+                            val mappingState=display.referenceMappings[g.source]
+                            SharedBusinessMappingV108Ui(mappingState,display.online && !busy && !gate.active) { row,target ->
+                                if(mappingState!=null) perform {
+                                    val saved=withContext(Dispatchers.IO) { client.saveMapping(g,mappingState,row,target) }
+                                    display=display.copy(referenceMappings=display.referenceMappings+(g.source to saved))
+                                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                                }
+                            }
                         }
                     }
                 }
