@@ -30,6 +30,7 @@ import com.tianxian.fruit.sync.SharedBusinessVisibilityPolicy as Visibility
 import com.tianxian.fruit.sync.VisibilityIntent
 import com.tianxian.fruit.sync.SharedBusinessHistoryDelta
 import com.tianxian.fruit.sync.SharedBusinessMappingV108 as Mapping
+import com.tianxian.fruit.sync.SharedBusinessReferenceV109 as Reference
 import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
@@ -61,7 +62,14 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val visibilityEnabled:Boolean=false, val ownVisibility:Visibility.OwnState?=null,
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="",
     val initialVisibilityEnabled:Boolean=false, val referenceMappingEnabled:Boolean=false,
-    val referenceMappings:Map<String,Mapping.State> = emptyMap())
+    val referenceMappings:Map<String,Mapping.State> = emptyMap(),
+    val referenceReport:Reference.Report?=null, val referenceIssue:String="")
+
+private fun referenceItem(s:Snapshot,sale:Sale)=Reference.Item(
+    Reference.Key(s.source,sale.id),s.revision,sale.details.getLong("row_version"),sale.amount)
+private fun Display.referenceItems()=snapshots.flatMap { s -> s.rows.map { referenceItem(s,it) } }
+private fun Display.referenceStatus(item:Reference.Item):Reference.Status? =
+    if(!online || stale) null else referenceReport?.rows?.get(item.key)?.takeIf { it.item==item }
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
@@ -177,6 +185,27 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             state.source==g.source && state.recipient==book && state.grant==g.revision)
         val raw=cloud.sharedBusinessResetRequest(session,"POST","/reference-mappings",Mapping.change(state,row,target))
         Mapping.parse(raw,g.source,book,state.day,g.revision)
+    }
+    private fun readReferences(day:String,items:List<Reference.Item>):Reference.Report? {
+        if(items.isEmpty()) return null
+        require(day==BusinessDayClock.currentDay() && stillSignedIn())
+        val reports=items.chunked(100).map { batch ->
+            val body=Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)
+            Reference.parse(cloud.sharedBusinessResetRequest(session,"POST","/reference-status",body),book,day,batch)
+        }
+        require(stillSignedIn() && reports.all { it.manual==reports.first().manual && it.auto==reports.first().auto })
+        return Reference.Report(reports.first().manual,reports.first().auto,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
+    }
+    fun manualReferences(day:String,items:List<Reference.Item>):List<Reference.Status> = synchronized(cache.lock) {
+        require(stillSignedIn() && day==BusinessDayClock.currentDay())
+        // Recheck exact selected identities and versions immediately before each request.
+        // Do not retry with new versions, cached amounts or a changed account.
+        items.chunked(100).flatMap { batch ->
+            val fresh=requireNotNull(readReferences(day,batch))
+            require(fresh.manual && fresh.rows.values.all { it.state in setOf("READY","SERVER_COMMITTED") })
+            val body=Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)
+            Reference.parseManual(cloud.sharedBusinessResetRequest(session,"POST","/reference-manual",body),book,day,batch).values.toList()
+        }
     }
     private fun denied(e: Exception) = e is CloudApiException && e.statusCode in setOf(401, 403, 404)
     private fun stillSignedIn() = cloud.session()?.let {
@@ -332,11 +361,23 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             catch(_:Exception) { /* Unknown is not complete; management shows a retryable status. */ }
         }
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
+        var referenceIssue=""
+        val references=if(mappingEnabled && current && !stale && rows.any { it.rows.isNotEmpty() }) {
+            try { readReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } }) }
+            catch(e:CancellationException) { throw e }
+            catch(e:Exception) {
+                referenceIssue=if(e is CloudApiException && e.statusCode in setOf(404,405))
+                    "当前服务器尚未开放手动引用及逐笔核对"
+                    else "引用状态未确认，请联网刷新核对"
+                null
+            }
+        } else null
+        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
             visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null,
-            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates)
+            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references,referenceIssue=referenceIssue)
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
         require(state.book==book)
@@ -448,6 +489,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
         val scope = rememberCoroutineScope()
         var display by remember { mutableStateOf(Display()) }
         var manage by remember { mutableStateOf(false) }
+        var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
+        var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
+        var referenceNote by remember { mutableStateOf("") }
         var targets by remember { mutableStateOf(emptyList<Target>()) }
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
@@ -471,6 +515,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     !sharedBusinessSessionUnexpired(activeSession)) {
                     display=Display(issue="登录状态已变化，请重新核对共享")
                     detail=null
+                    referenceSelection=emptyList()
+                    referenceNote=""
                 } else {
                     val visible=display.snapshots.filter { snapshotFresh(it,900) }
                     if(visible.size!=display.snapshots.size) {
@@ -519,6 +565,37 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                     catch (_: Exception) { display = display.copy(online = false, stale = true) }
                 } finally { busy = false; gate.busy = false }
             }
+        }
+        fun submitReferences(items:List<Reference.Item>) {
+            if(busy || gate.active || pendingEdit!=null || !journalReady || !display.online || display.stale ||
+                selectedDay!=BusinessDayClock.currentDay() || display.serverDay!=selectedDay ||
+                display.referenceReport?.manual!=true || items.isEmpty()) return
+            if(items.any { display.referenceStatus(it)?.state !in setOf("READY","SERVER_COMMITTED") }) return
+            referenceRunning=items.map { it.key }.toSet()
+            referenceNote=""
+            referenceSelection=emptyList()
+            perform {
+                try {
+                    val result=withContext(Dispatchers.IO) { client.manualReferences(selectedDay,items) }
+                    val committed=result.count { it.state=="SERVER_COMMITTED" }
+                    val held=result.size-committed
+                    referenceNote="服务器确认 $committed 笔，待本机同步核对"+if(held>0)
+                        "；$held 笔引用失败或待核对："+result.filter { it.state=="HELD" }.map { Reference.reason(it.reason) }.distinct().joinToString("；")
+                        else ""
+                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                } catch(e:CancellationException) { throw e }
+                catch(e:Exception) {
+                    referenceNote="引用结果未确认，请刷新核对后重试；不会按共享卡片金额重复入账"
+                    throw e
+                } finally { referenceRunning=emptySet() }
+            }
+        }
+        fun openReferences(items:List<Reference.Item>) {
+            if(busy || gate.active || pendingEdit!=null || !journalReady || !display.online || display.stale ||
+                display.referenceReport?.manual!=true || selectedDay!=BusinessDayClock.currentDay() ||
+                display.serverDay!=selectedDay || items.isEmpty()) return
+            if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" }) referenceSelection=items
+            else submitReferences(items)
         }
         fun enqueueVisibility(intent:VisibilityIntent) = perform {
             withContext(Dispatchers.IO) { client.queue(intent) }
@@ -668,6 +745,35 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         } }) { Text("结束失败操作") }
                     }
                 }
+                if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
+                if(referenceNote.isNotBlank()) Text(referenceNote,style=MaterialTheme.typography.labelSmall)
+                val referenceItems=display.referenceItems()
+                val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
+                    display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
+                if(isCurrent && referenceItems.isNotEmpty()) {
+                    val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
+                    val notReferenced=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                        .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
+                    // RC4 deliberately never calls server proof local confirmation.
+                    // All committed or unknown amounts are held for native sync readback (RC5).
+                    val review=total-notReferenced
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
+                            Text("已引用金额 待本机核对",style=MaterialTheme.typography.labelSmall)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("未引用 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
+                            Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    val eligible=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                    TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
+                        modifier=Modifier.fillMaxWidth()) { Text("一键引用全部（"+eligible.size+"笔可处理）") }
+                    TextButton(enabled=!busy && !gate.active,onClick={perform { display=withContext(Dispatchers.IO) { client.refresh(selectedDay) } }}) {
+                        Text("刷新引用状态")
+                    }
+                }
                 val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
                 if (pending > 0) Text("有 $pending 个待接受邀请", style = MaterialTheme.typography.labelSmall)
                 if (display.snapshots.isEmpty()) Text("暂无共享营业记录", style = MaterialTheme.typography.bodySmall)
@@ -699,6 +805,25 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
                                 else if(historicalNight!=null && journalReady && pendingEdit==null && !busy) openNight(historicalNight)
                                 else if (!editing && !gate.active && !busy) detail = s.source to sale.id
+                            }
+                            if(isCurrent) {
+                                val item=referenceItem(s,sale)
+                                val status=display.referenceStatus(item)
+                                val running=item.key in referenceRunning
+                                val label=when {
+                                    running -> "引用中"
+                                    status?.state=="READY" -> "引用"
+                                    status?.state=="MAPPING_REQUIRED" -> "待映射"
+                                    status?.state=="SERVER_COMMITTED" -> "待同步核对"
+                                    else -> "待核对"
+                                }
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Text(status?.let { Reference.reason(it.reason) }.orEmpty().ifBlank {
+                                        if(status?.state=="SERVER_COMMITTED") "服务器已写入原营业，待本机确认" else if(status==null) "引用状态未确认" else ""
+                                    },modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
+                                    TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
+                                        onClick={openReferences(listOf(item))}) { Text(label) }
+                                }
                             }
                             if (editing) {
                                 editorRendered = true
@@ -792,7 +917,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                         color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
                     TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
                 }
-                Text("共享记录不参与本人营业、统计或结算", style = MaterialTheme.typography.labelSmall,
+                Text(if(isCurrent) "经引用事务写入原营业且完成本机核对后，按原规则参与统计及结算；未引用仅展示。"
+                    else "历史共享展示不代表引用凭据，请以原营业记录为准。", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         detail?.let { (source, saleId) ->
@@ -813,6 +939,43 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                             Text("$name：${sharedMoneyInput(current.details.getString(k))}") }
                 } },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
+        }
+        if(referenceSelection.isNotEmpty()) {
+            val selected=referenceSelection
+            val live=selected.map { display.referenceStatus(it) }
+            val valid=display.online && !display.stale && display.referenceReport?.manual==true &&
+                display.serverDay==selectedDay && selectedDay==BusinessDayClock.currentDay() &&
+                live.all { it!=null && it.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }
+            AlertDialog(onDismissRequest={if(!busy)referenceSelection=emptyList()},
+                title={Text("引用营业 · 永久映射")},
+                text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Text("首次确认位置及收款人（含费用付款人），以后自动复用。",style=MaterialTheme.typography.bodySmall)
+                    if(!valid) Text("来源、权限或网络状态已变化，请关闭后刷新核对。",color=MaterialTheme.colorScheme.error)
+                    selected.groupBy { it.key.source }.forEach { (source,items) ->
+                        val g=display.grants.firstOrNull { it.source==source && it.recipient==bookId && it.state=="ACTIVE" }
+                        val state=display.referenceMappings[source]
+                        val required=items.flatMap { display.referenceStatus(it)?.mappings.orEmpty() }.toSet()
+                        if(g!=null && state!=null && state.grant==g.revision && state.day==selectedDay) {
+                            Text(g.sourceName,fontWeight=FontWeight.SemiBold)
+                            val filtered=state.copy(rows=state.rows.filter { (it.kind to it.id) in required },held=0)
+                            if(filtered.rows.isEmpty() && items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" })
+                                Text("映射证据不完整，请刷新或进入共享管理核对")
+                            else key(source,state.grant) {
+                                SharedBusinessMappingV108Ui(filtered,valid && !busy,initiallyExpanded=true) { row,target ->
+                                    perform {
+                                        withContext(Dispatchers.IO) { client.saveMapping(g,state,row,target) }
+                                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                                    }
+                                }
+                            }
+                        } else Text("映射资料尚未核对，请刷新")
+                    }
+                    if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+                }},
+                confirmButton={TextButton(enabled=valid && !busy && live.all { it?.state in setOf("READY","SERVER_COMMITTED") },
+                    onClick={submitReferences(selected)}) { Text("确认引用") }},
+                dismissButton={TextButton(enabled=!busy,onClick={referenceSelection=emptyList()}) { Text("取消") }})
         }
         if (manage) AlertDialog(onDismissRequest = { if (!busy) manage = false },
             title = { Text("营业共享管理") },
