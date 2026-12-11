@@ -63,7 +63,7 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="",
     val initialVisibilityEnabled:Boolean=false, val referenceMappingEnabled:Boolean=false,
     val referenceMappings:Map<String,Mapping.State> = emptyMap(),
-    val referenceReport:Reference.Report?=null, val referenceIssue:String="")
+    val referenceReport:Reference.Report?=null, val referenceIssue:String="",val referenceAutoBlock:String="")
 
 private fun referenceItem(s:Snapshot,sale:Sale)=Reference.Item(
     Reference.Key(s.source,sale.id),s.revision,sale.details.getLong("row_version"),sale.amount)
@@ -210,6 +210,26 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         }
     }
     private val scheduledProofs=linkedSetOf<Triple<String,Long,String>>()
+    private var previousFreshSources:List<String>?=null
+    private var lastWakeupKey:List<String>?=null
+    private var lastWakeupMs=0L
+    private fun wakeForSourceChanges(day:String,rows:List<Snapshot>,report:Reference.Report?) {
+        if(!stillSignedIn() || day!=BusinessDayClock.currentDay())return
+        val signature=rows.flatMap { snap -> listOf(snap.source+":"+snap.revision)+
+            snap.rows.map { sale -> snap.source+":"+sale.id+":"+sale.details.getLong("row_version") } }.sorted()
+        val changed=previousFreshSources?.let { it!=signature }==true
+        previousFreshSources=signature
+        val actionable=report?.rows?.values.orEmpty().filter {
+            (report?.auto==true && it.state=="READY") ||
+                (it.state=="HELD" && it.reason=="REFERENCE_REFRESH_REQUIRED")
+        }.map { it.item.key.source+":"+it.item.key.record+":"+it.item.version+":"+it.item.grant+":"+it.state }.sorted()
+        if(!changed && actionable.isEmpty())return
+        val key=signature+actionable
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(key==lastWakeupKey && now-lastWakeupMs<60_000L)return
+        lastWakeupKey=key;lastWakeupMs=now
+        nativeAccess.scheduleReadback()
+    }
     fun confirmNative(day:String,report:Reference.Report?,retry:Boolean=false):Set<Reference.Key> = synchronized(cache.lock) {
         if(!stillSignedIn() || day!=BusinessDayClock.currentDay() || report==null) return@synchronized emptySet()
         val confirmed=linkedSetOf<Reference.Key>()
@@ -401,11 +421,14 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             }
         } else null
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
+        if(mappingEnabled && current && !stale && (references!=null || rows.isEmpty()))
+            wakeForSourceChanges(day,rows,references)
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
             visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null,
-            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references,referenceIssue=referenceIssue)
+            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references,referenceIssue=referenceIssue,
+            referenceAutoBlock=if(current && references!=null)nativeAccess.automaticBlock() else "")
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
         require(state.book==book)
@@ -795,6 +818,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
                 }
                 if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
                 if(referenceNote.isNotBlank()) Text(referenceNote,style=MaterialTheme.typography.labelSmall)
+                if(display.referenceAutoBlock.isNotBlank() && (display.referenceReport?.auto==true || display.referenceReport?.rows?.values?.any { it.reason=="REFERENCE_REFRESH_REQUIRED" }==true))
+                    Text(display.referenceAutoBlock,style=MaterialTheme.typography.labelSmall)
                 val referenceItems=display.referenceItems()
                 val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
                     display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
