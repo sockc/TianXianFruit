@@ -3594,6 +3594,39 @@ class CloudSyncManager(
         return SharedBusinessOwnEditorV108.result(raw,proof.scope)
     }
 
+    @Synchronized
+    internal fun previewReferenceNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        day:String,recordId:String,partner:String):SharedBusinessOwnNightV108.Preview {
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+            referenceOwnEditProtected(book.id,recordId)) {"仅账本所有者可修改已引用营业的本人凌晨收款"}
+        val scope=SharedBusinessOwnNightV108.Scope(SharedBusinessOwnEditorV108.Scope(
+            book.id,day,recordId,sharedBusinessResetDeviceId(expected)),partner)
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0) {"请先完成本机营业同步"}
+        val p=SharedBusinessOwnNightV108.parse(sharedBusinessResetRequest(expected,"POST",
+            "/reference-own-night-preview",scope.body()),scope)
+        check(db.getSyncPayload("store_daily_record",recordId)?.optLong("row_version",-1L)==p.version) {
+            "本机营业版本未同步，请先同步"
+        }
+        return p
+    }
+
+    @Synchronized
+    internal fun commitReferenceNight(expected:CloudSession,book:LedgerBook,db:AppDatabase,
+        proof:SharedBusinessOwnNightV108.Preview,value:SharedBusinessOwnNightV108.Value):String {
+        val s=proof.scope.native
+        check(book.permission=="OWNER" && book.cloudEnabled && book.cloudBookId==book.id &&
+            s.book==book.id && s.device==sharedBusinessResetDeviceId(expected) &&
+            referenceOwnEditProtected(book.id,s.record)) {"引用营业身份已变化"}
+        check(db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+            db.getSyncPayload("store_daily_record",s.record)?.optLong("row_version",-1L)==proof.version) {
+            "本机营业已变化，请同步后重新核对"
+        }
+        // Server checks operating-day window, customer revisions and native proof.
+        // Never write local customer snapshots or substitute aggregate receipts here.
+        val raw=sharedBusinessResetRequest(expected,"POST","/reference-own-night-commit",proof.commit(value))
+        return SharedBusinessOwnNightV108.result(raw,proof.scope)
+    }
+
     private fun dispatchBusinessReferenceV108(expected: CloudSession, bookId: String): JSONObject? {
         val live = requireSession()
         val identity = sharedBusinessSessionKey(live) ?: return null
@@ -4863,9 +4896,9 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
-            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit")))
+            (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")))
         val actual = checked()
-        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit")) {
+        if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
             if (body?.optString("device_id") != device)
                 throw CloudApiException(403, "原请求设备身份不匹配，禁止改写或重放原操作")
