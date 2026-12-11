@@ -844,6 +844,8 @@ fun TianXianApp(
     var businessWorkDate by remember(currentBook.id) {
         mutableStateOf(BusinessDayClock.currentDay())
     }
+    // Shared display state survives switching the ordinary business tabs.
+    val sharedBusinessPageState=remember(currentBook.id,db,cloudSyncManager) { SharedBusinessPageState() }
     var followedBusinessDay by remember(currentBook.id) {
         mutableStateOf(businessWorkDate)
     }
@@ -1528,6 +1530,7 @@ fun TianXianApp(
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
                             workDate = businessWorkDate,
+                            sharedBusinessPageState=sharedBusinessPageState,
                             onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
@@ -11223,6 +11226,7 @@ private fun SessionScreen(
     cloudSyncManager: CloudSyncManager,
     currentBook: LedgerBook,
     workDate: String,
+    sharedBusinessPageState:SharedBusinessPageState,
     onWorkDateChange: (String) -> Unit,
     onChanged: () -> Unit,
     onEditGuardChange: (Boolean, String, (() -> Boolean)?, (() -> Unit)?) -> Unit,
@@ -12328,6 +12332,9 @@ private fun SessionScreen(
                 discardBusinessEdits()
                 action()
             }
+        },pageState=sharedBusinessPageState,purchaseManagement={
+            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,
+                cloudSyncManager=cloudSyncManager,onChanged=onChanged)
         })
     val renderSharedBusiness = sharedBusinessSection.content
     val ownerShareState=sharedBusinessSection.ownVisibility
@@ -12596,7 +12603,12 @@ private fun SessionScreen(
                                 Text(if(record.storeName=="共用货品") "未知位置（旧数据）" else record.storeName,
                                     modifier=Modifier.weight(1f,fill=false),fontWeight=FontWeight.Bold,
                                     maxLines=1,overflow=TextOverflow.Ellipsis)
-                                if(shareValue(record.id)==true) BusinessShareStatusIcon(BrandGreen)
+                                if(shareValue(record.id)==true) {
+                                    BusinessShareStatusIcon(BrandGreen)
+                                    sharedBusinessSection.outgoingEditPermission?.let {
+                                        BusinessSharePermissionIcon(BrandGreen,it)
+                                    }
+                                }
                             }
                             Text(
                                 money(record.revenue),

@@ -72,6 +72,41 @@ class SharedBusinessReferenceV109Test {
     private fun local()=money().put("sync_id","target-a").put("row_version",4).put("deleted",0)
         .put("date",day).put("store_sync_id","store-a").put("expense_payer_id",42)
         .put("receipt_splits_json",parts().toString())
+    private fun historicalEvidence():JSONObject {
+        val status=parse(response(row("SERVER_COMMITTED").put("receipt",nativeProof()))).rows.getValue(item.key)
+        return SharedBusinessReferenceV109.encodeEvidence(status)!!
+    }
+    @Test fun historicalEvidenceRoundTripsWithExactNativeReadback() {
+        val evidence=JSONObject(historicalEvidence().toString())
+        val decoded=SharedBusinessReferenceV109.decodeEvidence(evidence,item,day)!!
+        assertEquals(receipt(),decoded)
+        assertTrue(SharedBusinessReferenceV109.matchesLocal(day,decoded,local()))
+    }
+    @Test fun historicalEvidenceRejectsChangedSourceGrantVersionAndAmount() {
+        val evidence=historicalEvidence()
+        for(changed in listOf(item.copy(key=item.key.copy(source=recipient)),
+            item.copy(key=item.key.copy(record="other")),item.copy(grant=3),item.copy(version=10),
+            item.copy(amount=BigDecimal("601")))) {
+            assertNull(SharedBusinessReferenceV109.decodeEvidence(evidence,changed,day))
+        }
+        assertNull(SharedBusinessReferenceV109.decodeEvidence(evidence,item,"2026-12-12"))
+    }
+    @Test fun cachedProofDoesNotConfirmDeletedOrUpdatedNativeRow() {
+        val decoded=SharedBusinessReferenceV109.decodeEvidence(historicalEvidence(),item,day)!!
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,decoded,local().put("deleted",1)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,decoded,local().put("row_version",5)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,decoded,local().put("revenue","600")))
+    }
+    @Test fun noHistoricalEvidenceForReadyOrProjectionMissing() {
+        assertNull(SharedBusinessReferenceV109.encodeEvidence(parse(response(row())).rows.getValue(item.key)))
+        assertNull(SharedBusinessReferenceV109.encodeEvidence(parse(response(row("SERVER_COMMITTED")
+            .put("receipt",proof()))).rows.getValue(item.key)))
+    }
+    @Test fun corruptedHistoricalReceiptNeverConfirms() {
+        val evidence=historicalEvidence()
+        evidence.getJSONObject("receipt").put("target_hash","bad")
+        assertNull(SharedBusinessReferenceV109.decodeEvidence(evidence,item,day))
+    }
     @Test fun exactNativeCombinedRevenueConfirmed() {
         assertTrue(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("revenue",1600.0)))
         assertEquals(0,receipt().amount.compareTo(BigDecimal("600")))

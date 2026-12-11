@@ -15,6 +15,7 @@ internal object SharedBusinessReferenceV109 {
     interface NativeAccess {
         fun submit(body:JSONObject):JSONObject
         fun confirmed(day:String,receipt:Receipt):Boolean
+        fun cachedConfirmed(day:String,receipt:Receipt):Boolean
         fun scheduleReadback()
         fun automaticBlock():String
     }
@@ -97,6 +98,34 @@ internal object SharedBusinessReferenceV109 {
             (if(manual) "MANUAL" else raw.getString("mode")).also { require(it in setOf("MANUAL","AUTO")) },
             if(manual) null else raw.optJSONObject("native_readback")?.let(::projection))
     }
+    // Persist server-issued evidence, not a cached Boolean or inferred amount.
+    // Historical rendering must separately match the actual native ledger.
+    fun encodeEvidence(status:Status):JSONObject? {
+        val r=status.receipt ?: return null
+        val n=r.native ?: return null
+        if(status.state!="SERVER_COMMITTED")return null
+        fun money(values:Map<String,BigDecimal>)=JSONObject().apply {
+            values.toSortedMap().forEach { (k,v)->put(k,v.toPlainString()) }
+        }
+        val splits=JSONArray().apply {
+            n.splits.toSortedMap().forEach { (id,values)->put(money(values).put("partner_id",id.toString())) }
+        }
+        return JSONObject().put("source",status.item.key.source).put("record_sync_id",status.item.key.record)
+            .put("source_version",status.item.version).put("grant_revision",status.item.grant)
+            .put("receipt",JSONObject().put("source_version",status.item.version).put("grant_revision",status.item.grant)
+                .put("target_record_id",r.target).put("target_version",r.version).put("target_hash",r.hash)
+                .put("generation",r.generation).put("amount",r.amount.toPlainString()).put("mode",r.mode)
+                .put("native_readback",JSONObject().put("store_sync_id",n.store).put("date",n.day)
+                    .put("expense_payer_id",n.payer.toString()).put("money",money(n.money)).put("splits",splits)))
+    }
+    fun decodeEvidence(raw:JSONObject,item:Item,day:String):Receipt?=runCatching {
+        require(raw.getString("source")==item.key.source && raw.getString("record_sync_id")==item.key.record)
+        require(integer(raw,"source_version")==item.version && integer(raw,"grant_revision")==item.grant)
+        val proof=receipt(raw.getJSONObject("receipt"),item,false)
+        require(proof.native?.day==day)
+        proof
+    }.getOrNull()
+
     private fun parseRows(raw:JSONObject,items:List<Item>,manual:Boolean):Map<Key,Status> {
         val expected=items.associateBy { it.key }
         require(expected.size==items.size)
