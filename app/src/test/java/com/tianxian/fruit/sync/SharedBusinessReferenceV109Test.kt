@@ -58,6 +58,46 @@ class SharedBusinessReferenceV109Test {
     @Test(expected=IllegalArgumentException::class) fun mismatchedAmountRejected() { parse(response(row("SERVER_COMMITTED").put("receipt",proof().put("amount","700")))) }
     @Test(expected=IllegalArgumentException::class) fun invalidHashRejected() { parse(response(row("SERVER_COMMITTED").put("receipt",proof().put("target_hash","wrong")))) }
     @Test(expected=IllegalArgumentException::class) fun readyCannotCarryReceipt() { parse(response(row().put("receipt",proof()))) }
+    private val nativeMoneyKeys=listOf("revenue","wechat_income","alipay_income","cash_income","expense","profit",
+        "opening_stock_value","stock_left_value","purchase_cost")
+    private fun money()=JSONObject().apply {
+        nativeMoneyKeys.forEach { put(it,"0.00") }
+        put("revenue","1600.00");put("wechat_income","1600.00");put("profit","1590.00");put("expense","10.00")
+    }
+    private fun parts()=JSONArray().put(JSONObject().put("partner_id","42").put("amount","1600.00")
+        .put("wechat_income","1600").put("alipay_income","0").put("cash_income","0"))
+    private fun nativeProof()=proof().put("native_readback",JSONObject().put("date",day)
+        .put("store_sync_id","store-a").put("expense_payer_id","42").put("money",money()).put("splits",parts()))
+    private fun receipt()=parse(response(row("SERVER_COMMITTED").put("receipt",nativeProof()))).rows.getValue(item.key).receipt!!
+    private fun local()=money().put("sync_id","target-a").put("row_version",4).put("deleted",0)
+        .put("date",day).put("store_sync_id","store-a").put("expense_payer_id",42)
+        .put("receipt_splits_json",parts().toString())
+    @Test fun exactNativeCombinedRevenueConfirmed() {
+        assertTrue(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("revenue",1600.0)))
+        assertEquals(0,receipt().amount.compareTo(BigDecimal("600")))
+    }
+    @Test fun nativeWrongVersionOrIdentityRejected() {
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("row_version",3)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("row_version",5)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("sync_id","other")))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("date","2026-12-12")))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("store_sync_id","other")))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("deleted",1)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),null))
+    }
+    @Test fun nativeSameVersionWrongAmountsOrSplitsRejected() {
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("revenue","600.00")))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("profit","1591.00")))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("expense_payer_id",43)))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("receipt_splits_json","[]")))
+        val altered=parts().apply { getJSONObject(0).put("partner_id","43") }
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("receipt_splits_json",altered.toString())))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("receipt_splits_json","invalid")))
+    }
+    @Test fun serverReceiptWithoutNativeProjectionNeverConfirms() {
+        val p=parse(response(row("SERVER_COMMITTED").put("receipt",proof()))).rows.getValue(item.key).receipt!!
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,p,local()))
+    }
     @Test fun manualReceiptWithoutModeAccepted() {
         val p=proof().apply { remove("mode") }
         val result=SharedBusinessReferenceV109.parseManual(response(row("SERVER_COMMITTED").put("receipt",p)),recipient,day,items)
