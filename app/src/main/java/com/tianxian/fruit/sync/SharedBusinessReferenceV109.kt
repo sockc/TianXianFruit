@@ -21,8 +21,17 @@ internal object SharedBusinessReferenceV109 {
     private val moneyFields=listOf("revenue","wechat_income","alipay_income","cash_income","expense","profit",
         "opening_stock_value","stock_left_value","purchase_cost")
     private val splitFields=listOf("amount","wechat_income","alipay_income","cash_income")
+    // Server evidence is decimal text; SQLite REAL/INTEGER columns are JSON
+    // Numbers. JVM org.json getString() rejects Numbers unlike Android's.
+    // Normalize the actual decimal representation without Double conversion
+    // or tolerance; malformed/non-finite values remain unconfirmed.
+    private fun decimal(o:JSONObject,key:String):BigDecimal {
+        val raw=o.get(key)
+        require(raw is String || raw is Number)
+        return BigDecimal(raw.toString()).stripTrailingZeros()
+    }
     private fun numbers(o:JSONObject,fields:List<String>)=fields.associateWith { key ->
-        BigDecimal(o.getString(key)).stripTrailingZeros()
+        decimal(o,key)
     }
     // Android org.json may coerce decimal strings through Double in getLong().
     // Master identity and versions are exact Int64, not floating-point values.
