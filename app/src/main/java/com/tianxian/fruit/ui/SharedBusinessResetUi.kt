@@ -732,6 +732,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         var managementTab by remember { mutableIntStateOf(0) }
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
+        var referenceSelectionFromEditor by remember { mutableStateOf(false) }
         var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
         var referenceNote by remember { mutableStateOf("") }
         var referenceFailed by remember { mutableStateOf<Map<Reference.Key,Reference.Status>>(emptyMap()) }
@@ -859,8 +860,34 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 } finally { busy = false; gate.busy = false }
             }
         }
-        fun submitReferences(items:List<Reference.Item>) {
-            if(busy || gate.active || pendingEdit!=null || !journalReady || !display.online || display.stale ||
+        // Reference is independent of the draft; bind to the exact open proof.
+        fun editorReferenceMatches(items:List<Reference.Item>):Boolean {
+            val item=items.singleOrNull() ?: return false
+            val draft=gate.draft ?: return false
+            val proof=draft.data
+            val grant=display.grants.firstOrNull { it.source==item.key.source &&
+                it.recipient==bookId && it.state=="ACTIVE" && it.editAllowed } ?: return false
+            return gate.active && !gate.overnightOnly && !draft.overnightOnly && !gate.needsRefresh &&
+                gate.target==(item.key.source to item.key.record) && display.editEnabled &&
+                proof.optString("source")==item.key.source && proof.optString("recipient")==bookId &&
+                proof.optString("original_record_id")==item.key.record && proof.optString("day")==selectedDay &&
+                proof.optLong("row_version")==item.version && proof.optLong("grant_revision")==item.grant &&
+                grant.revision==item.grant && proof.optLong("edit_revision")==grant.editRevision
+        }
+        fun canOpenEditorReference(item:Reference.Item):Boolean =
+            !busy && pendingEdit==null && journalReady && display.online && !display.stale &&
+                selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay &&
+                display.referenceReport?.manual==true && editorReferenceMatches(listOf(item)) &&
+                item.key !in localConfirmed && display.referenceStatus(item)?.state in setOf("READY","MAPPING_REQUIRED")
+        fun openEditorReference(item:Reference.Item) {
+            if(!canOpenEditorReference(item)) return
+            referenceNote=""
+            referenceSelectionFromEditor=true
+            referenceSelection=listOf(item)
+        }
+        fun submitReferences(items:List<Reference.Item>,fromEditor:Boolean=false) {
+            if(busy || (if(fromEditor) !editorReferenceMatches(items) else gate.active) ||
+                pendingEdit!=null || !journalReady || !display.online || display.stale ||
                 selectedDay!=BusinessDayClock.currentDay() || display.serverDay!=selectedDay ||
                 display.referenceReport?.manual!=true || items.isEmpty()) return
             if(items.any { display.referenceStatus(it)?.state !in setOf("READY","SERVER_COMMITTED") }) return
@@ -891,6 +918,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 display.serverDay!=selectedDay || items.isEmpty()) return
             latestRequestEdit.value {
                 if(!busy && !gate.active && pendingEdit==null && items.all { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }) {
+                    referenceSelectionFromEditor=false
                     if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" }) referenceSelection=items
                     else submitReferences(items)
                 }
@@ -1104,7 +1132,21 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                             onRefresh={ if(gate.overnightOnly) historicalNight?.let { refreshNight(it) }
                                                 else if(g != null && canEdit) refreshEditor(g,sale) },
                                             onClose={gate.close();error=""},
-                                            onSave=::saveEdit,showIncludeControl=true,includeConfirmed=confirmed)
+                                            onSave=::saveEdit,showIncludeControl=true,includeConfirmed=confirmed,
+                                            includeEnabled=permitted && canOpenEditorReference(item),
+                                            includeHint=when {
+                                                item.key in referenceRunning -> "正在计入本账本…"
+                                                confirmed -> "已计入"
+                                                status?.state=="SERVER_COMMITTED" -> "服务端已计入，等待本机核对"
+                                                referenceFailed[item.key]?.item==item -> Reference.reason(referenceFailed[item.key]?.reason.orEmpty())
+                                                status?.state=="HELD" -> Reference.reason(status.reason)
+                                                !display.online || display.stale -> "联网核对后可计入"
+                                                display.referenceReport?.manual!=true -> "计入暂不可用，请核对服务端权限"
+                                                status?.state=="MAPPING_REQUIRED" -> "首次计入需确认映射"
+                                                status?.state=="READY" -> referenceNote
+                                                else -> "计入状态待核对"
+                                            },
+                                            onIncludeChange={ if(it) openEditorReference(item) })
                                     }
                                 }
                             }
@@ -1189,21 +1231,26 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         }
         if(referenceSelection.isNotEmpty()) {
             val selected=referenceSelection
+            val fromEditor=referenceSelectionFromEditor
             val live=selected.map { display.referenceStatus(it) }
             val valid=display.online && !display.stale && display.referenceReport?.manual==true &&
                 display.serverDay==selectedDay && selectedDay==BusinessDayClock.currentDay() &&
+                pendingEdit==null && journalReady && (if(fromEditor) editorReferenceMatches(selected) else !gate.active) &&
                 live.all { it!=null && it.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }
             AlertDialog(onDismissRequest={if(!busy)referenceSelection=emptyList()},
-                title={Text("计入本账本 · 永久映射")},
+                title={Text("计入本账本")},
                 text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Text("首次确认位置及收款人（含费用付款人），以后自动复用。",style=MaterialTheme.typography.bodySmall)
+                    if(fromEditor) Text("计入服务器已保存的来源营业；编辑中的输入保持不变，请另行保存共享修改。",
+                        style=MaterialTheme.typography.bodySmall)
+                    if(live.any { it?.state=="MAPPING_REQUIRED" })
+                        Text("首次确认位置及收款人（含费用付款人），以后自动复用。",style=MaterialTheme.typography.bodySmall)
                     if(!valid) Text("来源、权限或网络状态已变化，请关闭后刷新核对。",color=MaterialTheme.colorScheme.error)
                     selected.groupBy { it.key.source }.forEach { (source,items) ->
                         val g=display.grants.firstOrNull { it.source==source && it.recipient==bookId && it.state=="ACTIVE" }
                         val state=display.referenceMappings[source]
                         val required=items.flatMap { display.referenceStatus(it)?.mappings.orEmpty() }.toSet()
-                        if(g!=null && state!=null && state.grant==g.revision && state.day==selectedDay) {
+                        if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" } && g!=null && state!=null && state.grant==g.revision && state.day==selectedDay) {
                             Text(g.sourceName,fontWeight=FontWeight.SemiBold)
                             val filtered=state.copy(rows=state.rows.filter { (it.kind to it.id) in required },held=0)
                             if(filtered.rows.isEmpty() && items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" })
@@ -1216,12 +1263,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                     }
                                 }
                             }
-                        } else Text("映射资料尚未核对，请刷新")
+                        } else if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" })
+                            Text("映射资料尚未核对，请刷新")
                     }
                     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
                 }},
                 confirmButton={TextButton(enabled=valid && !busy && live.all { it?.state in setOf("READY","SERVER_COMMITTED") },
-                    onClick={submitReferences(selected)}) { Text("确认计入") }},
+                    onClick={submitReferences(selected,fromEditor)}) { Text("确认计入") }},
                 dismissButton={TextButton(enabled=!busy,onClick={referenceSelection=emptyList()}) { Text("取消") }})
         }
         if (manage && referenceSelection.isEmpty()) SharedManagementPage(
