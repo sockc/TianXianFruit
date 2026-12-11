@@ -94,6 +94,25 @@ class SharedBusinessReferenceV109Test {
         assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("receipt_splits_json",altered.toString())))
         assertFalse(SharedBusinessReferenceV109.matchesLocal(day,receipt(),local().put("receipt_splits_json","invalid")))
     }
+    @Test fun exactInt64PayerAndCollectorDoNotRound() {
+        val huge="99703647000000059"
+        val different="99703647000000060"
+        val native=nativeProof()
+        val projection=native.getJSONObject("native_readback")
+        projection.put("expense_payer_id",huge)
+        projection.getJSONArray("splits").getJSONObject(0).put("partner_id",huge)
+        val expected=parse(response(row("SERVER_COMMITTED").put("receipt",native))).rows.getValue(item.key).receipt!!
+        val localParts=parts().apply { getJSONObject(0).put("partner_id",huge.toLong()) }
+        val local=local().put("expense_payer_id",huge.toLong()).put("receipt_splits_json",localParts.toString())
+        assertTrue(SharedBusinessReferenceV109.matchesLocal(day,expected,local))
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,expected,local.put("expense_payer_id",different.toLong())))
+        local.put("expense_payer_id",huge.toLong())
+        localParts.getJSONObject(0).put("partner_id",different.toLong())
+        assertFalse(SharedBusinessReferenceV109.matchesLocal(day,expected,local.put("receipt_splits_json",localParts.toString())))
+    }
+    @Test(expected=IllegalArgumentException::class) fun floatingVersionRejected() {
+        parse(response(row().put("source_version",9.0)))
+    }
     @Test fun serverReceiptWithoutNativeProjectionNeverConfirms() {
         val p=parse(response(row("SERVER_COMMITTED").put("receipt",proof()))).rows.getValue(item.key).receipt!!
         assertFalse(SharedBusinessReferenceV109.matchesLocal(day,p,local()))
