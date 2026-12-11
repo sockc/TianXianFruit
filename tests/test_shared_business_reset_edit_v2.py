@@ -289,6 +289,21 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn("!sharedBusinessSessionUnexpired(activeSession)",UI)
         self.assertIn("stale=true,online=false,ownVisibility=null",UI)
 
+    def test_management_page_is_scoped_and_does_not_grant_writes(self):
+        management=UI.split("if (manage && referenceSelection.isEmpty()) SharedManagementPage",1)[1].split("val hasRecords",1)[0]
+        shell=UI.split("private fun SharedManagementPage(",1)[1].split("private fun SharedManagementCount(",1)[0]
+        self.assertIn('enabled = display.online && !display.stale && !busy',management)
+        self.assertIn('mappingState,display.online && !display.stale && !busy && !gate.active',management)
+        self.assertIn('it.source==bookId && it.state in setOf("INVITED","ACTIVE")',management)
+        self.assertIn('it.recipient==bookId && it.state in setOf("INVITED","ACTIVE")',management)
+        self.assertIn('referenceSelection.isEmpty()',UI)
+        self.assertIn('usePlatformDefaultWidth=false',shell)
+        self.assertIn('dismissOnClickOutside=false',shell)
+        self.assertIn('purchaseManagement()',shell)
+        self.assertIn('功能预留，暂未开放',shell)
+        self.assertNotIn('sharedBusinessResetRequest',shell)
+        self.assertNotIn('client.',shell)
+
     def test_ordinary_edit_never_sends_empty_overnight_change(self):
         self.assertNotIn("flags != originalFlags",EDIT)
         self.assertIn("sharedChannels.indices.any { i -> flags[i] != originalFlags[i] }",EDIT)
