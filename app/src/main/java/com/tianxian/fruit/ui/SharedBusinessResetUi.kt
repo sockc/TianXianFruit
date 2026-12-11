@@ -27,6 +27,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.tianxian.fruit.sync.CloudApiException
@@ -686,7 +688,8 @@ internal class SharedBusinessPageState {
 @Composable
 internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
-    nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
+    nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit,
+    purchaseManagement:@Composable ()->Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
     val session = cloud.session() ?: run {
         retained=null
@@ -726,6 +729,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         }
         var display by pageState.displayState
         var manage by remember { mutableStateOf(false) }
+        var managementTab by remember { mutableIntStateOf(0) }
+        var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
         var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
         var referenceNote by remember { mutableStateOf("") }
@@ -785,6 +790,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     pageState.confirmed=emptySet()
                     display=Display(issue="登录状态已变化，请重新核对共享")
                     detail=null
+                    manage=false
+                    managementAccount=null
                     referenceSelection=emptyList()
                     referenceNote=""
                     referenceFailed=emptyMap()
@@ -986,8 +993,12 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             gate.needsRefresh=false
         }
         val openManagement: () -> Unit = {
-            manage = true
-            if(display.online) perform { targets = withContext(Dispatchers.IO) { client.targets() } }
+            latestRequestEdit.value {
+                managementTab=0
+                managementAccount=null
+                manage = true
+                if(display.online && !display.stale) perform { targets = withContext(Dispatchers.IO) { client.targets() } }
+            }
         }
         val render: @Composable () -> Unit = render@{
         val isCurrent = selectedDay == BusinessDayClock.currentDay() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
@@ -1152,6 +1163,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     TextButton(enabled=!busy,onClick={gate.close();error=""}) { Text("关闭编辑") }
                 }
         }
+        }
+        // Dialogs are composed at the page root, never in a recycled LazyColumn item.
         detail?.let { (source, saleId) ->
             // Exact source identity, not display name; never show revoked/removed records.
             val sourceSnapshot = display.snapshots.firstOrNull { it.source == source }
@@ -1211,10 +1224,49 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     onClick={submitReferences(selected)}) { Text("确认计入") }},
                 dismissButton={TextButton(enabled=!busy,onClick={referenceSelection=emptyList()}) { Text("取消") }})
         }
-        if (manage && referenceSelection.isEmpty()) AlertDialog(onDismissRequest = { if (!busy) manage = false },
-            title = { Text("营业共享管理") },
-            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (manage && referenceSelection.isEmpty()) SharedManagementPage(
+            tab=managementTab,
+            onTab={ managementTab=it; managementAccount=null },
+            busy=busy || gate.active,
+            onClose={ manage=false; managementAccount=null },
+            onRefresh=if(managementTab==0) ({
+                perform {
+                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                    if(display.online && !display.stale) {
+                        targets=withContext(Dispatchers.IO) { client.targets() }
+                        pageState.refreshedAt=android.os.SystemClock.elapsedRealtime()
+                    }
+                }
+            }) else null,
+            purchaseManagement=purchaseManagement
+        ) {
+                val selectedAccount=managementAccount
+                val incoming=display.grants.filter { it.recipient==bookId && it.state in setOf("INVITED","ACTIVE") }
+                val outgoing=display.grants.filter { it.source==bookId && it.state in setOf("INVITED","ACTIVE") }
+                val pendingCount=incoming.count { it.state=="INVITED" }
+                if(selectedAccount!=null) {
+                    val relationship=display.grants.firstOrNull { it.source==selectedAccount.first && it.recipient==selectedAccount.second &&
+                        it.state in setOf("INVITED","ACTIVE") }
+                    if(relationship==null) {
+                        Text("共享关系已变化，请返回列表。",style=MaterialTheme.typography.bodySmall)
+                        TextButton(onClick={managementAccount=null}) { Text("返回共享列表") }
+                    } else {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            TextButton(onClick={managementAccount=null},enabled=!busy) { Text("‹ 返回") }
+                            Text(if(relationship.recipient==bookId) relationship.sourceName else relationship.recipientName,
+                                fontWeight=FontWeight.Bold)
+                        }
+                        Text(if(relationship.state=="INVITED") "等待接受" else if(relationship.editAllowed) "允许修改" else "仅查看",
+                            style=MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
+                        SharedManagementCount("接收共享",incoming.count { it.state=="ACTIVE" })
+                        SharedManagementCount("我的共享",outgoing.count { it.state=="ACTIVE" })
+                        SharedManagementCount("待处理",pendingCount)
+                    }
+                    HorizontalDivider()
+                }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 val isCurrent=selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay
                 if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
@@ -1224,7 +1276,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 val referenceItems=display.referenceItems()
                 val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
                     display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
-                if(isCurrent && referenceItems.isNotEmpty()) {
+                if(selectedAccount==null && isCurrent && referenceItems.isNotEmpty()) {
                     val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
                     val notReferenced=referenceItems.filter { it.key !in localConfirmed && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                         .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
@@ -1260,7 +1312,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
 
-                if(isCurrent) display.snapshots.forEach { snap ->
+                if(isCurrent && selectedAccount?.second!=null && selectedAccount.second==bookId) display.snapshots.filter { it.source==selectedAccount.first }.forEach { snap ->
                     snap.rows.forEach { sale ->
                         val item=referenceItem(snap,sale)
                         val status=display.referenceStatus(item)
@@ -1287,7 +1339,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
 
                     }
                 }
-                if(display.referenceMappingEnabled && isCurrent && display.online) {
+                if(selectedAccount==null && display.referenceMappingEnabled && isCurrent && display.online) {
                     val waiting=display.referenceMappings.values.sumOf { it.pending }
                     val held=display.referenceMappings.values.sumOf { it.held }
                     val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
@@ -1296,7 +1348,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
                 HorizontalDivider()
-                if(display.visibilityEnabled) {
+                if(selectedAccount==null && display.visibilityEnabled) {
                     val own=display.ownVisibility
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -1312,8 +1364,10 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
                 Text("接收对方的营业", fontWeight = FontWeight.SemiBold)
-                display.grants.filter { it.recipient == bookId && it.state in setOf("INVITED", "ACTIVE") }.forEach { g ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                incoming.filter { selectedAccount==null || selectedAccount==(it.source to it.recipient) }.forEach { g ->
+                    if(selectedAccount==null) SharedManagementAccount(g.sourceName,g.state,g.editAllowed,SharedBlue,
+                        enabled=!busy,onOpen={managementAccount=g.source to g.recipient})
+                    else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(g.sourceName, modifier = Modifier.weight(1f))
                         if (g.state == "INVITED") {
                             TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
@@ -1323,7 +1377,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             TextButton(enabled = display.online && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
                         }
                     }
-                    if(g.state=="ACTIVE" && display.referenceMappingEnabled) {
+                    if(selectedAccount!=null && g.state=="ACTIVE" && display.referenceMappingEnabled) {
                         if(!isCurrent) Text("请切换当前营业日配置映射",style=MaterialTheme.typography.labelSmall)
                         else key(g.source,g.revision,display.serverDay) {
                             val mappingState=display.referenceMappings[g.source]
@@ -1342,9 +1396,12 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 // are still populated exclusively by the online target endpoint.
                 val visibleTargets=(display.grants.filter { it.source==bookId && it.state in setOf("ACTIVE","INVITED") }
                     .map { Target(it.recipient,it.recipientName) } + targets).distinctBy { it.id }
-                visibleTargets.forEach { t ->
+                visibleTargets.filter { selectedAccount==null || selectedAccount==(bookId to it.id) }.forEach { t ->
                     val g = display.grants.firstOrNull { it.source == bookId && it.recipient == t.id }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    if(selectedAccount==null && g?.state in setOf("ACTIVE","INVITED")) {
+                        SharedManagementAccount(t.label,g!!.state,g.editAllowed,Color(0xFF13A868),
+                            enabled=!busy,onOpen={managementAccount=bookId to t.id})
+                    } else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(t.label, modifier = Modifier.weight(1f))
                         when (g?.state) {
                             "ACTIVE", "INVITED" -> TextButton(enabled = display.online && !busy,
@@ -1353,7 +1410,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 onClick = { change(bookId,t.id,g?.revision ?: 0L,"INVITE") }) { Text("邀请") }
                         }
                     }
-                    if (g?.state == "ACTIVE" && (display.editEnabled || !display.online)) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selectedAccount!=null && g?.state == "ACTIVE" && (display.editEnabled || !display.online)) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("允许对方修改我的营业", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         Switch(checked = g.editAllowed, enabled = display.online && !busy, onCheckedChange = { allow ->
                             perform {
@@ -1364,8 +1421,6 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
                 Text(if(display.historyEnabled) "仅同步授权期间已开启共享的记录；单向授权，不自动反向共享。" else "仅同步当天；单向授权，不自动反向共享。", style = MaterialTheme.typography.labelSmall)
-            } },
-            confirmButton = { TextButton(enabled = !busy, onClick = { manage = false }) { Text("关闭") } })
         }
         val hasRecords = (display.historyEnabled || (selectedDay == BusinessDayClock.currentDay() &&
             (display.serverDay.isBlank() || display.serverDay == selectedDay))) &&
@@ -1394,8 +1449,69 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:LedgerBook,
     selectedDay:String,gate:SharedBusinessInlineGate,nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess,onRequestEdit:(()->Unit)->Unit,
-    pageState:SharedBusinessPageState):SharedBusinessSection =
-    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit)
+    pageState:SharedBusinessPageState,purchaseManagement:@Composable ()->Unit):SharedBusinessSection =
+    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit,purchaseManagement)
+
+/** Full-screen secondary management page, separate from the daily business list. */
+@Composable
+private fun SharedManagementPage(tab:Int,onTab:(Int)->Unit,busy:Boolean,onClose:()->Unit,
+    onRefresh:(()->Unit)?,purchaseManagement:@Composable ()->Unit,businessManagement:@Composable ()->Unit) {
+    Dialog(onDismissRequest={if(!busy)onClose()},properties=DialogProperties(
+        usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=!busy)) {
+        Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    TextButton(onClick=onClose,enabled=!busy) { Text("‹ 返回") }
+                    Text("共享管理",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,
+                        fontWeight=FontWeight.Bold)
+                    if(onRefresh!=null) TextButton(onClick=onRefresh,enabled=!busy) { Text("刷新") }
+                }
+                TabRow(selectedTabIndex=tab) {
+                    listOf("营业共享","采购共享","库存共享").forEachIndexed { index,label ->
+                        Tab(selected=tab==index,onClick={if(!busy)onTab(index)},enabled=!busy,
+                            text={Text(label,maxLines=1)})
+                    }
+                }
+                when(tab) {
+                    0 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                        .padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) { businessManagement() }
+                    1 -> Box(Modifier.weight(1f).fillMaxWidth()) { purchaseManagement() }
+                    else -> Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
+                        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Text("库存共享",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            Text("功能预留，暂未开放",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedManagementCount(label:String,count:Int) {
+    Column(horizontalAlignment=Alignment.CenterHorizontally) {
+        Text(count.toString(),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Text(label,style=MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun SharedManagementAccount(name:String,state:String,editAllowed:Boolean,color:Color,
+    enabled:Boolean,onOpen:()->Unit) {
+    Surface(shape=RoundedCornerShape(8.dp),color=MaterialTheme.colorScheme.surfaceVariant,
+        modifier=Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen)) {
+        Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(name,modifier=Modifier.weight(1f),fontWeight=FontWeight.Medium)
+            if(state=="ACTIVE") BusinessSharePermissionIcon(color,editAllowed)
+            Text(if(state=="INVITED") "待接受" else if(editAllowed) "允许修改" else "仅查看",
+                style=MaterialTheme.typography.labelSmall)
+            Text("›",color=color)
+        }
+    }
+}
 
 /** Compact editor switch; the caller owns draft persistence. */
 @Composable
