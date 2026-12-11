@@ -8,7 +8,47 @@ import org.json.JSONObject
 internal object SharedBusinessReferenceV109 {
     data class Key(val source:String,val record:String)
     data class Item(val key:Key,val grant:Long,val version:Long,val amount:BigDecimal)
-    data class Receipt(val target:String,val version:Long,val hash:String,val generation:Long,val amount:BigDecimal,val mode:String)
+    data class NativeProjection(val store:String,val day:String,val payer:Long,val money:Map<String,BigDecimal>,
+        val splits:Map<Long,Map<String,BigDecimal>>)
+    data class Receipt(val target:String,val version:Long,val hash:String,val generation:Long,val amount:BigDecimal,val mode:String,
+        val native:NativeProjection?=null)
+    interface NativeAccess {
+        fun submit(body:JSONObject):JSONObject
+        fun confirmed(day:String,receipt:Receipt):Boolean
+        fun scheduleReadback()
+    }
+    private val moneyFields=listOf("revenue","wechat_income","alipay_income","cash_income","expense","profit",
+        "opening_stock_value","stock_left_value","purchase_cost")
+    private val splitFields=listOf("amount","wechat_income","alipay_income","cash_income")
+    private fun numbers(o:JSONObject,fields:List<String>)=fields.associateWith { key ->
+        BigDecimal(o.getString(key)).stripTrailingZeros()
+    }
+    private fun splitMap(a:JSONArray):Map<Long,Map<String,BigDecimal>> {
+        val result=linkedMapOf<Long,Map<String,BigDecimal>>()
+        for(i in 0 until a.length()) {
+            val row=a.getJSONObject(i)
+            val id=row.getLong("partner_id")
+            require(id>0 && id !in result)
+            result[id]=numbers(row,splitFields)
+        }
+        return result
+    }
+    private fun projection(o:JSONObject)=NativeProjection(identity(o.getString("store_sync_id")),
+        o.getString("date"),o.getLong("expense_payer_id"),numbers(o.getJSONObject("money"),moneyFields),
+        splitMap(o.getJSONArray("splits")))
+    /** Server hash binds the original server payload; SQLite uses local numeric row IDs
+     * and representation. Compare the server's verified native business projection instead
+     * of trying to reproduce Python JSON hashing on a different storage format. */
+    fun matchesLocal(day:String,receipt:Receipt,local:JSONObject?):Boolean = runCatching {
+        val expected=requireNotNull(receipt.native)
+        val row=requireNotNull(local)
+        require(expected.day==day && row.getString("date")==day && row.getString("sync_id")==receipt.target &&
+            row.getLong("row_version")==receipt.version && row.getInt("deleted")==0 &&
+            row.getString("store_sync_id")==expected.store && row.getLong("expense_payer_id")==expected.payer)
+        require(numbers(row,moneyFields)==expected.money)
+        require(splitMap(JSONArray(row.getString("receipt_splits_json")))==expected.splits)
+        true
+    }.getOrDefault(false)
     data class Status(val item:Item,val state:String,val reason:String,val receipt:Receipt?,val mappings:Set<Pair<String,String>>)
     data class Report(val manual:Boolean,val auto:Boolean,val rows:Map<Key,Status>)
     private fun identity(value:String):String = value.also { require(it.isNotBlank() && it.length<=80 && it.trim()==it) }
@@ -35,7 +75,8 @@ internal object SharedBusinessReferenceV109 {
         return Receipt(identity(raw.getString("target_record_id")),raw.getLong("target_version").also { require(it>0) },
             raw.getString("target_hash").also { require(it.matches(Regex("[0-9a-f]{64}"))) },
             raw.getLong("generation").also { require(it>0) },amount,
-            (if(manual) "MANUAL" else raw.getString("mode")).also { require(it in setOf("MANUAL","AUTO")) })
+            (if(manual) "MANUAL" else raw.getString("mode")).also { require(it in setOf("MANUAL","AUTO")) },
+            if(manual) null else raw.optJSONObject("native_readback")?.let(::projection))
     }
     private fun parseRows(raw:JSONObject,items:List<Item>,manual:Boolean):Map<Key,Status> {
         val expected=items.associateBy { it.key }
