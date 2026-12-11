@@ -83,6 +83,31 @@ internal object OvernightReceiptPolicy {
     private fun money(value: Double): Double = round(value * 100.0) / 100.0
     private fun validAmount(v: Double) = v.isFinite() && v >= 0.0 && v <= 100000000.0
 
+    /** Apply only the edited channel against the latest collector/day snapshot.
+     *  Null is unregistered, not a confirmed zero. A changed same-channel
+     *  value or ambiguous duplicate needs explicit review; unrelated channels
+     *  and transport location never get overwritten by an old dialog.
+     */
+    fun mergeChannelEdit(calendarDate:String,storeId:Long,partnerId:Long,channel:String,
+        expected:Double?,requested:Double?,saved:List<OvernightReceiptSnapshot>):OvernightReceiptSnapshot? {
+        if(channel !in setOf("WECHAT","ALIPAY","CASH") ||
+            listOfNotNull(expected,requested).any { !validAmount(it) }) return null
+        val rows=saved.filter { it.calendarDate==calendarDate && it.partnerId==partnerId }
+        if(rows.size>1) return null
+        val current=rows.singleOrNull() ?: OvernightReceiptSnapshot(calendarDate,storeId,partnerId,
+            wechatRecorded=false,alipayRecorded=false,cashRecorded=false)
+        if(!canRegister(current,saved)) return null
+        val actual=current.amount(channel)
+        if(actual!=expected && actual!=requested) return null
+        return current.withAmount(channel,requested).takeIf { canRegister(it,saved) }
+    }
+
+    /** The same calendar-morning receipt affects exactly two adjacent business dates. */
+    fun affectedBusinessDays(calendarDate:String):List<String> = runCatching {
+        val morning=LocalDate.parse(calendarDate)
+        listOf(morning.minusDays(1).toString(),morning.toString())
+    }.getOrDefault(emptyList())
+
     fun canRegister(
         snapshot: OvernightReceiptSnapshot,
         saved: List<OvernightReceiptSnapshot>
