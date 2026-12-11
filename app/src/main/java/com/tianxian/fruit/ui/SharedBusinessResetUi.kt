@@ -519,7 +519,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
 
 internal data class SharedBusinessSection(val hasRecords: Boolean, val content: @Composable () -> Unit,
     val ownVisibility:Visibility.OwnState?=null, val visibilityEnabled:Boolean=false,
-    val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Unit={_,_->},
+    val visibilityBusy:Boolean=false, val onRecordShare:(String,Boolean)->Boolean={_,_->false},
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val initialVisibilityEnabled:Boolean=false,
     val visibilityOnline:Boolean=false,
     val onOpenManagement:(()->Unit)?=null,
@@ -1136,8 +1136,10 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
             onRecordShare={ id,enabled ->
                 val own=display.ownVisibility
                 val row=own?.records?.firstOrNull { it.recordId==id }
-                if(own!=null && row!=null && !busy && display.visibilityIntents.none { it.record==id && it.day==own.day })
+                if(own!=null && row!=null && !busy && !gate.active && display.visibilityQueueError.isBlank() && display.visibilityIntents.none { it.record==id && it.day==own.day }) {
                     enqueueVisibility(VisibilityIntent(bookId,own.day,id,enabled,row.revision))
+                    true
+                } else false
             }, visibilityIntents=display.visibilityIntents,initialVisibilityEnabled=display.initialVisibilityEnabled,
             visibilityOnline=display.online && !display.stale && display.ownVisibility!=null,
             onOpenManagement=if(selectedDay==BusinessDayClock.currentDay() || display.historyEnabled || display.visibilityEnabled) openManagement else null,
@@ -1145,14 +1147,15 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
     }
 }
 
-/** Independent click target inside the owner's business card; never edits amounts. */
+/** Compact editor switch; the caller owns draft persistence. */
 @Composable
 internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,pendingLabel:String="",onChange:(Boolean)->Unit) {
-    Row(verticalAlignment=Alignment.CenterVertically) {
+    Column(horizontalAlignment=Alignment.CenterHorizontally) {
         Text(pendingLabel.ifBlank { "共享" },style=MaterialTheme.typography.labelSmall,
-            color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant)
+            color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines=1)
         Switch(checked=checked,onCheckedChange=onChange,enabled=enabled,
-            modifier=Modifier.width(44.dp).height(40.dp).graphicsLayer { scaleX=0.78f;scaleY=0.78f })
+            modifier=Modifier.width(48.dp).height(40.dp).graphicsLayer { scaleX=0.64f;scaleY=0.64f })
     }
 }
 
