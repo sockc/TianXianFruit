@@ -12332,7 +12332,10 @@ private fun SessionScreen(
                 discardBusinessEdits()
                 action()
             }
-        },pageState=sharedBusinessPageState)
+        },pageState=sharedBusinessPageState,purchaseManagement={
+            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,
+                cloudSyncManager=cloudSyncManager,onChanged=onChanged)
+        })
     val renderSharedBusiness = sharedBusinessSection.content
     val ownerShareState=sharedBusinessSection.ownVisibility
     val maySetInitialShare=sharedBusinessSection.initialVisibilityEnabled && ownerShareState!=null && sharedSessionKey!=null &&
