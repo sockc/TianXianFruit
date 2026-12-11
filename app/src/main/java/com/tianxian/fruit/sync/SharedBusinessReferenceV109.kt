@@ -15,6 +15,7 @@ internal object SharedBusinessReferenceV109 {
     interface NativeAccess {
         fun submit(body:JSONObject):JSONObject
         fun confirmed(day:String,receipt:Receipt):Boolean
+        fun cachedConfirmed(day:String,receipt:Receipt):Boolean
         fun scheduleReadback()
         fun automaticBlock():String
     }
