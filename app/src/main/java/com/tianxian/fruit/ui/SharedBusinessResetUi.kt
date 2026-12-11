@@ -276,8 +276,8 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             val body=Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)
             Reference.parse(cloud.sharedBusinessResetRequest(session,"POST","/reference-status",body),book,day,batch)
         }
-        require(stillSignedIn() && reports.all { it.manual==reports.first().manual && it.auto==reports.first().auto })
-        return Reference.Report(reports.first().manual,reports.first().auto,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
+        require(stillSignedIn() && reports.all { it.manual==reports.first().manual && it.auto==reports.first().auto && it.cancel==reports.first().cancel })
+        return Reference.Report(reports.first().manual,reports.first().auto,reports.flatMap { it.rows.entries }.associate { it.key to it.value },reports.first().cancel)
     }
     private fun readHistoryReferences(day:String,items:List<Reference.Item>):Reference.Report? {
         if(items.isEmpty())return null
@@ -287,7 +287,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             Reference.parse(cloud.sharedBusinessResetRequest(session,"POST","/reference-history-status",body),book,day,batch)
         }
         // Historical endpoint is evidence only; reject any advertised write capability.
-        require(stillSignedIn() && reports.all { !it.manual && !it.auto &&
+        require(stillSignedIn() && reports.all { !it.manual && !it.auto && !it.cancel &&
             it.rows.values.all { row -> row.state in setOf("SERVER_COMMITTED","HELD") } })
         return Reference.Report(false,false,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
     }
@@ -302,6 +302,31 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             Reference.parseManual(nativeAccess.submit(body),book,day,batch).values.toList()
         }
     }
+    fun cancelReference(day:String,item:Reference.Item,receipt:Reference.Receipt):Reference.Cancellation = synchronized(cache.lock) {
+        require(stillSignedIn() && day==BusinessDayClock.currentDay())
+        val fresh=requireNotNull(readReferences(day,listOf(item)))
+        val row=fresh.rows.getValue(item.key)
+        require(fresh.cancel && row.state=="SERVER_COMMITTED" && row.receipt==receipt &&
+            nativeAccess.confirmed(day,receipt)) {"计入凭据已变化，请刷新后核对"}
+        val body=Reference.cancelRequest(book,day,cloud.sharedBusinessResetDeviceId(session),item,receipt)
+        Reference.parseCancel(nativeAccess.cancel(body),book,day,item,receipt)
+    }
+    fun confirmCancelledNative(day:String,report:Reference.Report?,retry:Boolean=false):Set<Reference.Key> = synchronized(cache.lock) {
+        if(!stillSignedIn() || day!=BusinessDayClock.currentDay() || report==null)return@synchronized emptySet()
+        val confirmed=linkedSetOf<Reference.Key>()
+        var needsSync=false
+        report.rows.forEach { (key,row) ->
+            val proof=row.cancellation ?: return@forEach
+            val signature=Triple(proof.target,proof.version,"CANCELLED")
+            if(nativeAccess.cancelled(day,proof))confirmed.add(key)
+            else if(retry || signature !in scheduledProofs) {
+                if(scheduledProofs.size>=256)scheduledProofs.clear()
+                scheduledProofs.add(signature);needsSync=true
+            }
+        }
+        if(needsSync && stillSignedIn())nativeAccess.scheduleReadback()
+        if(stillSignedIn())confirmed else emptySet()
+    }
     private val scheduledProofs=linkedSetOf<Triple<String,Long,String>>()
     private var previousFreshSources:List<String>?=null
     private var lastWakeupKey:List<String>?=null
@@ -313,7 +338,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         val changed=previousFreshSources?.let { it!=signature }==true
         previousFreshSources=signature
         val actionable=report?.rows?.values.orEmpty().filter {
-            (report?.auto==true && it.state=="READY") ||
+            (report?.auto==true && it.state=="READY" && it.cancellation==null) ||
                 (it.state=="HELD" && it.reason=="REFERENCE_REFRESH_REQUIRED")
         }.map { it.item.key.source+":"+it.item.key.record+":"+it.item.version+":"+it.item.grant+":"+it.state }.sorted()
         if(!changed && actionable.isEmpty())return
@@ -733,6 +758,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
         var referenceSelectionFromEditor by remember { mutableStateOf(false) }
+        var cancelSelection by remember(identity,selectedDay) { mutableStateOf<Pair<Reference.Item,Reference.Receipt>?>(null) }
         var referenceRunning by remember { mutableStateOf<Set<Reference.Key>>(emptySet()) }
         var referenceNote by remember { mutableStateOf("") }
         var referenceFailed by remember { mutableStateOf<Map<Reference.Key,Reference.Status>>(emptyMap()) }
@@ -779,6 +805,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 }
             }
         }
+        var localCancelled by remember(client,proofInputs) { mutableStateOf(emptySet<Reference.Key>()) }
+        LaunchedEffect(client,proofInputs) {
+            if(proofInputs.live && proofInputs.report?.rows?.values?.any { it.cancellation!=null }==true) {
+                val confirmed=withContext(Dispatchers.IO) { client.confirmCancelledNative(selectedDay,proofInputs.report) }
+                if(cloud.session()?.let(::sharedBusinessSessionKey)==sharedBusinessSessionKey(session))localCancelled=confirmed
+            }
+        }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
         // Network requests can stall. Fence identity independently; never expire received cache by age.
         LaunchedEffect(client, selectedDay, identity) {
@@ -795,6 +828,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     managementAccount=null
                     referenceSelection=emptyList()
                     referenceSelectionFromEditor=false
+                    cancelSelection=null
                     referenceNote=""
                     referenceFailed=emptyMap()
                 } else if(!sharedBusinessSessionUnexpired(activeSession)) {
@@ -805,6 +839,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap())
                     referenceSelection=emptyList()
                     referenceSelectionFromEditor=false
+                    cancelSelection=null
                 }
             }
         }
@@ -873,23 +908,49 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 gate.target==(item.key.source to item.key.record) && display.editEnabled &&
                 grant.revision==item.grant && Reference.matchesEditorProof(proof,item,bookId,selectedDay,grant.editRevision)
         }
+        fun cancellationReadbackReady(item:Reference.Item):Boolean =
+            display.referenceStatus(item)?.cancellation==null || item.key in localCancelled
         fun canOpenEditorReference(item:Reference.Item):Boolean =
             !busy && pendingEdit==null && journalReady && display.online && !display.stale &&
                 selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay &&
                 display.referenceReport?.manual==true && editorReferenceMatches(listOf(item)) &&
-                item.key !in localConfirmed && display.referenceStatus(item)?.state in setOf("READY","MAPPING_REQUIRED")
+                item.key !in localConfirmed && display.referenceStatus(item)?.state in setOf("READY","MAPPING_REQUIRED") &&
+                cancellationReadbackReady(item)
         fun openEditorReference(item:Reference.Item) {
             if(!canOpenEditorReference(item)) return
             referenceNote=""
             referenceSelectionFromEditor=true
             referenceSelection=listOf(item)
         }
+        fun canCancelEditorReference(item:Reference.Item,receipt:Reference.Receipt?):Boolean =
+            !busy && pendingEdit==null && journalReady && display.online && !display.stale &&
+                selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay &&
+                display.referenceReport?.cancel==true && editorReferenceMatches(listOf(item)) &&
+                item.key in localConfirmed && receipt?.native!=null &&
+                display.referenceStatus(item)?.state=="SERVER_COMMITTED" && display.referenceStatus(item)?.receipt==receipt
+        fun openCancelEditorReference(item:Reference.Item) {
+            val receipt=display.referenceStatus(item)?.receipt ?: return
+            if(canCancelEditorReference(item,receipt))cancelSelection=item to receipt
+        }
+        fun submitCancel(item:Reference.Item,receipt:Reference.Receipt) {
+            if(!canCancelEditorReference(item,receipt))return
+            cancelSelection=null
+            referenceRunning=setOf(item.key)
+            referenceNote=""
+            perform {
+                try {
+                    withContext(Dispatchers.IO) { client.cancelReference(selectedDay,item,receipt) }
+                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                } finally { referenceRunning=emptySet() }
+            }
+        }
         fun submitReferences(items:List<Reference.Item>,fromEditor:Boolean=false) {
             if(busy || (if(fromEditor) !editorReferenceMatches(items) else gate.active) ||
                 pendingEdit!=null || !journalReady || !display.online || display.stale ||
                 selectedDay!=BusinessDayClock.currentDay() || display.serverDay!=selectedDay ||
                 display.referenceReport?.manual!=true || items.isEmpty()) return
-            if(items.any { display.referenceStatus(it)?.state !in setOf("READY","SERVER_COMMITTED") }) return
+            if(items.any { display.referenceStatus(it)?.state !in setOf("READY","SERVER_COMMITTED") ||
+                !cancellationReadbackReady(it) }) return
             referenceRunning=items.map { it.key }.toSet()
             referenceFailed=referenceFailed-items.map { it.key }.toSet()
             referenceNote=""
@@ -914,10 +975,11 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         fun openReferences(items:List<Reference.Item>) {
             if(busy || gate.active || pendingEdit!=null || !journalReady || !display.online || display.stale ||
                 display.referenceReport?.manual!=true || selectedDay!=BusinessDayClock.currentDay() ||
-                display.serverDay!=selectedDay || items.isEmpty()) return
+                display.serverDay!=selectedDay || items.isEmpty() || items.any { !cancellationReadbackReady(it) }) return
             latestRequestEdit.value {
-                if(!busy && !gate.active && pendingEdit==null && items.all { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }) {
+                if(!busy && !gate.active && pendingEdit==null && items.all { cancellationReadbackReady(it) && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }) {
                     referenceSelectionFromEditor=false
+                    cancelSelection=null
                     if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" }) referenceSelection=items
                     else submitReferences(items)
                 }
@@ -1131,10 +1193,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                             onRefresh={ if(gate.overnightOnly) historicalNight?.let { refreshNight(it) }
                                                 else if(g != null && canEdit) refreshEditor(g,sale) },
                                             onClose={gate.close();error=""},
-                                            onSave=::saveEdit,showIncludeControl=true,includeConfirmed=confirmed,
-                                            includeEnabled=permitted && canOpenEditorReference(item),
+                                            onSave=::saveEdit,showIncludeControl=true,
+                                            includeConfirmed=confirmed || (status?.cancellation!=null && item.key !in localCancelled),
+                                            includeEnabled=permitted && (canOpenEditorReference(item) || canCancelEditorReference(item,status?.receipt)),
                                             includeHint=when {
-                                                item.key in referenceRunning -> "正在计入本账本…"
+                                                item.key in referenceRunning -> "正在处理计入状态…"
+                                                status?.cancellation!=null && item.key !in localCancelled -> "服务端已取消，等待本机核对"
+                                                status?.cancellation!=null -> "已取消计入"
                                                 confirmed -> "已计入"
                                                 status?.state=="SERVER_COMMITTED" -> "服务端已计入，等待本机核对"
                                                 referenceFailed[item.key]?.item==item -> Reference.reason(referenceFailed[item.key]?.reason.orEmpty())
@@ -1145,7 +1210,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                                 status?.state=="READY" -> referenceNote
                                                 else -> "计入状态待核对"
                                             },
-                                            onIncludeChange={ if(it) openEditorReference(item) })
+                                            onIncludeChange={ if(it) openEditorReference(item) else openCancelEditorReference(item) })
                                     }
                                 }
                             }
@@ -1228,6 +1293,15 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 } },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
         }
+        cancelSelection?.let { (item,receipt) ->
+            val valid=canCancelEditorReference(item,receipt)
+            AlertDialog(onDismissRequest={if(!busy)cancelSelection=null},
+                title={Text("取消本账本计入")},
+                text={Text(if(valid) "只撤回本笔共享营业的计入，不修改来源账本、本人营业或其他共享记录。再次开启才重新计入。"
+                    else "账本、来源或计入凭据已变化，请刷新后重试。")},
+                confirmButton={TextButton(enabled=valid,onClick={submitCancel(item,receipt)}) { Text("确认取消") }},
+                dismissButton={TextButton(onClick={cancelSelection=null}) { Text("返回") }})
+        }
         if(referenceSelection.isNotEmpty()) {
             val selected=referenceSelection
             val fromEditor=referenceSelectionFromEditor
@@ -1235,7 +1309,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             val valid=display.online && !display.stale && display.referenceReport?.manual==true &&
                 display.serverDay==selectedDay && selectedDay==BusinessDayClock.currentDay() &&
                 pendingEdit==null && journalReady && (if(fromEditor) editorReferenceMatches(selected) else !gate.active) &&
-                live.all { it!=null && it.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }
+                selected.all(::cancellationReadbackReady) && live.all { it!=null && it.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }
             AlertDialog(onDismissRequest={if(!busy)referenceSelection=emptyList()},
                 title={Text("计入本账本")},
                 text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
@@ -1325,7 +1399,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
                 if(selectedAccount==null && isCurrent && referenceItems.isNotEmpty()) {
                     val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    val notReferenced=referenceItems.filter { it.key !in localConfirmed && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                    val notReferenced=referenceItems.filter { it.key !in localConfirmed && cancellationReadbackReady(it) && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                         .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
                     val referenced=referenceItems.filter { it.key in localConfirmed }
                         .map { it.amount }
@@ -1341,7 +1415,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
                         }
                     }
-                    val eligible=referenceItems.filter { display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
+                    val eligible=referenceItems.filter { cancellationReadbackReady(it) && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
                     TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
                         modifier=Modifier.fillMaxWidth()) { Text("一键计入全部（"+eligible.size+"笔可处理）") }
                     TextButton(enabled=!busy && !gate.active,onClick={perform {
@@ -1349,6 +1423,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         if(display.online && !display.stale) {
                             val report=display.referenceReport
                             localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report,retry=true) }
+                            localCancelled=withContext(Dispatchers.IO) { client.confirmCancelledNative(selectedDay,report,retry=true) }
                             pageState.confirmed=localConfirmed
                             pageState.proofInputs=ProofInputs(nativeVersion,display.referenceItems(),report,
                                 selectedDay==BusinessDayClock.currentDay())
@@ -1370,7 +1445,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 val running=item.key in referenceRunning
                                 val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
                                 val label=when {
-                                    running -> "计入中"
+                                    running -> "处理中"
+                                    !cancellationReadbackReady(item) -> "撤回待核对"
                                     status?.state=="READY" && failed!=null -> "计入失败 · 重试"
                                     status?.state=="READY" -> "计入"
                                     status?.state=="MAPPING_REQUIRED" -> "待映射"
@@ -1379,7 +1455,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 }
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                     Text("${snap.label} · ${sale.place}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                    TextButton(enabled=referenceAllowed && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
+                                    TextButton(enabled=referenceAllowed && cancellationReadbackReady(item) && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
                                         onClick={openReferences(listOf(item))}) { Text(label) }
                                 }
                                 val reason=(failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty()

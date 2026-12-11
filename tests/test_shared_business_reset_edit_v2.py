@@ -28,7 +28,8 @@ class SharedEditTest(unittest.TestCase):
         self.assertNotIn("ledgerManager.deviceId",helper)
         self.assertIn('optString("did")',identity)
         # RC2 adds a read-only history status lookup, with the same registered device identity.
-        self.assertEqual(5,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        self.assertEqual(6,UI.count("cloud.sharedBusinessResetDeviceId(session)"))
+        self.assertIn("Reference.cancelRequest(book,day,cloud.sharedBusinessResetDeviceId(session),item,receipt)",UI)
         history=UI.split("private fun readHistoryReferences(",1)[1].split("fun manualReferences(",1)[0]
         self.assertIn("Reference.request(book,day,cloud.sharedBusinessResetDeviceId(session),batch)",history)
         self.assertIn('cloud.sharedBusinessResetRequest(session,"POST","/reference-history-status",body)',history)
@@ -36,7 +37,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertNotIn("nativeAccess.submit(",history)
         self.assertNotIn("cloud.sharedBusinessResetDeviceId()",UI)
         self.assertIn('if (body?.optString("device_id") != device)',cloud)
-        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")',cloud)
+        self.assertIn('setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")',cloud)
 
     def test_same_shape_shared_card_today_only(self):
         page=(B/"ui/AppUi.kt").read_text()
@@ -54,10 +55,14 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('!r.getBoolean("settlement_eligible")',UI)
         self.assertIn('val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")',UI)
         self.assertIn('if(isCurrent && !confirmed)',UI)
-        self.assertIn('BusinessRecordVisibilityToggle(includeConfirmed,includeEnabled && !includeConfirmed && unlocked,',EDIT)
-        self.assertIn('onChange={ if(it) onIncludeChange(true) }',EDIT)
-        self.assertIn('onIncludeChange={ if(it) openEditorReference(item) }',UI)
+        self.assertIn('BusinessRecordVisibilityToggle(includeConfirmed,includeEnabled && unlocked,',EDIT)
+        self.assertIn('onChange=onIncludeChange',EDIT)
+        self.assertIn('onIncludeChange={ if(it) openEditorReference(item) else openCancelEditorReference(item) }',UI)
         self.assertIn('referenceSelectionFromEditor=true',UI)
+        self.assertIn('display.referenceReport?.cancel==true',UI)
+        self.assertIn('Reference.parseCancel(nativeAccess.cancel(body),book,day,item,receipt)',UI)
+        self.assertIn('nativeAccess.confirmed(day,receipt)',UI)
+        self.assertIn('item.key !in localCancelled',UI)
         self.assertIn('Reference.matchesEditorProof(proof,item,bookId,selectedDay,grant.editRevision)',UI)
         self.assertIn('referenceSelectionFromEditor=false',UI)
         self.assertIn('onClick={submitReferences(selected,fromEditor)}',UI)
