@@ -4414,7 +4414,9 @@ private fun BusinessWeatherCard(
     store: StoreOption?,
     currentBook: LedgerBook,
     cloudSyncManager: CloudSyncManager,
-    onOpenDetail: (String, Long?) -> Unit
+    onOpenDetail: (String, Long?) -> Unit,
+    onOpenSharedManagement: (() -> Unit)? = null,
+    sharedManagementEnabled: Boolean = false
 ) {
     // V1.4.7.73: initialise directly from authoritative local weather. LazyColumn
     // may dispose off-screen items and tab switches recreate this composable;
@@ -4686,6 +4688,9 @@ private fun BusinessWeatherCard(
         ) &&
         state.overview == null
     ) {
+        if (onOpenSharedManagement != null) Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.End) {
+            BusinessSharedManagementAction(sharedManagementEnabled,onOpenSharedManagement)
+        }
         return
     }
 
@@ -4716,7 +4721,7 @@ private fun BusinessWeatherCard(
         Row(
             Modifier.padding(
                 horizontal = 10.dp,
-                vertical = 7.dp
+                vertical = 4.dp
             ),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -4725,7 +4730,7 @@ private fun BusinessWeatherCard(
                     state.loading ->
                         "🌤️ ${store?.name ?: "营业天气"} · 更新中…"
                     state.error.isNotBlank() ->
-                        "🌤️ ${store?.name ?: "营业天气"} · ${state.error}"
+                        "🌤️ ${store?.name ?: "营业天气"} · ${if(state.error == "当前营业位置未绑定天气坐标") "未绑定天气" else state.error}"
                     else ->
                         "${weatherEmoji(ov?.current?.code ?: day?.codeDay.orEmpty(), text)} " +
                             "${store?.name.orEmpty()} · ${weatherTemp(temp)} · " +
@@ -4760,8 +4765,17 @@ private fun BusinessWeatherCard(
                     color = BrandGreen
                 )
             }
+            if(onOpenSharedManagement!=null) BusinessSharedManagementAction(sharedManagementEnabled,onOpenSharedManagement)
         }
     }
+}
+
+@Composable
+private fun BusinessSharedManagementAction(enabled:Boolean,onOpen:()->Unit) {
+    Text("共享管理",color=if(enabled) BrandGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+        style=MaterialTheme.typography.labelSmall,
+        modifier=Modifier.clickable(enabled=enabled,onClick=onOpen).padding(horizontal=6.dp,vertical=7.dp),
+        maxLines=1)
 }
 
 @Composable
@@ -11225,6 +11239,9 @@ private fun SessionScreen(
     val sharedSessionKey = cloudSyncManager.session()?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }
     val sharedEditGate = remember(currentBook.id, date, sharedSessionKey) { SharedBusinessInlineGate() }
     var initialShareOverride by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<Boolean?>(null) }
+    var existingShareOverride by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<Boolean?>(null) }
+    // Reuse the existing visibility journal; stage edits until Save.
+    var resolveExistingShare: (Long,Boolean) -> (() -> Boolean)? = { _,_ -> null }
     var confirmedInitialShare by remember(currentBook.id,date,sharedSessionKey) { mutableStateOf<BusinessInitialShareChoice?>(null) }
     val stores = remember(dataVersion) { db.getStores() }
     val partners = remember(dataVersion) { db.getPartners() }
@@ -11471,7 +11488,7 @@ private fun SessionScreen(
         } to null
     }
 
-    fun currentBusinessFingerprint(): String = buildString {
+    fun currentBusinessFingerprint(ignoreExistingShare:Boolean=false): String = buildString {
         append(editingRecordId ?: 0L).append('|')
         append(editingRecordDate.orEmpty()).append('|')
         append(storeId ?: 0L).append('|')
@@ -11488,12 +11505,14 @@ private fun SessionScreen(
         }
         append("overnightTick=").append(overnightTick)
         append("|initialShare=").append(initialShareOverride)
+        append("|existingShare=").append(if(ignoreExistingShare) null else existingShareOverride)
     }
 
     fun clearForm(keepDate: Boolean = true) {
         referencePreview=null
         referenceOriginal=null
         initialShareOverride=null
+        existingShareOverride=null
         if (!keepDate) onWorkDateChange(BusinessDayClock.currentDay())
         editingRecordId = null
         editingRecordDate = null
@@ -11524,6 +11543,7 @@ private fun SessionScreen(
 
     fun loadRecordLocal(r: StoreDailyRecord,referenceNet:Boolean=false) {
         initialShareOverride=null
+        existingShareOverride=null
         editingRecordId = r.id
         editingRecordDate = r.date
         onWorkDateChange(r.date)
@@ -11949,6 +11969,22 @@ private fun SessionScreen(
     fun saveBusinessEdits(): Boolean {
         if (sharedEditGate.active) return false
         if (referenceBusy) return false
+        val shareWrite=existingShareOverride?.let { enabled ->
+            val id=editingRecordId
+            val action=if(id!=null && editingRecordDate==date) resolveExistingShare(id,enabled) else null
+            if(action==null) {
+                message="共享状态已变化，请重新打开营业记录核对";isError=true;return false
+            }
+            action
+        }
+        // Visibility-only changes must not rewrite a financial record.
+        if(shareWrite!=null && currentBusinessFingerprint(ignoreExistingShare=true)==businessBaselineFingerprint) {
+            if(!runCatching { shareWrite() }.getOrDefault(false)) {
+                message="共享设置未提交，请核对后重试";isError=true;return false
+            }
+            clearForm();newBusinessFormExpanded=false
+            message="共享设置待同步核对";isError=false;onChanged();return true
+        }
         val ownProof=referencePreview
         if(ownProof!=null) {
             val original=referenceOriginal ?: return false
@@ -11972,8 +12008,10 @@ private fun SessionScreen(
                     try {
                         withContext(Dispatchers.IO){cloudSyncManager.commitReferenceOwn(session,currentBook,db,ownProof,"save",form)}
                         if(referenceScopeValid()) {
+                            val shareAccepted=shareWrite==null || runCatching { shareWrite() }.getOrDefault(false)
                             clearForm();newBusinessFormExpanded=false
-                            message="本人营业已确认保存，原同步将更新合计";isError=false;onChanged()
+                            message="本人营业已确认保存，原同步将更新合计"+if(!shareAccepted) "；共享设置未提交，请重新核对" else if(shareWrite!=null) "；共享设置待确认" else ""
+                            isError=!shareAccepted;onChanged()
                         }
                     } catch(e:kotlinx.coroutines.CancellationException){throw e}
                     catch(e:Exception){if(referenceScopeValid()){message="本人营业保存未确认："+(e.message?.take(120) ?: "请同步后核对");isError=true}}
@@ -12159,6 +12197,11 @@ private fun SessionScreen(
             }
         }
 
+        if(shareWrite!=null) {
+            val accepted=runCatching { shareWrite() }.getOrDefault(false)
+            message += if(accepted) "；共享设置待同步核对" else "；营业已保存，共享设置未提交，请重新核对"
+            if(!accepted) isError=true
+        }
         clearForm()
         newBusinessFormExpanded = false
         onChanged()
@@ -12307,6 +12350,40 @@ private fun SessionScreen(
             sharedSessionKey!=null && db.initialBusinessShareNeedsReview(sid,currentBook.id,sharedSessionKey)
         }.toSet()
     }
+    fun shareValue(recordId:Long):Boolean? {
+        val initial=ownInitialShares[recordId]
+        if(initial!=null) return initial.choice.enabled.takeIf {
+            sharedSessionKey!=null && initial.choice.sessionKey==sharedSessionKey && initial.choice.book==currentBook.id
+        }
+        if(!sharedBusinessSection.visibilityEnabled) return null
+        val sid=ownVisibilityIds[recordId] ?: return null
+        val visibility=ownerShareState?.records?.firstOrNull { it.recordId==sid } ?: return null
+        val pending=sharedBusinessSection.visibilityIntents.firstOrNull { it.record==sid && it.day==date }
+        return pending?.enabled ?: visibility.enabled
+    }
+    fun canChangeShare(recordId:Long):Boolean {
+        val initial=ownInitialShares[recordId]
+        if(initial!=null) return initial.request==null && sharedSessionKey!=null &&
+            initial.choice.sessionKey==sharedSessionKey && initial.choice.book==currentBook.id &&
+            currentBook.permission=="OWNER" && currentBook.cloudBookId==currentBook.id
+        val sid=ownVisibilityIds[recordId] ?: return false
+        val own=ownerShareState ?: return false
+        return sharedBusinessSection.visibilityEnabled && own.day==date &&
+            own.records.any { it.recordId==sid } &&
+            !sharedBusinessSection.visibilityBusy &&
+            sharedBusinessSection.visibilityIntents.none { it.record==sid && it.day==date }
+    }
+    resolveExistingShare = resolve@{ id,enabled ->
+        if(!canChangeShare(id)) return@resolve null
+        if(shareValue(id)==enabled) return@resolve { true }
+        val initial=ownInitialShares[id]
+        if(initial!=null) {
+            val sessionKey=sharedSessionKey ?: return@resolve null
+            return@resolve { db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sessionKey,enabled) }
+        }
+        val sid=ownVisibilityIds[id] ?: return@resolve null
+        return@resolve { sharedBusinessSection.onRecordShare(sid,enabled) }
+    }
     var trafficPreviewRecord by remember { mutableStateOf<StoreDailyRecord?>(null) }
     trafficPreviewRecord?.let { record ->
         CustomerTrafficQuickPreviewSheet(
@@ -12323,8 +12400,8 @@ private fun SessionScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         item {
             BusinessDateHeader(
@@ -12393,16 +12470,24 @@ private fun SessionScreen(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                businessWeatherStores.distinctBy { it.id }.forEach { weatherStore ->
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val weatherRows=businessWeatherStores.distinctBy { it.id }
+                weatherRows.forEachIndexed { index,weatherStore ->
                     BusinessWeatherCard(
                         db = db,
                         date = date,
                         store = weatherStore,
                         currentBook = currentBook,
                         cloudSyncManager = cloudSyncManager,
-                        onOpenDetail = { day, location -> onRequestLeave { onOpenWeather(day, location) } }
+                        onOpenDetail = { day, location -> onRequestLeave { onOpenWeather(day, location) } },
+                        onOpenSharedManagement = sharedBusinessSection.onOpenManagement.takeIf { index==weatherRows.lastIndex },
+                        sharedManagementEnabled = sharedBusinessSection.managementEnabled
                     )
+                }
+                if(weatherRows.isEmpty()) sharedBusinessSection.onOpenManagement?.let { action ->
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                        BusinessSharedManagementAction(sharedBusinessSection.managementEnabled,action)
+                    }
                 }
             }
         }
@@ -12460,18 +12545,22 @@ private fun SessionScreen(
             ) {
                 record ->
                 Card(
-                    onClick = {
-                        onRequestLeave {
-                            protectHistoricalAction(
-                                record.date,
-                                "修改 ${record.date} · ${record.storeName} 营业记录"
-                            ) {
-                                loadRecord(record)
+                    modifier=Modifier.fillMaxWidth().combinedClickable(
+                        onClick={
+                            onRequestLeave {
+                                protectHistoricalAction(record.date,"修改 ${record.date} · ${record.storeName} 营业记录") {
+                                    loadRecord(record)
+                                }
+                            }
+                        },
+                        onLongClick={
+                            if(!sharedEditGate.busy) onRequestLeave {
+                                protectHistoricalAction(record.date,"删除 ${record.date} · ${record.storeName} 营业记录") {
+                                    deleteRecord=record
+                                }
                             }
                         }
-                    },
-                    modifier =
-                        Modifier.fillMaxWidth(),
+                    ),
                     colors =
                         CardDefaults.cardColors(
                             containerColor =
@@ -12491,70 +12580,26 @@ private fun SessionScreen(
                 ) {
                     Column(
                         Modifier.padding(
-                            horizontal = 12.dp,
-                            vertical = 9.dp
+                            horizontal = 10.dp,
+                            vertical = 6.dp
                         ),
                         verticalArrangement =
-                            Arrangement.spacedBy(
-                                5.dp
-                            )
+                            Arrangement.spacedBy(3.dp)
                     ) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment =
                                 Alignment.CenterVertically
                         ) {
-                            Text(
-                                if (
-                                    record.storeName ==
-                                    "共用货品"
-                                ) {
-                                    "未知位置（旧数据）"
-                                } else {
-                                    record.storeName
-                                },
-                                modifier =
-                                    Modifier.weight(
-                                        1f
-                                    ),
-                                fontWeight =
-                                    FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            val initial=ownInitialShares[record.id]
-                            if(initial!=null) {
-                                val canChange=initial.request==null && sharedSessionKey!=null &&
-                                    initial.choice.sessionKey==sharedSessionKey && initial.choice.book==currentBook.id &&
-                                    currentBook.permission=="OWNER" && currentBook.cloudBookId==currentBook.id
-                                BusinessRecordVisibilityToggle(initial.choice.enabled,canChange,
-                                    pendingLabel=if(initial.request==null) "待同步" else "待确认",
-                                    onChange={ enabled ->
-                                        if(sharedSessionKey!=null && db.changeUnsealedInitialBusinessShare(initial.recordId,currentBook.id,sharedSessionKey,enabled)) {
-                                            message="共享设置已在本机保存，待营业同步"
-                                            isError=false
-                                        } else {
-                                            message="营业已进入上传确认，请核对后再修改共享"
-                                            isError=true
-                                        }
-                                        onChanged()
-                                    })
-                                Spacer(Modifier.width(6.dp))
-                            } else if(sharedBusinessSection.visibilityEnabled) {
-                                val sid=ownVisibilityIds[record.id]
-                                val visibility=sharedBusinessSection.ownVisibility?.records?.firstOrNull { it.recordId==sid }
-                                if(visibility==null) Text("待核对共享",style=MaterialTheme.typography.labelSmall,
-                                    color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                else {
-                                    val pending=sharedBusinessSection.visibilityIntents.firstOrNull { it.record==sid && it.day==record.date }
-                                    BusinessRecordVisibilityToggle(pending?.enabled ?: visibility.enabled,
-                                        !sharedBusinessSection.visibilityBusy && pending==null,
-                                        pendingLabel=if(pending==null) "" else if(pending.error.isEmpty()) "待同步" else "需核对",
-                                        onChange={ sharedBusinessSection.onRecordShare(visibility.recordId,it) })
-                                }
-                                Spacer(Modifier.width(6.dp))
+                            Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(if(record.storeName=="共用货品") "未知位置（旧数据）" else record.storeName,
+                                    modifier=Modifier.weight(1f,fill=false),fontWeight=FontWeight.Bold,
+                                    maxLines=1,overflow=TextOverflow.Ellipsis)
+                                if(shareValue(record.id)==true) BusinessShareStatusIcon(BrandGreen)
                             }
                             Text(
-                                "营业额 ${money(record.revenue)}",
+                                money(record.revenue),
                                 color =
                                     BrandGreen,
                                 fontWeight =
@@ -12574,25 +12619,7 @@ private fun SessionScreen(
                                 }) { Text("已核对") }
                             }
                         }
-                        val receiptSummary =
-                            if (record.receiptSplits.isNotEmpty()) {
-                                record.receiptSplits
-                                    .joinToString(" · ") { split ->
-                                        "${split.partnerName} ${money(split.amount)}"
-                                    }
-                            } else {
-                                val legacyName =
-                                    listOf(
-                                        record.wechatCollectorName,
-                                        record.alipayCollectorName,
-                                        record.cashCollectorName
-                                    ).firstOrNull { it.isNotBlank() && it != "未指定" }.orEmpty()
-                                if (legacyName.isNotBlank() && record.revenue > 0) {
-                                    "$legacyName ${money(record.revenue)}"
-                                } else {
-                                    ""
-                                }
-                            }
+                        val receiptSummary = compactBusinessReceiptSummary(record)
 
                         Text(
                             "微信 ${money(record.wechatIncome)}   " +
@@ -12608,34 +12635,10 @@ private fun SessionScreen(
                                     .typography
                                     .bodySmall,
                             color =
-                                Color.DarkGray,
-                            maxLines = 2
+                                Color.DarkGray
                         )
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (editingRecordId == record.id) {
-                                Text(
-                                    "正在原地编辑",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = BrandGreen,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "取消编辑",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.clickable {
-                                        onRequestLeave {
-                                            discardBusinessEdits()
-                                            message = "已取消编辑"
-                                        }
-                                    }
-                                )
-                                Spacer(Modifier.width(12.dp))
-                            } else Spacer(Modifier.weight(1f))
-                            if(isReferenceRecord(record) && referenceNightAllowed(record) && currentBook.permission=="OWNER") {
+                        if(isReferenceRecord(record) && referenceNightAllowed(record) && currentBook.permission=="OWNER") {
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
                                 Text("凌晨收款",style=MaterialTheme.typography.labelSmall,color=BrandGreen,
                                     modifier=Modifier.clickable(enabled=!referenceBusy && !sharedEditGate.busy) {
                                         onRequestLeave {
@@ -12643,21 +12646,8 @@ private fun SessionScreen(
                                                 discardBusinessEdits();requestReferenceNight(record)
                                             }
                                         }
-                                    }.padding(horizontal=6.dp,vertical=5.dp))
+                                    }.padding(horizontal=6.dp,vertical=3.dp))
                             }
-                            Text(
-                                "删除",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.78f),
-                                modifier = Modifier.clickable(enabled = !sharedEditGate.busy) {
-                                    onRequestLeave {
-                                        protectHistoricalAction(
-                                            record.date,
-                                            "删除 ${record.date} · ${record.storeName} 营业记录"
-                                        ) { deleteRecord = record }
-                                    }
-                                }.padding(horizontal = 6.dp, vertical = 5.dp)
-                            )
                         }
                     }
                 }
@@ -12692,6 +12682,9 @@ private fun SessionScreen(
             }
         } else {
 
+        val canShowInitialShare=editingRecordId==null && selectedStore!=null && !db.hasBusinessIdentity(date,selectedStore) && maySetInitialShare
+        val editShareId=editingRecordId
+        val editShareValue=editShareId?.let { shareValue(it) }
         item {
             Row(
                 Modifier
@@ -12771,17 +12764,18 @@ private fun SessionScreen(
                 ) {
                     actualEndTime = it
                 }
+                if(canShowInitialShare || initialShareOverride!=null) {
+                    BusinessRecordVisibilityToggle(initialShareOverride ?: initialDefault,canShowInitialShare,
+                        onChange={ initialShareOverride=it })
+                } else if(editShareId!=null && (editShareValue!=null || existingShareOverride!=null)) {
+                    BusinessRecordVisibilityToggle(existingShareOverride ?: editShareValue ?: false,
+                        !referenceBusy && canChangeShare(editShareId),
+                        onChange={ enabled -> existingShareOverride=enabled.takeIf { it!=editShareValue } })
+                }
             }
-        }
-
-        val canShowInitialShare=editingRecordId==null && selectedStore!=null && !db.hasBusinessIdentity(date,selectedStore) && maySetInitialShare
-        if(canShowInitialShare || initialShareOverride!=null) item {
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Text("新营业共享",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                BusinessRecordVisibilityToggle(initialShareOverride ?: initialDefault,canShowInitialShare,
-                    onChange={ initialShareOverride=it })
-                if(initialShareOverride!=null) TextButton(onClick={initialShareOverride=null}) { Text("恢复默认") }
-            }
+            if(initialShareOverride!=null) Text("恢复默认共享设置",color=BrandGreen,
+                style=MaterialTheme.typography.labelSmall,
+                modifier=Modifier.clickable { initialShareOverride=null }.padding(vertical=3.dp))
         }
         if (receiptRows.size > 1) {
             item {
@@ -13140,10 +13134,10 @@ private fun SessionScreen(
             ) {
                 Column(
                     Modifier.padding(
-                        horizontal = 12.dp,
-                        vertical = 9.dp
+                        horizontal = 10.dp,
+                        vertical = 6.dp
                     ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -13250,33 +13244,13 @@ private fun SessionScreen(
                                     }
                                 }
                                 Text(
-                                    "营业额 ${money(record.revenue)}",
+                                    money(record.revenue),
                                     color = BrandGreen,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
 
-                            val receiptSummary =
-                                if (record.receiptSplits.isNotEmpty()) {
-                                    record.receiptSplits
-                                        .joinToString(" · ") { split ->
-                                            "${split.partnerName} ${money(split.amount)}"
-                                        }
-                                } else {
-                                    val legacyName =
-                                        listOf(
-                                            record.wechatCollectorName,
-                                            record.alipayCollectorName,
-                                            record.cashCollectorName
-                                        ).firstOrNull {
-                                            it.isNotBlank() && it != "未指定"
-                                        }.orEmpty()
-                                    if (legacyName.isNotBlank() && record.revenue > 0) {
-                                        "$legacyName ${money(record.revenue)}"
-                                    } else {
-                                        ""
-                                    }
-                                }
+                            val receiptSummary = compactBusinessReceiptSummary(record)
 
                             Text(
                                 "微信 ${money(record.wechatIncome)}   " +
@@ -13288,8 +13262,7 @@ private fun SessionScreen(
                                         ""
                                     },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray,
-                                maxLines = 2
+                                color = Color.Gray
                             )
                         }
                     }
@@ -13562,6 +13535,21 @@ private fun SessionScreen(
             deleteRecord = null
         }
     }
+}
+
+// Presentation only: group real collector identities, never recalculate ledger totals.
+private fun compactBusinessReceiptSummary(record:StoreDailyRecord):String {
+    val rows=if(record.receiptSplits.isNotEmpty()) record.receiptSplits.map {
+        Triple(it.partnerId,it.partnerName,it.amount)
+    } else listOf(
+        Triple(record.wechatCollectorId,record.wechatCollectorName,record.wechatIncome),
+        Triple(record.alipayCollectorId,record.alipayCollectorName,record.alipayIncome),
+        Triple(record.cashCollectorId,record.cashCollectorName,record.cashIncome)
+    ).filter { it.third>0.005 }
+    val collectors=rows.filter { it.second.isNotBlank() && it.second!="未指定" }
+        .groupBy { if(it.first>0L) "id:${it.first}" else "name:${it.second}" }.values
+    return if(collectors.size==1) collectors.single().first().second
+        else collectors.joinToString(" · ") { group -> "${group.first().second} ${money(group.sumOf { it.third })}" }
 }
 
 @Composable
