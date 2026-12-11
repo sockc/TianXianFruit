@@ -4,6 +4,10 @@ import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
@@ -19,7 +23,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -531,9 +534,9 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
-    val session = cloud.session() ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("请先登录云端账号") })
+    val session = cloud.session() ?: return SharedBusinessSection(false, content = {})
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled)
-        return SharedBusinessSection(false, content = { SharedBusinessUnavailable("仅已同步的自有云端账本可使用") })
+        return SharedBusinessSection(false, content = {})
     val bookId = runCatching { Policy.uuid(book.cloudBookId) }.getOrNull()
         ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("云端账本身份异常") })
     if (runCatching { Policy.day(selectedDay) }.isFailure) return SharedBusinessSection(false, content = { SharedBusinessUnavailable("营业日期异常") })
@@ -1153,12 +1156,25 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager, book: L
 /** Compact editor switch; the caller owns draft persistence. */
 @Composable
 internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,pendingLabel:String="",onChange:(Boolean)->Unit) {
-    Column(horizontalAlignment=Alignment.CenterHorizontally) {
-        Text(pendingLabel.ifBlank { "共享" },style=MaterialTheme.typography.labelSmall,
-            color=if(checked) Color(0xFF13A868) else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines=1)
-        Switch(checked=checked,onCheckedChange=onChange,enabled=enabled,
-            modifier=Modifier.width(48.dp).height(40.dp).graphicsLayer { scaleX=0.64f;scaleY=0.64f })
+    val label=pendingLabel.ifBlank { "共享" }
+    val activeColor=Color(0xFF13A868)
+    val trackColor=(if(checked) activeColor else MaterialTheme.colorScheme.outline)
+        .copy(alpha=if(enabled) 1f else 0.45f)
+    // Only the visual track is small. The entire label/control is a 48dp target.
+    Column(Modifier.width(48.dp).heightIn(min=48.dp)
+        .semantics { contentDescription=label }
+        .toggleable(value=checked,enabled=enabled,role=Role.Switch,onValueChange=onChange),
+        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+        Text(label,style=MaterialTheme.typography.labelSmall,
+            color=if(checked) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+        Spacer(Modifier.height(5.dp))
+        Canvas(Modifier.size(width=32.dp,height=18.dp)) {
+            drawRoundRect(trackColor,size=Size(size.width,size.height),
+                cornerRadius=CornerRadius(size.height/2f))
+            val radius=7.dp.toPx()
+            drawCircle(Color.White.copy(alpha=if(enabled) 1f else 0.8f),radius=radius,
+                center=Offset(if(checked) size.width-size.height/2f else size.height/2f,size.height/2f))
+        }
     }
 }
 
