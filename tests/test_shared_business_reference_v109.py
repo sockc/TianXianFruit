@@ -65,7 +65,15 @@ class ReferenceV109Contract(unittest.TestCase):
         self.assertNotIn('dispatchBusinessReferenceV108(current, cloudBook.id)',C)
         self.assertIn('enqueueSharedImport(book, current, cloudBook.id',C)
         self.assertIn('now-lastWakeupMs<60_000L',UI)
-        self.assertIn('state.rows.filter { (it.kind to it.id) in required }',UI)
+        # V115 no longer reads the mapping-state rows. Preserve the equivalent
+        # exact-identity checks at the new authoritative cutover and totals paths.
+        self.assertNotIn('state.rows.filter { (it.kind to it.id) in required }',UI)
+        cutover=(ROOT/"sync/DirectBusinessV115Cutover.kt").read_text()
+        screen=(ROOT/"sync/DirectBusinessV115Screen.kt").read_text()
+        self.assertIn('require(selected.distinct().size==selected.size && selected.toSet()==prefs.entries.filter{it.usable}.map{it.source}.toSet())',cutover)
+        self.assertIn('require(ids.distinct().size==ids.size && items.all { it["action"] in setOf("RESTORE_OWN","RETIRE_PURE_COPY","KEEP_TOMBSTONE") })',cutover)
+        self.assertIn('require(fresh==proof.preferences)',cutover)
+        self.assertIn('actual.size==subscriptions.size && actual==expected',screen)
 
 if __name__=="__main__":
     unittest.main()
