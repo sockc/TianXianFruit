@@ -1,0 +1,100 @@
+package com.tianxian.fruit.sync
+
+import java.math.BigDecimal
+
+/** UI-independent controller for the existing profit and settlement controls.
+ * Run on IO; only server-confirmed results may be shown as saved. No local finance writes.
+ * A preview is a one-shot proof bound to scope and exact ratio ordering. */
+internal class DirectBusinessV115Finance(
+    private val journal: DirectBusinessV115Operations.Journal,
+    private val transport: DirectBusinessV115Operations.Transport
+) {
+    private val operations = DirectBusinessV115Operations(journal, transport)
+    data class Transfer(val id:String?, val from:String, val to:String, val amount:Long, val paid:Long, val fromName:String=from, val toName:String=to)
+    data class Partner(val id:String,val nativeId:String,val name:String)
+    data class Preview(val scope:DirectBusinessV115.Scope, val kind:String,
+        val requested:List<DirectBusinessV115.Ratio>?, val value:DirectBusinessV115.FinancePreview,
+        val transfers:List<Transfer>, val partners:List<Partner> = emptyList(),
+        val suggested:List<DirectBusinessV115.Ratio> = emptyList())
+    data class Payment(val scope:DirectBusinessV115.Scope, val value:DirectBusinessV115.Payment,
+        val revenue:Long, val profit:Long, val transfers:List<Transfer>)
+    private var preview:Preview?=null
+    private var payment:Payment?=null
+    private fun verifyScope(scope:DirectBusinessV115.Scope,r:Map<*,*>) {
+        require(r["book_id"]==scope.book && r["day"]==scope.day) { "DIRECT_FINANCE_SCOPE_CHANGED" }
+    }
+    private fun obj(v:Any?)=v as? Map<*,*> ?: error("OBJECT_REQUIRED")
+    private fun arr(v:Any?)=v as? List<*> ?: error("ARRAY_REQUIRED")
+    private fun str(v:Any?)=(v as? String)?.takeIf { it.isNotBlank() && it.length<=80 } ?: error("IDENTITY_REQUIRED")
+    private fun number(v:Any?):Long=when(v){is Long->v;is Int->v.toLong();else->error("INTEGER_REQUIRED")}
+    private fun decimalFen(v:Any?):Long {
+        val s=v as? String ?: error("DECIMAL_REQUIRED")
+        require(s.matches(Regex("-?[0-9]+\\.[0-9]{2}")))
+        return BigDecimal(s).movePointRight(2).longValueExact()
+    }
+    @Synchronized fun invalidate(){ preview=null; payment=null }
+    @Synchronized fun hasPending(scope:DirectBusinessV115.Scope)=journal.load(scope)!=null
+    @Synchronized fun readPreview(scope:DirectBusinessV115.Scope,kind:String,ratios:List<DirectBusinessV115.Ratio>?):Preview {
+        invalidate()
+        val requested=ratios?.toList()
+        val r=transport.post(scope,"/finance/preview",DirectBusinessV115.financePreview(scope,kind,requested))
+        verifyScope(scope,r);require(r["kind"]==kind)
+        val parsed=DirectBusinessV115.parseFinancePreview(r)
+        require(requested==null || parsed.ratios==requested) { "DIRECT_RATIOS_CHANGED" }
+        val partners=r["partners"]?.let { raw -> arr(raw).map { v ->
+            val p=obj(v);Partner(str(p["partner"]),str(p["native_id"]),str(p["name"]))
+        }.also { entries ->
+            require(entries.map{it.id}.distinct().size==entries.size && entries.map{it.nativeId}.distinct().size==entries.size)
+            require(entries.map{it.id}.containsAll(parsed.ratios.map{it.partner}))
+        } } ?: emptyList()
+        val transfers=if(kind=="cash") {
+            val details=obj(r["details"])
+            require(decimalFen(details["revenue"])==parsed.revenue && decimalFen(details["purchase"])==parsed.purchase &&
+                decimalFen(details["expense"])==parsed.expense && decimalFen(details["profit"])==parsed.profit)
+            val center=str(details["center_partner_id"])
+            val rows=arr(details["rows"]).map(::obj)
+            val ids=rows.map { str(it["partner_id"]) }
+            require(ids.distinct().size==ids.size && center in ids)
+            arr(details["transfers"]).map { raw ->
+                val t=obj(raw);val from=str(t["from_partner_id"]);val to=str(t["to_partner_id"]);val amount=decimalFen(t["amount"])
+                require(from!=to && from in ids && to in ids && amount>0 && (from==center || to==center))
+                Transfer(null,from,to,amount,0,rows.first { it["partner_id"]==from }["partner_name"]?.let(::str) ?: from,rows.first { it["partner_id"]==to }["partner_name"]?.let(::str) ?: to)
+            }.also { require(it.map { t->t.from to t.to }.distinct().size==it.size) }
+        } else { require(r["details"]==null);emptyList() }
+        val suggested=r["suggested_allocations"]?.let { raw -> arr(raw).map { v ->
+            val a=obj(v);DirectBusinessV115.Ratio(str(a["partner"]),number(a["milli_percent"]))
+        }.also { entries ->
+            require(entries.isEmpty() || (entries.size<=100 && entries.map{it.partner}.distinct().size==entries.size &&
+                partners.map{it.id}.containsAll(entries.map{it.partner}) && entries.sumOf{it.milliPercent}==100000L))
+        } } ?: emptyList()
+        return Preview(scope,kind,requested,parsed,transfers,partners,suggested).also { preview=it }
+    }
+    @Synchronized fun save(current:DirectBusinessV115.Scope,proof:Preview,operatingDay:String):Map<String,Any?> {
+        check(current.day==operatingDay && current==proof.scope && preview===proof && !hasPending(current)) { "DIRECT_PREVIEW_REFRESH_REQUIRED" }
+        val command=DirectBusinessV115.financeCommit(current,proof.kind,proof.value.token,proof.requested)
+        invalidate() // never reuse after an attempted write, even on timeout
+        return operations.submit(current,command)
+    }
+    @Synchronized fun readPayment(scope:DirectBusinessV115.Scope):Payment {
+        invalidate()
+        val r=transport.post(scope,"/payment/view",scope.body());verifyScope(scope,r)
+        val parsed=DirectBusinessV115.payment(r)
+        val transfers=arr(r["transfers"]).map { raw ->
+            val t=obj(raw);val id=str(t["sync_id"]);val pair=parsed.transfers.getValue(id)
+            val from=str(t["from_partner_id"]);val to=str(t["to_partner_id"]);require(from!=to)
+            Transfer(id,from,to,pair.first,pair.second,t["from_partner_name"]?.let(::str) ?: from,t["to_partner_name"]?.let(::str) ?: to)
+        }
+        return Payment(scope,parsed,number(r["revenue"]).also{require(it>=0)},number(r["profit"]),transfers).also{payment=it}
+    }
+    @Synchronized fun record(current:DirectBusinessV115.Scope,proof:Payment,targets:Map<String,Long>,operatingDay:String):Map<String,Any?> {
+        check(current.day==operatingDay && current==proof.scope && payment===proof && proof.value.mayPay(true) && !hasPending(current)) { "DIRECT_PAYMENT_REFRESH_REQUIRED" }
+        require(targets.isNotEmpty() && targets.all { (id,v)->proof.value.transfers[id]?.let { v in 0..it.first }==true })
+        val command=DirectBusinessV115.paymentCommit(current,proof.value.token,targets)
+        invalidate()
+        return operations.submit(current,command)
+    }
+    @Synchronized fun recover(current:DirectBusinessV115.Scope):Map<String,Any?>? { invalidate();return operations.recover(current) }
+    @Synchronized fun retry(current:DirectBusinessV115.Scope,operatingDay:String):Map<String,Any?> {
+        check(current.day==operatingDay);invalidate();return operations.retrySameDay(current)
+    }
+}

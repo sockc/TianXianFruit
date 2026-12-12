@@ -43,6 +43,10 @@ import com.tianxian.fruit.sync.SharedBusinessCachePolicyV129 as CachePolicy
 import com.tianxian.fruit.sync.SharedBusinessMappingV108 as Mapping
 import com.tianxian.fruit.sync.SharedBusinessReferenceV109 as Reference
 import com.tianxian.fruit.sync.SharedBusinessVisibilityQueuePolicy as QueuePolicy
+import com.tianxian.fruit.sync.DirectBusinessV115
+import com.tianxian.fruit.sync.DirectBusinessV115Screen
+import com.tianxian.fruit.sync.DirectBusinessV115Cutover
+import com.tianxian.fruit.sync.DirectBusinessV115Operations
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
 import kotlinx.coroutines.CancellationException
@@ -74,11 +78,13 @@ private data class Display(val available: Boolean = false, val online: Boolean =
     val visibilityIntents:List<VisibilityIntent> = emptyList(),val visibilityQueueError:String="",
     val initialVisibilityEnabled:Boolean=false, val referenceMappingEnabled:Boolean=false,
     val referenceMappings:Map<String,Mapping.State> = emptyMap(),
-    val referenceReport:Reference.Report?=null, val referenceIssue:String="",val referenceAutoBlock:String="")
+    val referenceReport:Reference.Report?=null, val referenceIssue:String="",val referenceAutoBlock:String="",
+    val direct:DirectBusinessV115Screen.State=DirectBusinessV115Screen.State())
 
 private fun referenceItem(s:Snapshot,sale:Sale)=Reference.Item(
     Reference.Key(s.source,sale.id),s.revision,sale.details.getLong("row_version"),sale.amount)
-private fun Display.referenceItems()=snapshots.flatMap { s -> s.rows.map { referenceItem(s,it) } }
+// V115 candidate: old receipt verification is no longer a screen data source.
+private fun Display.referenceItems():List<Reference.Item> = emptyList()
 private fun Display.referenceStatus(item:Reference.Item):Reference.Status? =
     if(!online || stale) null else referenceReport?.rows?.get(item.key)?.takeIf { it.item==item }
 
@@ -248,8 +254,38 @@ private fun snapshotFresh(s:Snapshot,maxAge:Long):Boolean = runCatching {
 }.getOrDefault(false)
 
 private class ResetClient(private val cloud: CloudSyncManager, private val session: CloudSession,
-    private val book: String, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal,
+    private val book: String, private val ledger:LedgerBook, private val cache: SnapshotCache, private val visibilityJournal:SharedBusinessVisibilityJournal,
     private val nativeAccess:Reference.NativeAccess) {
+    private var directState=DirectBusinessV115Screen.State()
+    private fun directScope(day:String)=DirectBusinessV115.Scope(
+        requireNotNull(sharedBusinessSessionKey(session)),book,day,cloud.sharedBusinessResetDeviceId(session))
+    private val directTransport=DirectBusinessV115Operations.Transport { scope,path,body ->
+        cloud.directBusinessV115Call(session,ledger,scope,path,body)
+    }
+    private fun refreshDirect(day:String):DirectBusinessV115Screen.State {
+        if(day!=BusinessDayClock.currentDay())return directState.unavailable()
+        val previousMode=directState.mode
+        directState=try { DirectBusinessV115Screen.read(directState,directScope(day),directTransport) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { directState.unavailable() }
+        if(previousMode==DirectBusinessV115.Mode.LEGACY && directState.mode==DirectBusinessV115.Mode.DIRECT && directState.fresh) nativeAccess.scheduleReadback()
+        return directState
+    }
+    fun setDirectPreference(day:String,source:String,enabled:Boolean,prior:DirectBusinessV115Screen.State):DirectBusinessV115Screen.State = synchronized(cache.lock) {
+        require(stillSignedIn() && day==BusinessDayClock.currentDay())
+        directState=prior.unavailable()
+        DirectBusinessV115Screen.update(prior,directScope(day),source,enabled,directTransport).also { directState=it }
+    }
+    fun previewDirectCutover(day:String,prior:DirectBusinessV115Screen.State):DirectBusinessV115Cutover.Proof = synchronized(cache.lock) {
+        require(stillSignedIn() && day==BusinessDayClock.currentDay())
+        DirectBusinessV115Cutover.preview(prior,directScope(day),directTransport)
+    }
+    fun commitDirectCutover(day:String,prior:DirectBusinessV115Screen.State,proof:DirectBusinessV115Cutover.Proof):DirectBusinessV115Screen.State = synchronized(cache.lock) {
+        require(stillSignedIn() && day==BusinessDayClock.currentDay())
+        directState=prior.unavailable()
+        try { DirectBusinessV115Cutover.commit(prior,directScope(day),proof,directTransport).also { directState=it } }
+        finally { nativeAccess.scheduleReadback() }
+    }
     private var lastOwn:Visibility.OwnState?=null
     private var prefetchCursor=0
     private var deltaEnabled=false
@@ -264,6 +300,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             g.source,book,day,g.revision)
     }
     fun saveMapping(g:Grant,state:Mapping.State,row:Mapping.Row,target:Mapping.Target):Mapping.State = synchronized(cache.lock) {
+        check(false) { "旧计入已停用" }
         require(stillSignedIn() && g.recipient==book && g.state=="ACTIVE" &&
             state.source==g.source && state.recipient==book && state.grant==g.revision)
         val raw=cloud.sharedBusinessResetRequest(session,"POST","/reference-mappings",Mapping.change(state,row,target))
@@ -292,6 +329,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         return Reference.Report(false,false,reports.flatMap { it.rows.entries }.associate { it.key to it.value })
     }
     fun manualReferences(day:String,items:List<Reference.Item>):List<Reference.Status> = synchronized(cache.lock) {
+        check(false) { "旧计入已停用" }
         require(stillSignedIn() && day==BusinessDayClock.currentDay())
         // Recheck exact selected identities and versions immediately before each request.
         // Do not retry with new versions, cached amounts or a changed account.
@@ -303,6 +341,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         }
     }
     fun cancelReference(day:String,item:Reference.Item,receipt:Reference.Receipt):Reference.Cancellation = synchronized(cache.lock) {
+        check(false) { "旧计入已停用" }
         require(stillSignedIn() && day==BusinessDayClock.currentDay())
         val fresh=requireNotNull(readReferences(day,listOf(item)))
         val row=fresh.rows.getValue(item.key)
@@ -396,7 +435,7 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
         queueStatus(Display(available=visible.isNotEmpty() || own!=null || authorization!=null,
             grants=authorization?.grants.orEmpty(),snapshots=visible,stale=true,
             serverDay=authorization?.serverDay.orEmpty(),historyEnabled=authorization?.history==true || visible.isNotEmpty(),
-            ownVisibility=own,visibilityEnabled=own!=null,initialVisibilityEnabled=own!=null && cache.cachedInitialCapability(day)))
+            ownVisibility=own,visibilityEnabled=own!=null,initialVisibilityEnabled=own!=null && cache.cachedInitialCapability(day),direct=directState.unavailable()))
     }
     fun queue(intent:VisibilityIntent)=synchronized(cache.lock) {
         require(stillSignedIn() && intent.book==book)
@@ -546,59 +585,13 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
                 if(denied(e) || (e is CloudApiException && e.statusCode in setOf(409,422))) cache.removeOwn(day)
                 null
             } else null
-        val mappingEnabled=history && response.optBoolean("reference_mapping_enabled",false)
-        // Use the existing refresh cycle; no independent polling or cache-based financial operation.
-        val mappingStates=mutableMapOf<String,Mapping.State>()
-        if(mappingEnabled && current) for(g in active.values.filter { authorized(it,serverDay) }) {
-            try { mappingStates[g.source]=mappings(g,serverDay) }
-            catch(e:CancellationException) { throw e }
-            catch(_:Exception) { /* Unknown is not complete; management shows a retryable status. */ }
-        }
+        val direct=if(current)refreshDirect(day) else directState.unavailable()
         if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
-        var referenceIssue=""
-        val references=if(mappingEnabled && current && !stale && rows.any { it.rows.isNotEmpty() }) {
-            if(android.os.SystemClock.elapsedRealtime()<referenceUnavailableUntil) {
-                referenceIssue="当前服务器尚未开放手动计入及逐笔核对"
-                null
-            } else try { readReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } }) }
-            catch(e:CancellationException) { throw e }
-            catch(e:Exception) {
-                referenceIssue=if(e is CloudApiException && e.statusCode in setOf(404,405))
-                    "当前服务器尚未开放手动计入及逐笔核对".also {
-                        referenceUnavailableUntil=android.os.SystemClock.elapsedRealtime()+600_000L
-                    }
-                    else "计入状态未确认，请联网刷新核对"
-                null
-            }
-        } else null
-        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
-        // V110 historical proof is optional on V109; keep verified local evidence
-        // for previously confirmed sales when the endpoint is unavailable.
-        val historyReferences=if(history && mappingEnabled && !current && day<serverDay && !stale &&
-            rows.any { it.rows.isNotEmpty() } && android.os.SystemClock.elapsedRealtime()>=historyReferenceUnavailableUntil) {
-            try {
-                readHistoryReferences(day,rows.flatMap { snap -> snap.rows.map { referenceItem(snap,it) } })
-                    ?.also { cache.storeEvidence(day,it) }
-            } catch(e:CancellationException) { throw e }
-            catch(e:Exception) {
-                if(e is CloudApiException && e.statusCode in setOf(404,405))
-                    historyReferenceUnavailableUntil=android.os.SystemClock.elapsedRealtime()+600_000L
-                else if(e is CloudApiException && e.statusCode in setOf(401,403,409,422)) cache.storeEvidence(day,null)
-                null
-            }
-        } else null
-        if(!stillSignedIn()) { cache.clear();lastOwn=null;return Display() }
-        if(mappingEnabled && current && !stale && (references!=null || rows.all { it.rows.isEmpty() })) {
-            // Only a complete live status refresh may replace the daily evidence.
-            cache.storeEvidence(day,references)
-            wakeForSourceChanges(day,rows,references)
-        }
         val issue=if(current || history) "" else if(!clock0500) "服务器尚未支持凌晨5点营业日，暂不能核对共享营业" else "共享历史暂未开放"
         return Display(true,true,grants,rows,stale,response.optBoolean("edit_enabled",false),serverDay,issue=issue,
             nightEnabled=response.optBoolean("overnight_previous_day_enabled",false),historyEnabled=history,
             visibilityEnabled=history,ownVisibility=own,initialVisibilityEnabled=initialEnabled && own!=null,
-            referenceMappingEnabled=mappingEnabled,referenceMappings=mappingStates,referenceReport=references ?: historyReferences,referenceIssue=referenceIssue,
-            referenceAutoBlock=if(current && references!=null)nativeAccess.automaticBlock() else "")
+            direct=direct)
     }
     fun setDefault(state:Visibility.OwnState,enabled:Boolean)=synchronized(cache.lock) {
         require(state.book==book)
@@ -713,7 +706,7 @@ internal class SharedBusinessPageState {
 @Composable
 internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
-    nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit,
+    nativeAccess:(CloudSession)->Reference.NativeAccess, cutoverReady:()->Boolean, onRequestEdit: (() -> Unit) -> Unit,
     purchaseManagement:@Composable ()->Unit): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
     val session = cloud.session() ?: run {
@@ -732,7 +725,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     val identity = (sharedBusinessSessionKey(session) ?: return SharedBusinessSection(false, content = { SharedBusinessUnavailable("登录身份需要重新验证") })) + "\n" + bookId
     return key(identity, selectedDay) {
         val visibilityJournal=remember(identity) { SharedBusinessVisibilityJournal(context.applicationContext,identity,bookId) }
-        val client = remember(identity,book) { ResetClient(cloud, session, bookId,
+        val client = remember(identity,book) { ResetClient(cloud, session, bookId,book,
             SnapshotCache(context.applicationContext, identity, bookId),visibilityJournal,nativeAccess(session)) }
         val mutex = remember { Mutex() }
         val scope = rememberCoroutineScope()
@@ -745,15 +738,16 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     saved.refreshedAt=null
                     saved.displayState.value=saved.displayState.value.copy(online=false,stale=true,
                         ownVisibility=null,visibilityEnabled=false,initialVisibilityEnabled=false,
-                        referenceReport=null,referenceMappings=emptyMap())
+                        referenceReport=null,referenceMappings=emptyMap(),direct=saved.displayState.value.direct.unavailable())
                 } else if(!fresh) {
                     // Restore visual data immediately, never an expired write admission.
-                    saved.displayState.value=saved.displayState.value.copy(online=false,stale=true)
+                    saved.displayState.value=saved.displayState.value.copy(online=false,stale=true,direct=saved.displayState.value.direct.unavailable())
                 }
             }
         }
         var display by pageState.displayState
         var manage by remember { mutableStateOf(false) }
+        var cutoverProof by remember(identity,selectedDay) { mutableStateOf<DirectBusinessV115Cutover.Proof?>(null) }
         var managementTab by remember { mutableIntStateOf(0) }
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
@@ -777,41 +771,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         var nightTarget by remember { mutableStateOf<NightOption?>(null) }
         // Revalidate against the current native ledger whenever the ordinary
         // sync/data refresh changes. Clear the prior result immediately on key change.
-        val visibleReferenceItems=display.referenceItems()
-        val proofInputs=ProofInputs(nativeVersion,visibleReferenceItems,display.referenceReport,
-            display.online && !display.stale && selectedDay==BusinessDayClock.currentDay())
-        var localConfirmed by remember(pageState,proofInputs) {
-            val previous=pageState.proofInputs
-            val stable=if(previous!=null && previous.nativeVersion==nativeVersion) {
-                visibleReferenceItems.filter { item ->
-                    item in previous.items && item.key in pageState.confirmed &&
-                        (proofInputs.report?.rows?.get(item.key)==previous.report?.rows?.get(item.key) ||
-                            (!proofInputs.live && proofInputs.report==null))
-                }.map { it.key }.toSet()
-            } else emptySet()
-            mutableStateOf(stable)
-        }
-        LaunchedEffect(client,proofInputs) {
-            if(pageState.proofInputs!=proofInputs) {
-                val confirmed=withContext(Dispatchers.IO) {
-                    if(proofInputs.live && proofInputs.report!=null)
-                        client.confirmNative(selectedDay,proofInputs.report)
-                    else client.confirmCachedNative(selectedDay,proofInputs.items)
-                }
-                if(cloud.session()?.let(::sharedBusinessSessionKey)==sharedBusinessSessionKey(session)) {
-                    pageState.proofInputs=proofInputs
-                    pageState.confirmed=confirmed
-                    localConfirmed=confirmed
-                }
-            }
-        }
-        var localCancelled by remember(client,proofInputs) { mutableStateOf(emptySet<Reference.Key>()) }
-        LaunchedEffect(client,proofInputs) {
-            if(proofInputs.live && proofInputs.report?.rows?.values?.any { it.cancellation!=null }==true) {
-                val confirmed=withContext(Dispatchers.IO) { client.confirmCancelledNative(selectedDay,proofInputs.report) }
-                if(cloud.session()?.let(::sharedBusinessSessionKey)==sharedBusinessSessionKey(session))localCancelled=confirmed
-            }
-        }
+        var localConfirmed by remember(pageState) { mutableStateOf(emptySet<Reference.Key>()) }
+        var localCancelled by remember(client) { mutableStateOf(emptySet<Reference.Key>()) }
         val latestRequestEdit = rememberUpdatedState(onRequestEdit)
         // Network requests can stall. Fence identity independently; never expire received cache by age.
         LaunchedEffect(client, selectedDay, identity) {
@@ -836,7 +797,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     // Keep read-only cache, disable actions until renewed online.
                     pageState.refreshedAt=null
                     display=display.copy(stale=true,online=false,ownVisibility=null,visibilityEnabled=false,
-                        initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap())
+                        initialVisibilityEnabled=false,referenceReport=null,referenceMappings=emptyMap(),direct=display.direct.unavailable())
                     referenceSelection=emptyList()
                     referenceSelectionFromEditor=false
                     cancelSelection=null
@@ -868,7 +829,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) {
                         pageState.refreshedAt=null
-                        display = display.copy(online = false, stale = true)
+                        display = display.copy(online = false, stale = true,direct=display.direct.unavailable())
                     }
                 }
                 if(pageState.refreshedAt==null || owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)==false) delay(interval)
@@ -893,7 +854,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     if (gate.active) gate.error = error
                     try { mutex.withLock { display = withContext(Dispatchers.IO) { client.refresh(selectedDay) } } }
                     catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { display = display.copy(online = false, stale = true) }
+                    catch (_: Exception) { display = display.copy(online = false, stale = true,direct=display.direct.unavailable()) }
                 } finally { busy = false; gate.busy = false }
             }
         }
@@ -1093,6 +1054,16 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         val isCurrent = selectedDay == BusinessDayClock.currentDay() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
         if (!isCurrent && !display.historyEnabled && !display.visibilityEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null && display.visibilityIntents.isEmpty()) return@render
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if(isCurrent) {
+                    val totals=display.direct.visibleTotals(selectedDay).takeIf { display.online && !display.stale }
+                    if(totals!=null) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                        Text("本人 "+directFen(totals.own),style=MaterialTheme.typography.labelSmall)
+                        Text("共享 "+directFen(totals.shared),style=MaterialTheme.typography.labelSmall)
+                        Text("有效总额 "+directFen(totals.total),color=SharedBlue,fontWeight=FontWeight.SemiBold)
+                    } else if(display.direct.mode==DirectBusinessV115.Mode.DIRECT) {
+                        Text("有效营业额待刷新，暂不可结算",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 if (display.issue.isNotBlank()) Text(display.issue, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error)
                 if (error.isNotBlank() && !gate.active) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
@@ -1153,7 +1124,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
                             val permission=g?.takeIf { it.revision==s.revision }?.editAllowed
                             val abnormal=status?.state=="HELD" || (status?.state!="SERVER_COMMITTED" && referenceFailed[item.key]?.item==item)
-                            SharedBusinessRecordCard(sale, editing, confirmed,permission,abnormal) {
+                            SharedBusinessRecordCard(sale, editing, false,permission,false) {
                                 error = ""
                                 if (canEdit && g != null && journalReady && pendingEdit == null && !busy) openEditor(g,sale)
                                 else if(historicalNight!=null && journalReady && pendingEdit==null && !busy) openNight(historicalNight)
@@ -1193,7 +1164,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                             onRefresh={ if(gate.overnightOnly) historicalNight?.let { refreshNight(it) }
                                                 else if(g != null && canEdit) refreshEditor(g,sale) },
                                             onClose={gate.close();error=""},
-                                            onSave=::saveEdit,showIncludeControl=true,
+                                            onSave=::saveEdit,showIncludeControl=false,
                                             includeConfirmed=confirmed || (status?.cancellation!=null && item.key !in localCancelled),
                                             includeEnabled=permitted && (canOpenEditorReference(item) || canCancelEditorReference(item,status?.receipt)),
                                             includeHint=when {
@@ -1293,59 +1264,25 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 } },
                 confirmButton = { TextButton(onClick = { detail = null }) { Text("关闭") } })
         }
-        cancelSelection?.let { (item,receipt) ->
-            val valid=canCancelEditorReference(item,receipt)
-            AlertDialog(onDismissRequest={if(!busy)cancelSelection=null},
-                title={Text("取消本账本计入")},
-                text={Text(if(valid) "只撤回本笔共享营业的计入，不修改来源账本、本人营业或其他共享记录。再次开启才重新计入。"
-                    else "账本、来源或计入凭据已变化，请刷新后重试。")},
-                confirmButton={TextButton(enabled=valid,onClick={submitCancel(item,receipt)}) { Text("确认取消") }},
-                dismissButton={TextButton(onClick={cancelSelection=null}) { Text("返回") }})
-        }
-        if(referenceSelection.isNotEmpty()) {
-            val selected=referenceSelection
-            val fromEditor=referenceSelectionFromEditor
-            val live=selected.map { display.referenceStatus(it) }
-            val valid=display.online && !display.stale && display.referenceReport?.manual==true &&
-                display.serverDay==selectedDay && selectedDay==BusinessDayClock.currentDay() &&
-                pendingEdit==null && journalReady && (if(fromEditor) editorReferenceMatches(selected) else !gate.active) &&
-                selected.all(::cancellationReadbackReady) && live.all { it!=null && it.state in setOf("READY","MAPPING_REQUIRED","SERVER_COMMITTED") }
-            AlertDialog(onDismissRequest={if(!busy)referenceSelection=emptyList()},
-                title={Text("计入本账本")},
-                text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if(fromEditor) Text("计入服务器已保存的来源营业；编辑中的输入保持不变，请另行保存共享修改。",
-                        style=MaterialTheme.typography.bodySmall)
-                    if(live.any { it?.state=="MAPPING_REQUIRED" })
-                        Text("首次确认位置及收款人（含费用付款人），以后自动复用。",style=MaterialTheme.typography.bodySmall)
-                    if(!valid) Text("来源、权限或网络状态已变化，请关闭后刷新核对。",color=MaterialTheme.colorScheme.error)
-                    selected.groupBy { it.key.source }.forEach { (source,items) ->
-                        val g=display.grants.firstOrNull { it.source==source && it.recipient==bookId && it.state=="ACTIVE" }
-                        val state=display.referenceMappings[source]
-                        val required=items.flatMap { display.referenceStatus(it)?.mappings.orEmpty() }.toSet()
-                        if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" } && g!=null && state!=null && state.grant==g.revision && state.day==selectedDay) {
-                            Text(g.sourceName,fontWeight=FontWeight.SemiBold)
-                            val filtered=state.copy(rows=state.rows.filter { (it.kind to it.id) in required },held=0)
-                            if(filtered.rows.isEmpty() && items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" })
-                                Text("映射证据不完整，请刷新或进入共享管理核对")
-                            else key(source,state.grant) {
-                                SharedBusinessMappingV108Ui(filtered,valid && !busy,initiallyExpanded=true) { row,target ->
-                                    perform {
-                                        withContext(Dispatchers.IO) { client.saveMapping(g,state,row,target) }
-                                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                                    }
-                                }
-                            }
-                        } else if(items.any { display.referenceStatus(it)?.state=="MAPPING_REQUIRED" })
-                            Text("映射资料尚未核对，请刷新")
+        cutoverProof?.let { proof ->
+            val valid=display.online && !display.stale && !busy && !gate.active &&
+                selectedDay==BusinessDayClock.currentDay() && display.direct.fresh && display.direct.preferences==proof.preferences
+            AlertDialog(onDismissRequest={cutoverProof=null},title={Text("启用新版结算")},
+                text={Text("核对完成：需处理 ${proof.affected} 条旧营业记录。已结算历史不会迁移；以后不需要逐笔计入。")},
+                confirmButton={TextButton(enabled=valid,onClick={
+                    cutoverProof=null
+                    perform {
+                        val prior=display.direct
+                        display=display.copy(direct=prior.unavailable())
+                        withContext(Dispatchers.IO) {
+                            check(cutoverReady()) { "本机有未同步数据或冲突，请先完成同步" }
+                            client.commitDirectCutover(selectedDay,prior,proof)
+                        }
+                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                     }
-                    if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
-                }},
-                confirmButton={TextButton(enabled=valid && !busy && live.all { it?.state in setOf("READY","SERVER_COMMITTED") },
-                    onClick={submitReferences(selected,fromEditor)}) { Text("确认计入") }},
-                dismissButton={TextButton(enabled=!busy,onClick={referenceSelection=emptyList()}) { Text("取消") }})
+                }){Text("确认启用")}},dismissButton={TextButton(onClick={cutoverProof=null}){Text("取消")}})
         }
-        if (manage && referenceSelection.isEmpty()) SharedManagementPage(
+        if (manage) SharedManagementPage(
             tab=managementTab,
             onTab={ managementTab=it; managementAccount=null },
             busy=busy || gate.active,
@@ -1390,92 +1327,28 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 val isCurrent=selectedDay==BusinessDayClock.currentDay() && display.serverDay==selectedDay
-                if(display.referenceIssue.isNotBlank()) Text(display.referenceIssue,style=MaterialTheme.typography.labelSmall)
-                if(referenceNote.isNotBlank()) Text(referenceNote,style=MaterialTheme.typography.labelSmall)
-                if(display.referenceAutoBlock.isNotBlank() && (display.referenceReport?.auto==true || display.referenceReport?.rows?.values?.any { it.reason=="REFERENCE_REFRESH_REQUIRED" }==true))
-                    Text(display.referenceAutoBlock,style=MaterialTheme.typography.labelSmall)
-                val referenceItems=display.referenceItems()
-                val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale &&
-                    display.referenceReport?.manual==true && !busy && !gate.active && pendingEdit==null && journalReady
-                if(selectedAccount==null && isCurrent && referenceItems.isNotEmpty()) {
-                    val total=referenceItems.fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    val notReferenced=referenceItems.filter { it.key !in localConfirmed && cancellationReadbackReady(it) && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
-                        .fold(BigDecimal.ZERO) { a,i -> a+i.amount }
-                    val referenced=referenceItems.filter { it.key in localConfirmed }
-                        .map { it.amount }
-                        .fold(BigDecimal.ZERO) { a,v -> a+v }
-                    val review=total-notReferenced-referenced
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text("共享总额 "+sharedMoney(total),fontWeight=FontWeight.SemiBold)
-                            Text("已计入 "+sharedMoney(referenced),color=Color(0xFF16803C),style=MaterialTheme.typography.labelSmall)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("未计入 "+sharedMoney(notReferenced),style=MaterialTheme.typography.bodySmall)
-                            Text("待核对 "+sharedMoney(review),style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    val eligible=referenceItems.filter { cancellationReadbackReady(it) && display.referenceStatus(it)?.state in setOf("READY","MAPPING_REQUIRED") }
-                    TextButton(enabled=referenceAllowed && eligible.isNotEmpty(),onClick={openReferences(eligible)},
-                        modifier=Modifier.fillMaxWidth()) { Text("一键计入全部（"+eligible.size+"笔可处理）") }
-                    TextButton(enabled=!busy && !gate.active,onClick={perform {
-                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                        if(display.online && !display.stale) {
-                            val report=display.referenceReport
-                            localConfirmed=withContext(Dispatchers.IO) { client.confirmNative(selectedDay,report,retry=true) }
-                            localCancelled=withContext(Dispatchers.IO) { client.confirmCancelledNative(selectedDay,report,retry=true) }
-                            pageState.confirmed=localConfirmed
-                            pageState.proofInputs=ProofInputs(nativeVersion,display.referenceItems(),report,
-                                selectedDay==BusinessDayClock.currentDay())
-                            pageState.refreshedAt=android.os.SystemClock.elapsedRealtime()
-                        }
-                    }}) {
-                        Text("刷新计入状态")
-                    }
-                }
-
-                if(selectedAccount!=null && selectedAccount.second==bookId) display.snapshots.filter { it.source==selectedAccount.first }.forEach { snap ->
-                    Text("共享小计 "+sharedMoney(snap.rows.fold(BigDecimal.ZERO) { a,row -> a+row.amount })+" · ${snap.rows.size}笔",
-                        fontWeight=FontWeight.SemiBold)
-                    snap.rows.forEach { sale ->
-                        val item=referenceItem(snap,sale)
-                        val status=display.referenceStatus(item)
-                        val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")
-                            if(isCurrent && !confirmed) {
-                                val running=item.key in referenceRunning
-                                val failed=referenceFailed[item.key]?.takeIf { it.item==item && status?.state!="SERVER_COMMITTED" }
-                                val label=when {
-                                    running -> "处理中"
-                                    !cancellationReadbackReady(item) -> "撤回待核对"
-                                    status?.state=="READY" && failed!=null -> "计入失败 · 重试"
-                                    status?.state=="READY" -> "计入"
-                                    status?.state=="MAPPING_REQUIRED" -> "待映射"
-                                    status?.state=="SERVER_COMMITTED" -> "待同步核对"
-                                    else -> "待核对"
-                                }
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                    Text("${snap.label} · ${sale.place}",modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                    TextButton(enabled=referenceAllowed && cancellationReadbackReady(item) && status?.state in setOf("READY","MAPPING_REQUIRED") && !running,
-                                        onClick={openReferences(listOf(item))}) { Text(label) }
-                                }
-                                val reason=(failed?.let { Reference.reason(it.reason) } ?: status?.let { Reference.reason(it.reason) }).orEmpty()
-                                if(reason.isNotBlank()) Text(reason,style=MaterialTheme.typography.labelSmall)
-                            } else {
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
-                                    horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                    Text(sale.place,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                    if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)
-                                    Text(sharedMoney(sale.amount),color=SharedBlue)
-                                }
+                if(selectedAccount==null && isCurrent) {
+                    if(display.direct.mode==DirectBusinessV115.Mode.LEGACY && display.direct.fresh) {
+                        Text("一次性启用新版结算，之后自动接入共享营业",style=MaterialTheme.typography.labelSmall)
+                        TextButton(enabled=display.online && !display.stale && !busy && !gate.active,onClick={perform {
+                            val prior=display.direct
+                            cutoverProof=withContext(Dispatchers.IO) {
+                                check(cutoverReady()) { "本机有未同步数据或冲突，请先完成同步" }
+                                client.previewDirectCutover(selectedDay,prior)
                             }
+                        }}) { Text("启用新版结算") }
+                    }
+                    display.direct.visibleTotals(selectedDay)?.takeIf { display.online && !display.stale }?.let { totals ->
+                        Text("参与结算共享额 "+directFen(totals.shared),style=MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(selectedAccount==null && display.referenceMappingEnabled && isCurrent && display.online) {
-                    val waiting=display.referenceMappings.values.sumOf { it.pending }
-                    val held=display.referenceMappings.values.sumOf { it.held }
-                    val unchecked=display.grants.count { it.recipient==bookId && it.state=="ACTIVE" && it.source !in display.referenceMappings }
-                    if(waiting>0 || held>0 || unchecked>0) TextButton(enabled=!busy && !gate.active,onClick={manage=true;perform { targets=withContext(Dispatchers.IO) { client.targets() } }}) {
-                        Text("共享营业：待映射 $waiting 项 · 待核对 $held 笔"+if(unchecked>0) " · $unchecked 个来源待同步" else "")
+                if(selectedAccount!=null && selectedAccount.second==bookId) display.snapshots.filter { it.source==selectedAccount.first }.forEach { snap ->
+                    Text("共享小计 "+sharedMoney(snap.rows.fold(BigDecimal.ZERO) { a,row -> a+row.amount })+" · ${snap.rows.size}笔",fontWeight=FontWeight.SemiBold)
+                    snap.rows.forEach { sale ->
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Text(sale.place,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                            Text(sharedMoney(sale.amount),color=SharedBlue)
+                        }
                     }
                 }
                 HorizontalDivider()
@@ -1508,18 +1381,24 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
                         }
                     }
-                    if(selectedAccount!=null && g.state=="ACTIVE" && display.referenceMappingEnabled) {
-                        if(!isCurrent) Text("请切换当前营业日配置映射",style=MaterialTheme.typography.labelSmall)
-                        else key(g.source,g.revision,display.serverDay) {
-                            val mappingState=display.referenceMappings[g.source]
-                            SharedBusinessMappingV108Ui(mappingState,display.online && !display.stale && !busy && !gate.active) { row,target ->
-                                if(mappingState!=null) perform {
-                                    val saved=withContext(Dispatchers.IO) { client.saveMapping(g,mappingState,row,target) }
-                                    display=display.copy(referenceMappings=display.referenceMappings+(g.source to saved))
-                                    display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
-                                }
-                            }
+                    if(selectedAccount!=null && g.state=="ACTIVE") {
+                        val setting=DirectBusinessV115Screen.setting(display.direct,g.source)
+                        val enabled=isCurrent && display.online && !display.stale && !busy && !gate.active &&
+                            display.direct.maySetPreference(selectedDay)
+                        fun changeDirect(value:Boolean) = perform {
+                            val prior=display.direct
+                            display=display.copy(direct=prior.unavailable())
+                            val result=withContext(Dispatchers.IO) { client.setDirectPreference(selectedDay,g.source,value,prior) }
+                            display=display.copy(direct=result)
                         }
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("自动参与本账本结算",fontWeight=FontWeight.Medium)
+                                Text(if(setting.requiresReauthorization) "授权已变化，请重新开启" else if(!isCurrent) "请切换当前营业日设置" else if(!display.direct.fresh) "等待服务器确认" else if(display.direct.mode==DirectBusinessV115.Mode.LEGACY) "迁移完成后生效" else "无需逐笔操作",style=MaterialTheme.typography.labelSmall)
+                            }
+                            Switch(checked=setting.checked,enabled=enabled,onCheckedChange={ changeDirect(it) })
+                        }
+                        if(setting.requiresReauthorization) TextButton(enabled=enabled,onClick={changeDirect(false)}) { Text("关闭原接入设置") }
                     }
                 }
                 if(selectedAccount==null || selectedAccount.first==bookId) Text("向对方共享我的营业", fontWeight = FontWeight.SemiBold)
@@ -1579,9 +1458,9 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
 @Composable
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:LedgerBook,
     selectedDay:String,gate:SharedBusinessInlineGate,nativeVersion:Int,
-    nativeAccess:(CloudSession)->Reference.NativeAccess,onRequestEdit:(()->Unit)->Unit,
+    nativeAccess:(CloudSession)->Reference.NativeAccess,cutoverReady:()->Boolean,onRequestEdit:(()->Unit)->Unit,
     pageState:SharedBusinessPageState,purchaseManagement:@Composable ()->Unit):SharedBusinessSection =
-    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit,purchaseManagement)
+    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,cutoverReady,onRequestEdit,purchaseManagement)
 
 /** Full-screen secondary management page, separate from the daily business list. */
 @Composable
@@ -1669,6 +1548,7 @@ internal fun BusinessRecordVisibilityToggle(checked:Boolean,enabled:Boolean,pend
     }
 }
 
+private fun directFen(fen:Long)=BigDecimal.valueOf(fen,2).stripTrailingZeros().toPlainString()
 private val SharedBlue = Color(0xFF2468A5)
 private fun sharedMoney(value: BigDecimal): String =
     "¥" + value.stripTrailingZeros().toPlainString()

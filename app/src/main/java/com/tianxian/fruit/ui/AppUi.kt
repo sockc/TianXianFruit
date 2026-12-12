@@ -74,6 +74,7 @@ import com.tianxian.fruit.sync.CloudAuditInfo
 import com.tianxian.fruit.sync.CloudBookInfo
 import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
+import com.tianxian.fruit.sync.DirectFinanceRoute
 import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
 import com.tianxian.fruit.sync.SharedBusinessOwnNightV108 as ReferenceOwnNight
 import com.tianxian.fruit.sync.SharedBusinessAdjacentNightV110 as ReferenceAdjacentNight
@@ -1563,6 +1564,8 @@ fun TianXianApp(
                         )
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
+                            currentBook = liveCurrentBook,
+                            cloudSyncManager = cloudSyncManager,
                             db = db,
                             dataVersion = pageDataVersion,
                             workDate = workDate,
@@ -12362,7 +12365,7 @@ private fun SessionScreen(
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
     val sharedBusinessSection = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
         sharedEditGate, nativeVersion=dataVersion,
-        nativeAccess={ session -> cloudSyncManager.referenceNativeAccess(session,currentBook,db) }, onRequestEdit = { action ->
+        nativeAccess={ session -> cloudSyncManager.referenceNativeAccess(session,currentBook,db) }, cutoverReady={ db.ledgerId==currentBook.id && db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 }, onRequestEdit = { action ->
             onRequestLeave {
                 discardBusinessEdits()
                 action()
@@ -14003,6 +14006,8 @@ private fun loadPartnerFundDetail(
 
 @Composable
 private fun SettlementScreen(
+    currentBook: LedgerBook,
+    cloudSyncManager: CloudSyncManager,
     db: AppDatabase,
     dataVersion: Int,
     workDate: String,
@@ -14011,6 +14016,24 @@ private fun SettlementScreen(
     onV64Rebuild: suspend (String) -> String,
     onChanged: () -> Unit
 ) {
+    // Only a fresh, explicit server LEGACY result admits the existing UI.
+    // A network failure must never be interpreted as legacy mode.
+    val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
+    if (financeRoute == DirectFinanceRoute.BLOCK) {
+        DirectFinanceModeUnavailable()
+        return
+    }
+    if (financeRoute == DirectFinanceRoute.DIRECT) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { onWorkDateChange(LocalDate.parse(workDate).minusDays(1).toString()) }) { Text("‹") }
+                TextButton(onClick = { onWorkDateChange(BusinessDayClock.currentDay()) }) { Text(workDate) }
+                TextButton(enabled = workDate < BusinessDayClock.currentDay(), onClick = { onWorkDateChange(LocalDate.parse(workDate).plusDays(1).toString()) }) { Text("›") }
+            }
+            DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,workDate,false,onChanged,db=db)
+        }
+        return
+    }
     var view by remember { mutableStateOf(SettlementView.DAY) }
 
     // Avoid a full history scan on the daily settlement screen.
@@ -17313,6 +17336,8 @@ private fun MoreScreen(
                 { sub = MorePage.MENU }
             ) {
                 PartnerProfitCombinedContent(
+                    currentBook = currentBook,
+                    cloudSyncManager = cloudSyncManager,
                     db = db,
                     dataVersion = dataVersion,
                     canEditProfit = BookPermissions.has(currentBook, systemRole, BookPermissions.PROFIT_EDIT),
@@ -26968,6 +26993,8 @@ private fun BackupContent(
 
 @Composable
 private fun PartnerProfitCombinedContent(
+    currentBook: LedgerBook,
+    cloudSyncManager: CloudSyncManager,
     db: AppDatabase,
     dataVersion: Int,
     canEditProfit: Boolean,
@@ -26997,6 +27024,20 @@ private fun PartnerProfitCombinedContent(
             if (tab == 0) {
                 PartnerContent(db, dataVersion, onChanged)
             } else {
+                val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
+                if (financeRoute == DirectFinanceRoute.BLOCK) {
+                    DirectFinanceModeUnavailable()
+                } else if (financeRoute == DirectFinanceRoute.DIRECT) {
+                var directDate by remember(currentBook.id) { mutableStateOf(BusinessDayClock.currentDay()) }
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+                        TextButton(onClick={directDate=LocalDate.parse(directDate).minusDays(1).toString()}){Text("‹")}
+                        TextButton(onClick={directDate=BusinessDayClock.currentDay()}){Text(directDate)}
+                        TextButton(enabled=directDate<BusinessDayClock.currentDay(),onClick={directDate=LocalDate.parse(directDate).plusDays(1).toString()}){Text("›")}
+                    }
+                    DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,directDate,true,onChanged,canEditProfit,db,protectHistoricalAction)
+                }
+                } else {
                 ProfitContent(
                     db = db,
                     dataVersion = dataVersion,
@@ -27004,6 +27045,7 @@ private fun PartnerProfitCombinedContent(
                     protectHistoricalAction = protectHistoricalAction,
                     onChanged = onChanged
                 )
+                }
             }
         }
     }
