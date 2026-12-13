@@ -40,14 +40,18 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var names by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
         var selected by remember { mutableStateOf<String?>(null) }
         var showPlan by remember { mutableStateOf(false) }
+        var cutoffFocus by remember { mutableStateOf<String?>(null) }
+        var cutoffStatus by remember { mutableStateOf<DirectFundBalanceV115.CutoffCheck?>(null) }
+        var cutoffIssue by remember { mutableStateOf("") }
+        var cutoffBusy by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(true) }
         var issue by remember { mutableStateOf("") }
         fun query(a:String,b:String) {
-            result=null;selected=null;showPlan=false;issue="";busy=true
+            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";issue="";busy=true
             start=a;end=b;draftStart=a;draftEnd=b;request++
         }
         LaunchedEffect(scope,start,end,request,dataVersion) {
-            result=null;selected=null;showPlan=false;busy=true;issue=""
+            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";busy=true;issue=""
             try {
                 val a=LocalDate.parse(start);val b=LocalDate.parse(end)
                 require(a.toString()==start && b.toString()==end && end<=today &&
@@ -64,6 +68,26 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { issue="资金证据读取失败或不完整，请同步后刷新；不会回退旧余额。" }
             finally { busy=false }
+        }
+        LaunchedEffect(scope,cutoffFocus,result,dataVersion) {
+            val focus=cutoffFocus ?: return@LaunchedEffect
+            val proposal=result?.transferPlan?.transfers?.singleOrNull{it.focus==focus}
+            cutoffStatus=null;cutoffIssue="";cutoffBusy=true
+            try {
+                check(proposal!=null && end==today && BusinessDayClock.currentDay()==today)
+                val checked=withContext(Dispatchers.IO) {
+                    check(db.ledgerId==book.id && !cloud.isSyncRunning() &&
+                        DirectProfitRulesV115.canWrite(db.getPendingSyncChangeCount(),db.getManualSyncConflictCount(),
+                            cloud.directBusinessV115Finance(session,book).hasPending(scope),true))
+                    val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/cutoff/preflight",
+                        scope.body()+mapOf("focus_partner_id" to focus))
+                    DirectFundBalanceV115.cutoffCheck(scope,focus,proposal,raw)
+                }
+                check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity)
+                cutoffStatus=checked
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){cutoffIssue="核对失败：请先同步、刷新余额并重新核对。"}
+            finally{cutoffBusy=false}
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -110,6 +134,28 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                             OutlinedButton(onClick={showPlan=true},modifier=Modifier.fillMaxWidth()) {
                                 Text("最少转账方案（资金中心）")
                             }
+                            val focus=selected
+                            if(focus!=null && proposal.transfers.any{it.focus==focus}) {
+                                OutlinedButton(enabled=!busy && !cutoffBusy,onClick={
+                                    cutoffStatus=null;cutoffIssue="";cutoffFocus=focus
+                                },modifier=Modifier.fillMaxWidth()) { Text("结清截至今日 · 前置核对") }
+                            }
+                            if(cutoffFocus!=null) AlertDialog(
+                                onDismissRequest={cutoffFocus=null;cutoffStatus=null;cutoffIssue=""},
+                                title={Text("累计结清前置核对")},
+                                text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                    Text("按服务器已接收版本核对，其他离线设备可能还有未上传数据。")
+                                    if(cutoffBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    if(cutoffIssue.isNotBlank())Text(cutoffIssue,color=MaterialTheme.colorScheme.error)
+                                    cutoffStatus?.let { checked ->
+                                        Text(if(checked.ready)"服务端版本核对通过" else "暂不能结清")
+                                        checked.amount?.let{Text("待核对金额 "+amount(it))}
+                                        checked.reason?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
+                                    }
+                                    Text("此版本仅核对，不记录实际转账。",style=MaterialTheme.typography.bodySmall)
+                                }},
+                                confirmButton={TextButton(onClick={cutoffFocus=null;cutoffStatus=null;cutoffIssue=""}){Text("关闭")}}
+                            )
                             if(showPlan) AlertDialog(
                                 onDismissRequest={showPlan=false},
                                 title={Text("资金中心转账方案 · 只读")},

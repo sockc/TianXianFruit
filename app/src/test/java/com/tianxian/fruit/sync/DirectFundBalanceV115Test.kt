@@ -61,6 +61,23 @@ class DirectFundBalanceV115Test {
             "center_partner_id" to null,"transfers" to emptyList<Any>(),"total" to null,"count" to null,"can_settle" to false)
         assertNull(parse(raw+("fund_transfer_plan" to blocked)).transferPlan)
     }
+    @Test fun cutoffPreflightOnlyReturnsCheckAndRejectsChangedProposal() {
+        val expected=DirectFundBalanceV115.Transfer("1","2","1",105L)
+        val revision=mapOf("policy" to "ACCEPTED_REVISION_DELTA","book_id" to scope.book,"day" to scope.day,
+            "focus_partner_id" to "1","all_devices_synced" to false,"can_settle" to false,"revision_proof" to basis,
+            "accepted_cursor" to 12L,"amount" to 105L,"balance" to 105L)
+        val raw=mapOf("protocol" to 115L,"book_id" to scope.book,"day" to scope.day,"focus_partner_id" to "1",
+            "state" to "PREVIEW_READY","reason" to null,"blocked_day" to null,"can_settle" to true,"can_undo" to false,
+            "expected" to basis,"accepted_revision" to revision,
+            "proposal" to mapOf("focus_partner_id" to "1","from_partner_id" to "2","to_partner_id" to "1","amount" to 105L))
+        assertTrue(DirectFundBalanceV115.cutoffCheck(scope,"1",expected,raw).ready)
+        assertThrows(IllegalArgumentException::class.java){
+            DirectFundBalanceV115.cutoffCheck(scope,"1",expected.copy(amount=106L),raw)
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            DirectFundBalanceV115.cutoffCheck(scope,"1",expected,raw+("accepted_revision" to (revision+("all_devices_synced" to true))))
+        }
+    }
     @Test fun rejectsUnbalancedCenter() {
         val raw=fixture();val snap=raw["server_fund_snapshot"] as Map<*,*>
         assertThrows(IllegalArgumentException::class.java){parse(raw+("server_fund_snapshot" to (snap+("balances" to mapOf("1" to 105L,"2" to 0L)))))}

@@ -70,6 +70,36 @@ internal object DirectFundBalanceV115 {
         return TransferPlan(actual,total)
     }
 
+    data class CutoffCheck(val ready: Boolean,val reason:String?,val amount:Long?)
+    /** Preflight may report candidate eligibility. No authorization token is
+     * exposed to UI or retained; actual write requires a separate journal. */
+    fun cutoffCheck(scope:DirectBusinessV115.Scope, focus:String, expected:Transfer, raw:Map<*,*>):CutoffCheck {
+        require(num(raw["protocol"])==115L && raw["book_id"]==scope.book && raw["day"]==scope.day &&
+            raw["focus_partner_id"]==focus && expected.focus==focus && raw["can_undo"]==false)
+        val ready=bool(raw["can_settle"])
+        require(raw["state"]==(if(ready)"PREVIEW_READY" else "BLOCKED"))
+        val reason=raw["reason"]?.let(::str)
+        require((reason==null)==ready)
+        val proposal=raw["proposal"]?.let(::obj)
+        if(proposal!=null)require(id(proposal["focus_partner_id"])==focus &&
+            id(proposal["from_partner_id"])==expected.from && id(proposal["to_partner_id"])==expected.to &&
+            nonneg(proposal["amount"])==expected.amount && expected.amount>0)
+        val revision=raw["accepted_revision"]?.let(::obj)
+        if(revision!=null) {
+            require(revision["policy"]=="ACCEPTED_REVISION_DELTA" && revision["book_id"]==scope.book &&
+                revision["day"]==scope.day && revision["focus_partner_id"]==focus &&
+                revision["all_devices_synced"]==false && revision["can_settle"]==false)
+            proof(revision["revision_proof"]);nonneg(revision["accepted_cursor"])
+            require(nonneg(revision["amount"])==expected.amount &&
+                num(revision["balance"])==(if(expected.to==focus)expected.amount else -expected.amount))
+        }
+        if(ready) {
+            require(proposal!=null && revision!=null && raw["blocked_day"]==null)
+            proof(raw["expected"])
+        } else require(raw["expected"]==null)
+        return CutoffCheck(ready,reason,proposal?.let{expected.amount})
+    }
+
     fun parse(scope: DirectBusinessV115.Scope, start: String, end: String, raw: Map<*, *>): Result {
         val a = LocalDate.parse(day(start)); val b = LocalDate.parse(day(end))
         val length = ChronoUnit.DAYS.between(a,b)+1

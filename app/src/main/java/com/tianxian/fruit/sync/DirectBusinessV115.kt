@@ -6,7 +6,7 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight")
     // At most one background observation attempt per account/book/day every
     // two minutes, even if the finance tabs are recreated. Not a finance write.
     private val captureAttempts = LinkedHashMap<Scope, Long>()
