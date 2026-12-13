@@ -14,9 +14,12 @@ internal object DirectFundBalanceV115 {
         val standaloneReceived: Long, val cleared: Boolean)
     data class Day(val date: String, val state: String, val people: List<Person>?,
         val ratioSource: String?)
+    data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
+    data class TransferPlan(val transfers: List<Transfer>, val total: Long)
     data class Result(val through: String, val balances: Map<String, Long>?,
         val center: String?, val blockedDay: String?, val reason: String?,
-        val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int)
+        val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int,
+        val transferPlan: TransferPlan? = null)
     private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
     private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
     private fun str(v: Any?) = (v as? String)?.takeIf { it.isNotBlank() } ?: error("FUND_TEXT")
@@ -33,6 +36,39 @@ internal object DirectFundBalanceV115 {
     private val verified = setOf("VERIFIED_SAVED", "CURRENT_PREVIEW", "CURRENT_RAW_PREVIEW", "GUARDED_HISTORY_AS_OF")
     private val absent = setOf("PRE_CUTOVER", "UNSAVED_CURRENT", "UNSAVED_HISTORY")
     private val ratios = setOf("SAVED_RATIOS", "CURRENT_DEFAULT_RULES", "ZERO_PROFIT")
+
+    /** Validate the server's center-constrained proposal against the exact
+     * displayed balances. No authority token, no local writer or execution. */
+    private fun plan(value: Any?, end: String, today: String, balances: Map<String, Long>?,
+                     center: String?): TransferPlan? {
+        // Older read-only server snapshots may lack this optional extension.
+        if(value==null)return null
+        val p=obj(value)
+        require(p["through"]==end && p["can_settle"]==false)
+        if(balances==null || end!=today) {
+            require(p["state"]=="BLOCKED" && p["reason"]==
+                (if(balances==null)"FUND_EVIDENCE_INCOMPLETE" else "FUND_PLAN_CURRENT_DAY_ONLY") &&
+                p["center_partner_id"]==null && p["total"]==null && p["count"]==null &&
+                arr(p["transfers"]).isEmpty())
+            return null
+        }
+        require(center!=null && center in balances && p["state"]=="PREVIEW_ONLY" &&
+            p["reason"]==null && p["center_partner_id"]==center)
+        val expected=balances.entries.filter{it.key!=center && it.value!=0L}
+            .sortedBy{it.key.toLong()}.map { (id,v)->
+                Transfer(id,if(v>0)center else id,if(v>0)id else center,
+                    if(v>0)v else Math.negateExact(v))
+            }
+        val actual=arr(p["transfers"]).map { v->
+            val row=obj(v)
+            Transfer(id(row["focus_partner_id"]),id(row["from_partner_id"]),
+                id(row["to_partner_id"]),nonneg(row["amount"]))
+        }
+        require(actual==expected && num(p["count"])==actual.size.toLong())
+        val total=actual.fold(0L){sum,row->Math.addExact(sum,row.amount)}
+        require(num(p["total"])==total)
+        return TransferPlan(actual,total)
+    }
 
     fun parse(scope: DirectBusinessV115.Scope, start: String, end: String, raw: Map<*, *>): Result {
         val a = LocalDate.parse(day(start)); val b = LocalDate.parse(day(end))
@@ -80,7 +116,8 @@ internal object DirectFundBalanceV115 {
             require(snapshot["balances"]==null && snapshot["center_partner_id"]==null)
             require(snapshot["can_settle"]==null || snapshot["can_settle"]==false)
             val blocked=snapshot["blocked_day"]?.let(::day);require(blocked==null || blocked<=end)
-            return Result(end,null,null,blocked,str(snapshot["reason"]),days,0,defaultRules)
+            return Result(end,null,null,blocked,str(snapshot["reason"]),days,0,defaultRules,
+                plan(raw["fund_transfer_plan"],end,scope.day,null,null))
         }
         require(snapshot["state"]=="SERVER_SNAPSHOT_ONLY" && snapshot["can_settle"]==false &&
             snapshot["reason"]==null && snapshot["blocked_day"]==null && end>=effective)
@@ -99,6 +136,7 @@ internal object DirectFundBalanceV115 {
         }
         require(guarded.distinct().size==guarded.size &&
             guarded.filter{it>=start}.toSet()==days.filter{it.state=="GUARDED_HISTORY_AS_OF"}.map{it.date}.toSet())
-        return Result(end,balances,center,null,null,days,guarded.size,defaultRules)
+        return Result(end,balances,center,null,null,days,guarded.size,defaultRules,
+            plan(raw["fund_transfer_plan"],end,scope.day,balances,center))
     }
 }

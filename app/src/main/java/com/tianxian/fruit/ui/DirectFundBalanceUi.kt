@@ -39,14 +39,15 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var result by remember { mutableStateOf<DirectFundBalanceV115.Result?>(null) }
         var names by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
         var selected by remember { mutableStateOf<String?>(null) }
+        var showPlan by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(true) }
         var issue by remember { mutableStateOf("") }
         fun query(a:String,b:String) {
-            result=null;selected=null;issue="";busy=true
+            result=null;selected=null;showPlan=false;issue="";busy=true
             start=a;end=b;draftStart=a;draftEnd=b;request++
         }
         LaunchedEffect(scope,start,end,request,dataVersion) {
-            result=null;selected=null;busy=true;issue=""
+            result=null;selected=null;showPlan=false;busy=true;issue=""
             try {
                 val a=LocalDate.parse(start);val b=LocalDate.parse(end)
                 require(a.toString()==start && b.toString()==end && end<=today &&
@@ -103,6 +104,31 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         }
                     }
                     Text("正数为应收，负数为应付；资金中心按其他合伙人余额轧差。",style=MaterialTheme.typography.labelSmall)
+                    if(end==today) {
+                        val proposal=r.transferPlan
+                        if(proposal!=null) {
+                            OutlinedButton(onClick={showPlan=true},modifier=Modifier.fillMaxWidth()) {
+                                Text("最少转账方案（资金中心）")
+                            }
+                            if(showPlan) AlertDialog(
+                                onDismissRequest={showPlan=false},
+                                title={Text("资金中心转账方案 · 只读")},
+                                text={
+                                    Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState()),
+                                        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                        Text("仅供核对。未确认全部设备同步，不能据此执行或记录结清。")
+                                        if(proposal.transfers.isEmpty())Text("当前快照无待转账差额")
+                                        proposal.transfers.forEach { transfer->
+                                            Text(name(transfer.from)+" → "+name(transfer.to)+"  "+amount(transfer.amount))
+                                        }
+                                        Text("共 "+proposal.transfers.size+" 笔 · "+amount(proposal.total),
+                                            style=MaterialTheme.typography.titleSmall)
+                                    }
+                                },
+                                confirmButton={TextButton(onClick={showPlan=false}){Text("关闭")}}
+                            )
+                        } else Text("转账方案尚未核实",style=MaterialTheme.typography.labelSmall)
+                    }
                 }
                 if(r.guardedCount>0)Text("包含 ${r.guardedCount} 天受保护历史归档",style=MaterialTheme.typography.labelSmall)
                 if(r.openingDefaultRuleCount>0)Text("切换前 ${r.openingDefaultRuleCount} 天使用当前默认利润规则",style=MaterialTheme.typography.labelSmall)

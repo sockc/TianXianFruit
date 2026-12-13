@@ -32,6 +32,35 @@ class DirectFundBalanceV115Test {
             "reason" to "UNSAVED_HISTORY","blocked_day" to "2026-12-12","balances" to null,"center_partner_id" to null))
         assertNull(parse(raw).balances)
     }
+    private fun proposal():Map<String,Any?> = mapOf(
+        "state" to "PREVIEW_ONLY","reason" to null,"through" to scope.day,"center_partner_id" to "2",
+        "transfers" to listOf(mapOf("focus_partner_id" to "1","from_partner_id" to "2","to_partner_id" to "1","amount" to 105L)),
+        "total" to 105L,"count" to 1L,"can_settle" to false)
+    @Test fun validatesCenterProposalAndRejectsWrongAmountOrAuthority() {
+        val raw=fixture()
+        val plan=proposal()
+        val result=parse(raw+("fund_transfer_plan" to plan)).transferPlan!!
+        assertEquals(105L,result.total)
+        assertEquals("2",result.transfers.single().from)
+        assertThrows(IllegalArgumentException::class.java){
+            parse(raw+("fund_transfer_plan" to (plan+("total" to 104L))))
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            parse(raw+("fund_transfer_plan" to (plan+("can_settle" to true))))
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            parse(raw+("fund_transfer_plan" to (plan+("transfers" to listOf(
+                mapOf("focus_partner_id" to "1","from_partner_id" to "1","to_partner_id" to "2","amount" to 105L))))))
+        }
+    }
+    @Test fun blockedSnapshotDoesNotAuthorizeAnyProposal() {
+        val raw=fixture()+("server_fund_snapshot" to mapOf("state" to "BLOCKED","through" to scope.day,
+            "reason" to "UNSAVED_HISTORY","blocked_day" to "2026-12-12","balances" to null,"center_partner_id" to null))
+        assertThrows(IllegalArgumentException::class.java){parse(raw+("fund_transfer_plan" to proposal()))}
+        val blocked=mapOf("state" to "BLOCKED","reason" to "FUND_EVIDENCE_INCOMPLETE","through" to scope.day,
+            "center_partner_id" to null,"transfers" to emptyList<Any>(),"total" to null,"count" to null,"can_settle" to false)
+        assertNull(parse(raw+("fund_transfer_plan" to blocked)).transferPlan)
+    }
     @Test fun rejectsUnbalancedCenter() {
         val raw=fixture();val snap=raw["server_fund_snapshot"] as Map<*,*>
         assertThrows(IllegalArgumentException::class.java){parse(raw+("server_fund_snapshot" to (snap+("balances" to mapOf("1" to 105L,"2" to 0L)))))}
