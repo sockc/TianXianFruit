@@ -6052,6 +6052,7 @@ private fun HomeScreen(
     val summary = remember(dataVersion, selectedDateString) {
         db.getDailySummary(selectedDateString)
     }
+    val operatingView = rememberDirectOperatingView(cloudSyncManager, currentBook, selectedDateString, dataVersion, canViewBusiness)
     val homeProfitState = remember(db, dataVersion, selectedDateString, canViewBusiness) {
         mutableStateOf<OperatingAnalysisRecord?>(null)
     }
@@ -6520,25 +6521,29 @@ private fun HomeScreen(
                             PageSyncStatus(pageTitle = "首页")
                         }
                         Text(
-                            "📍 $locationText",
+                            if (operatingView.nativeAnalyticsOnly && canViewBusiness) "📍 本机：$locationText" else "📍 $locationText",
                             maxLines = 1,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (records.isEmpty()) Color.Gray else Color.DarkGray
                         )
 
                         if (canViewBusiness) {
+                            if (operatingView.label.isNotBlank()) Text(operatingView.label,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 DashboardTile(
                                     "💰",
                                     "营业额",
-                                    money(summary.revenue),
+                                    operatingView.amount(operatingView.revenue, money(summary.revenue)),
                                     SoftOrange,
                                     Modifier.weight(1f)
                                 )
                                 DashboardTile(
                                     "🛒",
-                                    "采购金额",
-                                    money(summary.purchaseCost),
+                                    if (!operatingView.usesNative && operatingView.purchase == null) "采购金额（本机）" else "采购金额",
+                                    if (operatingView.purchase == null) money(summary.purchaseCost)
+                                    else operatingView.amount(operatingView.purchase, money(summary.purchaseCost)),
                                     SoftBlue,
                                     Modifier.weight(1f)
                                 )
@@ -6548,13 +6553,13 @@ private fun HomeScreen(
                                 DashboardTile(
                                     "✅",
                                     "实际利润",
-                                    money(summary.profit),
+                                    operatingView.amount(operatingView.profit, money(summary.profit)),
                                     SoftGreen,
                                     Modifier.weight(1f)
                                 )
                                 DashboardTile(
                                     "🧮",
-                                    "预估利润",
+                                    if (operatingView.nativeAnalyticsOnly) "本机预估利润" else "预估利润",
                                     when {
                                         profitOpportunity == null -> "计算中…"
                                         !profitOpportunity.hasAvailableGoods -> "—"
@@ -6579,7 +6584,7 @@ private fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "👥 客户",
+                                        if (operatingView.nativeAnalyticsOnly) "👥 本机客户" else "👥 客户",
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Spacer(Modifier.weight(1f))
@@ -6838,7 +6843,7 @@ private fun HomeScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "最近7天营业额趋势",
+                                            if (operatingView.nativeAnalyticsOnly) "近7天本机营业额" else "最近7天营业额趋势",
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -6872,7 +6877,7 @@ private fun HomeScreen(
     
                             if (rankings.isNotEmpty()) {
                                 Text(
-                                    "${selectedDate.monthValue}月营业额前三",
+                                    "${selectedDate.monthValue}月"+(if (operatingView.nativeAnalyticsOnly) "本机" else "")+"营业额前三",
                                     fontWeight = FontWeight.Bold
                                 )
     
@@ -17232,10 +17237,12 @@ private fun MoreScreen(
                         MorePage.MENU
                 }
             ) {
-                StatsContent(
-                    db,
-                    dataVersion
-                )
+                NativeOperatingReportScope(currentBook) {
+                    StatsContent(
+                        db,
+                        dataVersion
+                    )
+                }
             }
         }
 
@@ -17246,18 +17253,22 @@ private fun MoreScreen(
                     sub = MorePage.MENU
                 }
             ) {
-                OperatingAnalysisContent(
-                    db = db,
-                    dataVersion = dataVersion,
-                    currentBook = currentBook,
-                    cloudSyncManager = cloudSyncManager
-                )
+                NativeOperatingReportScope(currentBook) {
+                    OperatingAnalysisContent(
+                        db = db,
+                        dataVersion = dataVersion,
+                        currentBook = currentBook,
+                        cloudSyncManager = cloudSyncManager
+                    )
+                }
             }
         }
 
         MorePage.PROFIT_PROJECTION -> {
             SubPage("利润分析", { sub = MorePage.MENU }) {
-                ProfitProjectionContent(db, dataVersion, initialProjectionDate)
+                NativeOperatingReportScope(currentBook) {
+                    ProfitProjectionContent(db, dataVersion, initialProjectionDate)
+                }
             }
         }
 
@@ -17269,10 +17280,12 @@ private fun MoreScreen(
                         MorePage.MENU
                 }
             ) {
-                PersonalSummaryContent(
-                    db = db,
-                    dataVersion = dataVersion
-                )
+                NativeOperatingReportScope(currentBook) {
+                    PersonalSummaryContent(
+                        db = db,
+                        dataVersion = dataVersion
+                    )
+                }
             }
         }
 
@@ -17354,7 +17367,8 @@ private fun MoreScreen(
             ) {
                 ReportContent(
                     db = db,
-                    dataVersion = dataVersion
+                    dataVersion = dataVersion,
+                    nativeOnly = currentBook.cloudEnabled || currentBook.cloudBookId.isNotBlank()
                 )
             }
         }
@@ -17395,18 +17409,22 @@ private fun BusinessCenterContent(
         Box(Modifier.fillMaxSize()) {
             when (tab) {
                 0 ->
-                    StatsContent(
-                        db = db,
-                        dataVersion = dataVersion
-                    )
+                    NativeOperatingReportScope(currentBook) {
+                        StatsContent(
+                            db = db,
+                            dataVersion = dataVersion
+                        )
+                    }
 
                 1 ->
-                    OperatingAnalysisContent(
-                        db = db,
-                        dataVersion = dataVersion,
-                        currentBook = currentBook,
-                        cloudSyncManager = cloudSyncManager
-                    )
+                    NativeOperatingReportScope(currentBook) {
+                        OperatingAnalysisContent(
+                            db = db,
+                            dataVersion = dataVersion,
+                            currentBook = currentBook,
+                            cloudSyncManager = cloudSyncManager
+                        )
+                    }
 
                 2 ->
                     WeatherDetailContent(
@@ -17420,10 +17438,12 @@ private fun BusinessCenterContent(
                     )
 
                 else ->
-                    PersonalSummaryContent(
-                        db = db,
-                        dataVersion = dataVersion
-                    )
+                    NativeOperatingReportScope(currentBook) {
+                        PersonalSummaryContent(
+                            db = db,
+                            dataVersion = dataVersion
+                        )
+                    }
             }
         }
     }
@@ -19210,7 +19230,8 @@ private fun PersonalSummaryTrendChart(
 @Composable
 private fun ReportContent(
     db: AppDatabase,
-    dataVersion: Int
+    dataVersion: Int,
+    nativeOnly: Boolean = false
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -19379,9 +19400,10 @@ private fun ReportContent(
             cashSettlements,
             businessSummaries,
             businessRecords,
-            rankings
+            rankings,
+            nativeOnly
         ) {
-            buildReportLines(
+            val built = buildReportLines(
                 reportType = reportType,
                 detail = detail,
                 periodLabel = periodLabel,
@@ -19391,6 +19413,9 @@ private fun ReportContent(
                 businessRecords = businessRecords,
                 rankings = rankings
             )
+            if (nativeOnly && built.isNotEmpty())
+                built.take(2) + ReportLine("口径：本机同步记录，未保存的直接共享营业不在汇总内", ReportLineStyle.MUTED) + built.drop(2)
+            else built
         }
 
     fun reportBaseName(): String {
@@ -19418,7 +19443,7 @@ private fun ReportContent(
                         queryEnd.replace("-", "")
             }
 
-        return "天鲜果业_${suffix}_$datePart"
+        return "天鲜果业_${suffix}_${if (nativeOnly) "本机记录_" else ""}$datePart"
     }
 
     fun validateBeforeGenerate(): Boolean {
@@ -19449,7 +19474,7 @@ private fun ReportContent(
         item {
             PageHeader(
                 "生成报表",
-                "按时间生成经营 / 资金报表，可直接分享到微信等应用"
+                if (nativeOnly) "本机同步记录报表 · 未保存的直接共享营业不在汇总内" else "按时间生成经营 / 资金报表，可直接分享到微信等应用"
             )
         }
 
