@@ -17393,17 +17393,22 @@ private fun MoreScreen(
                     else null
                 }
                 if(reportScope!=null && session!=null) {
-                    var snapshotTab by remember(currentBook.id,identity) { mutableStateOf(true) }
+                    var reportTab by remember(currentBook.id,identity) { mutableIntStateOf(0) }
                     Column(Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex=if(snapshotTab)0 else 1) {
-                            Tab(selected=snapshotTab,onClick={snapshotTab=true},text={Text("结算快照")})
-                            Tab(selected=!snapshotTab,onClick={snapshotTab=false},text={Text("本机报表")})
+                        TabRow(selectedTabIndex=reportTab) {
+                            listOf("统一报表","结算快照","本机报表").forEachIndexed { i,label ->
+                                Tab(selected=reportTab==i,onClick={reportTab=i},text={Text(label)})
+                            }
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            if(snapshotTab) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
-                                verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                DirectFinanceHistoryReportSection(cloudSyncManager,session,currentBook,reportScope,exportEnabled=true)
-                            } else ReportContent(db,dataVersion,nativeOnly=true)
+                            when(reportTab) {
+                                0 -> DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,exportEnabled=true)
+                                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                    DirectFinanceHistoryReportSection(cloudSyncManager,session,currentBook,reportScope,exportEnabled=true)
+                                }
+                                else -> ReportContent(db,dataVersion,nativeOnly=true)
+                            }
                         }
                     }
                 } else ReportContent(db,dataVersion,nativeOnly=route!=DirectFinanceRoute.LEGACY &&
@@ -17422,10 +17427,20 @@ private fun BusinessCenterContent(
     cloudSyncManager: CloudSyncManager
 ) {
     var tab by remember { mutableIntStateOf(0) }
+    val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
+    val session=cloudSyncManager.session()
+    val identity=session?.let(::sharedBusinessSessionKey)
+    val today=BusinessDayClock.currentDay()
+    val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,today,route) {
+        if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
+            runCatching { com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,today,
+                cloudSyncManager.sharedBusinessResetDeviceId(session)) }.getOrNull()
+        else null
+    }
     val labels =
         listOf(
             "经营统计",
-            "经营分析",
+            if(route==DirectFinanceRoute.DIRECT)"本机经营分析" else "经营分析",
             "经营天气",
             "个人汇总"
         )
@@ -17446,13 +17461,11 @@ private fun BusinessCenterContent(
 
         Box(Modifier.fillMaxSize()) {
             when (tab) {
-                0 ->
-                    NativeOperatingReportScope(currentBook) {
-                        StatsContent(
-                            db = db,
-                            dataVersion = dataVersion
-                        )
-                    }
+                0 -> if(reportScope!=null && session!=null)
+                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion)
+                else NativeOperatingReportScope(currentBook) {
+                    StatsContent(db=db,dataVersion=dataVersion)
+                }
 
                 1 ->
                     NativeOperatingReportScope(currentBook) {
@@ -17475,13 +17488,11 @@ private fun BusinessCenterContent(
                         initialStoreId = null
                     )
 
-                else ->
-                    NativeOperatingReportScope(currentBook) {
-                        PersonalSummaryContent(
-                            db = db,
-                            dataVersion = dataVersion
-                        )
-                    }
+                else -> if(reportScope!=null && session!=null)
+                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,personalOnly=true)
+                else NativeOperatingReportScope(currentBook) {
+                    PersonalSummaryContent(db=db,dataVersion=dataVersion)
+                }
             }
         }
     }
