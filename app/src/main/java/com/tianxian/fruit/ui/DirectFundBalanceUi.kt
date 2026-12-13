@@ -247,6 +247,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         } else Text("转账方案尚未核实",style=MaterialTheme.typography.labelSmall)
                     }
                 }
+                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
+                    !busy && !writing && !pendingUnknown && pendingKind==null)
                 if(r.guardedCount>0)Text("包含 ${r.guardedCount} 天受保护历史归档",style=MaterialTheme.typography.labelSmall)
                 if(r.openingDefaultRuleCount>0)Text("切换前 ${r.openingDefaultRuleCount} 天使用当前默认利润规则",style=MaterialTheme.typography.labelSmall)
                 HorizontalDivider()
