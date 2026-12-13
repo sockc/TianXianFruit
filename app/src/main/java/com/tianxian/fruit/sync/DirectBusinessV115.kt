@@ -6,7 +6,19 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture")
+    // At most one background observation attempt per account/book/day every
+    // two minutes, even if the finance tabs are recreated. Not a finance write.
+    private val captureAttempts = LinkedHashMap<Scope, Long>()
+    @Synchronized fun claimFundCapture(scope: Scope, elapsedMs: Long): Boolean {
+        require(elapsedMs >= 0)
+        val previous = captureAttempts[scope]
+        if (previous != null && elapsedMs >= previous && elapsedMs - previous < 120_000L) return false
+        captureAttempts.remove(scope)
+        captureAttempts[scope] = elapsedMs
+        while (captureAttempts.size > 128) captureAttempts.remove(captureAttempts.keys.first())
+        return true
+    }
     private fun uuid(v: String): String = UUID.fromString(v).toString().also { require(it == v) }
     private fun date(v: String): String = LocalDate.parse(v).toString().also { require(it == v) }
     private fun token(v: String): String = v.also { require(it.matches(Regex("[0-9a-f]{64}"))) }

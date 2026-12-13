@@ -133,6 +133,26 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 }
             }
             LaunchedEffect(scope) { run { refresh() } }
+            // Opportunistic evidence observation, never a settlement or a
+            // background job after the screen closes. Keep ordinary refresh
+            // and actual finance writes independent of observation failure.
+            val captureReady by rememberUpdatedState(canEdit && !editing &&
+                !confirmSave && target == null && payment == null && preview?.kind == "profit" && db != null)
+            LaunchedEffect(scope) {
+                while (true) {
+                    delay(15000)
+                    if (!captureReady || !DirectBusinessV115.claimFundCapture(scope, android.os.SystemClock.elapsedRealtime())) continue
+                    try {
+                        requireSyncReady()
+                        withContext(Dispatchers.IO) {
+                            val result = cloud.directBusinessV115Call(session, book, scope, "/finance/fund-capture", scope.body())
+                            check(result["book_id"] == scope.book && result["day"] == scope.day &&
+                                result["finalized"] == false && result["can_settle"] == false)
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* Optional capture; retry on a later eligible interval. */ }
+                }
+            }
             // Read-only refresh of the current data while idle; do not replace a user
             // edited percentage/amount or an explicit write preview during confirmation.
             LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed) {
