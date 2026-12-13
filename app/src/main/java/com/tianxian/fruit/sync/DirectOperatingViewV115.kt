@@ -68,7 +68,9 @@ internal object DirectOperatingViewV115 {
             val r = transport.post(scope, "/finance/preview", DirectBusinessV115.financePreview(scope, "profit", null))
             require(r["book_id"] == scope.book && r["day"] == scope.day && r["kind"] == "profit")
             val p = DirectBusinessV115.parseFinancePreview(r)
-            require(Math.subtractExact(Math.subtractExact(p.revenue, p.purchase), p.expense) == p.profit)
+            // Native profit includes closing minus opening inventory estimates.
+            // The preview does not expose those two fields; never substitute a
+            // different local formula for the verified server financial result.
             State(Source.LIVE, p.revenue, p.purchase, p.profit)
         }
         if (live != null) return live

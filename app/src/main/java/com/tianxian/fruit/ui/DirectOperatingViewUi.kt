@@ -24,10 +24,10 @@ internal fun rememberDirectOperatingView(
     val identity = session?.let(::sharedBusinessSessionKey)
     if (!canViewBusiness || session == null || identity == null || !book.cloudEnabled || book.cloudBookId.isBlank())
         return DirectOperatingViewV115.State(DirectOperatingViewV115.Source.MODE_UNVERIFIED)
-    var state by remember(identity, book.id, book.cloudBookId, selected, dataVersion) {
+    var state by remember(identity, book.id, book.cloudBookId, book.permission, selected, dataVersion) {
         mutableStateOf(DirectOperatingViewV115.State(DirectOperatingViewV115.Source.MODE_UNVERIFIED))
     }
-    LaunchedEffect(identity, book.id, book.cloudBookId, selected, dataVersion) {
+    LaunchedEffect(identity, book.id, book.cloudBookId, book.permission, selected, dataVersion) {
         while (true) {
             val operating = BusinessDayClock.currentDay()
             val next = try {
@@ -56,7 +56,7 @@ internal fun NativeOperatingReportScope(book: LedgerBook, content: @Composable (
         content()
     } else {
         Column(Modifier.fillMaxSize()) {
-            Text("本机同步记录口径 · 未保存的直接共享营业不在汇总内",
+            Text("本机记录口径 · 未合并直接共享营业明细",
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

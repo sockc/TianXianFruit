@@ -53,6 +53,15 @@ class DirectOperatingViewV115Test {
         assertEquals(30000L, state.purchase)
         assertFalse(state.usesNative)
     }
+    @Test fun nativeInventoryEstimatesRemainInAuthoritativeProfit() {
+        val state = read { when (it) {
+            "/mode" -> mode(true)
+            "/finance/preview" -> preview(73000L) // native closing minus opening is +8000
+            else -> error("unexpected")
+        } }
+        assertEquals(DirectOperatingViewV115.Source.LIVE, state.source)
+        assertEquals(73000L, state.profit)
+    }
     @Test fun paidDayUsesSavedSnapshotNotNative() {
         val state = read { when(it) {
             "/mode" -> mode(true)
@@ -75,10 +84,10 @@ class DirectOperatingViewV115Test {
         assertEquals("—", missing.amount(missing.revenue, "123"))
         assertFalse(missing.usesNative)
     }
-    @Test fun inconsistentProfitAndStaleUnpaidSnapshotCannotBeUsed() {
+    @Test fun wrongScopeAndStaleUnpaidSnapshotCannotBeUsed() {
         val state = read { when(it) {
             "/mode" -> mode(true)
-            "/finance/preview" -> preview(1)
+            "/finance/preview" -> preview() + ("book_id" to source)
             "/payment/view" -> saved(day, false, false, true)
             else -> error("offline")
         } }

@@ -19414,7 +19414,7 @@ private fun ReportContent(
                 rankings = rankings
             )
             if (nativeOnly && built.isNotEmpty())
-                built.take(2) + ReportLine("口径：本机同步记录，未保存的直接共享营业不在汇总内", ReportLineStyle.MUTED) + built.drop(2)
+                built.take(2) + ReportLine("口径：本机记录及已同步财务快照，未合并直接共享营业明细", ReportLineStyle.MUTED) + built.drop(2)
             else built
         }
 
@@ -19474,7 +19474,7 @@ private fun ReportContent(
         item {
             PageHeader(
                 "生成报表",
-                if (nativeOnly) "本机同步记录报表 · 未保存的直接共享营业不在汇总内" else "按时间生成经营 / 资金报表，可直接分享到微信等应用"
+                if (nativeOnly) "本机记录报表 · 未合并直接共享营业明细" else "按时间生成经营 / 资金报表，可直接分享到微信等应用"
             )
         }
 
