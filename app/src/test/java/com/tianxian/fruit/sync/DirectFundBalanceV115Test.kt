@@ -1,0 +1,39 @@
+package com.tianxian.fruit.sync
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class DirectFundBalanceV115Test {
+    private val scope=DirectBusinessV115.Scope("session","12345678-1234-1234-1234-123456789012","2026-12-13","device")
+    private val basis="a".repeat(64)
+    private fun fixture():Map<String,Any?> = mapOf(
+        "protocol" to 115L,"book_id" to scope.book,"day" to scope.day,"start" to scope.day,"end" to scope.day,
+        "effective_day" to scope.day,"identity_kind" to "NATIVE_PARTNER_ID","can_settle" to false,"complete" to false,
+        "opening" to null,"cumulative_balance" to null,
+        "days" to listOf(mapOf("day" to scope.day,"state" to "CURRENT_RAW_PREVIEW","ratio_source" to "ZERO_PROFIT",
+            "people" to listOf(mapOf("partner_id" to "1","name" to "A","raw_balance" to 5L,"settlement_balance" to null,
+                "settlement_fully_cleared" to false,"daily_sent" to 0L,"daily_received" to 0L,"daily_residual" to 5L,
+                "daily_clear_checkpoint" to false,"standalone_sent" to 0L,"standalone_received" to 0L,"cutoff_cleared" to false)))),
+        "legacy_opening" to mapOf("state" to "SERVER_SNAPSHOT_ONLY","through" to "2026-12-12","basis" to basis,
+            "balances" to mapOf("1" to 100L,"2" to -100L),"center_partner_id" to "2","unsaved_days" to emptyList<Any>()),
+        "server_fund_snapshot" to mapOf("state" to "SERVER_SNAPSHOT_ONLY","through" to scope.day,"reason" to null,"blocked_day" to null,
+            "balances" to mapOf("1" to 105L,"2" to -105L),"center_partner_id" to "2","opening_basis" to basis,
+            "guarded_days" to emptyList<Any>(),"can_settle" to false))
+    private fun parse(raw:Map<*,*>)=DirectFundBalanceV115.parse(scope,scope.day,scope.day,raw)
+    @Test fun readsFullServerBalanceNotWindowResidual() {
+        val r=parse(fixture());assertEquals(105L,r.balances!!.getValue("1"));assertEquals(5L,r.days.single().people!!.single().residual)
+    }
+    @Test fun blocksWrongBookAndTransferAuthority() {
+        assertThrows(IllegalArgumentException::class.java){parse(fixture()+("book_id" to "other"))}
+        assertThrows(IllegalArgumentException::class.java){parse(fixture()+("can_settle" to true))}
+    }
+    @Test fun blockedSnapshotNeverBecomesZero() {
+        val raw=fixture()+("server_fund_snapshot" to mapOf("state" to "BLOCKED","through" to scope.day,
+            "reason" to "UNSAVED_HISTORY","blocked_day" to "2026-12-12","balances" to null,"center_partner_id" to null))
+        assertNull(parse(raw).balances)
+    }
+    @Test fun rejectsUnbalancedCenter() {
+        val raw=fixture();val snap=raw["server_fund_snapshot"] as Map<*,*>
+        assertThrows(IllegalArgumentException::class.java){parse(raw+("server_fund_snapshot" to (snap+("balances" to mapOf("1" to 105L,"2" to 0L)))))}
+    }
+}

@@ -1,0 +1,104 @@
+package com.tianxian.fruit.sync
+
+import java.math.BigInteger
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+
+/** RC5D: strict adapter for the read-only RC5C5 server snapshot.
+ * A complete daily evidence list is NOT a transferable funds balance.
+ * Never fall back to native totals for a DIRECT ledger.
+ */
+internal object DirectFundBalanceV115 {
+    data class Person(val id: String, val name: String, val residual: Long,
+        val dailySent: Long, val dailyReceived: Long, val standaloneSent: Long,
+        val standaloneReceived: Long, val cleared: Boolean)
+    data class Day(val date: String, val state: String, val people: List<Person>?,
+        val ratioSource: String?)
+    data class Result(val through: String, val balances: Map<String, Long>?,
+        val center: String?, val blockedDay: String?, val reason: String?,
+        val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int)
+    private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
+    private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
+    private fun str(v: Any?) = (v as? String)?.takeIf { it.isNotBlank() } ?: error("FUND_TEXT")
+    private fun num(v: Any?): Long = when(v) {
+        is Long -> v
+        is Int -> v.toLong()
+        else -> error("FUND_INTEGER")
+    }
+    private fun nonneg(v: Any?) = num(v).also { require(it >= 0L) }
+    private fun bool(v: Any?) = v as? Boolean ?: error("FUND_BOOL")
+    private fun day(v: Any?) = str(v).also { require(LocalDate.parse(it).toString() == it) }
+    private fun id(v: Any?) = str(v).also { require(it.toLongOrNull()?.let { n -> n > 0 && n.toString() == it } == true) }
+    private fun proof(v: Any?) = str(v).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+    private val verified = setOf("VERIFIED_SAVED", "CURRENT_PREVIEW", "CURRENT_RAW_PREVIEW", "GUARDED_HISTORY_AS_OF")
+    private val absent = setOf("PRE_CUTOVER", "UNSAVED_CURRENT", "UNSAVED_HISTORY")
+    private val ratios = setOf("SAVED_RATIOS", "CURRENT_DEFAULT_RULES", "ZERO_PROFIT")
+
+    fun parse(scope: DirectBusinessV115.Scope, start: String, end: String, raw: Map<*, *>): Result {
+        val a = LocalDate.parse(day(start)); val b = LocalDate.parse(day(end))
+        val length = ChronoUnit.DAYS.between(a,b)+1
+        require(length in 1..31 && end <= scope.day)
+        require(num(raw["protocol"])==115L && raw["book_id"]==scope.book && raw["day"]==scope.day &&
+            raw["start"]==start && raw["end"]==end && raw["identity_kind"]=="NATIVE_PARTNER_ID")
+        require(raw["can_settle"]==false && raw["complete"]==false &&
+            raw.containsKey("opening") && raw["opening"]==null &&
+            raw.containsKey("cumulative_balance") && raw["cumulative_balance"]==null)
+        val effective=day(raw["effective_day"]); require(effective<=scope.day)
+        val rows=arr(raw["days"]);require(rows.size.toLong()==length)
+        val days=rows.mapIndexed { i,v ->
+            val r=obj(v); val d=day(r["day"]); require(d==a.plusDays(i.toLong()).toString())
+            val state=str(r["state"]);require(state in verified || state in absent)
+            require((d<effective)==(state=="PRE_CUTOVER"))
+            require(state!="GUARDED_HISTORY_AS_OF" || (d<scope.day && r["can_settle"]==false))
+            require(state !in setOf("CURRENT_PREVIEW","CURRENT_RAW_PREVIEW","UNSAVED_CURRENT") || d==scope.day)
+            require(state!="UNSAVED_HISTORY" || d<scope.day)
+            val ratio=r["ratio_source"]?.let(::str);require(ratio==null || ratio in ratios)
+            if(state=="GUARDED_HISTORY_AS_OF") { proof(r["archive_proof"]);require(ratio!=null) }
+            val people=if(state in absent) {
+                require(r.containsKey("people") && r["people"]==null);null
+            } else arr(r["people"]).map { x ->
+                val p=obj(x)
+                val sent=nonneg(p["daily_sent"]);val received=nonneg(p["daily_received"])
+                val ss=nonneg(p["standalone_sent"]);val sr=nonneg(p["standalone_received"])
+                val residual=num(p["daily_residual"]);val full=bool(p["settlement_fully_cleared"])
+                val clear=bool(p["daily_clear_checkpoint"]);val cutoff=bool(p["cutoff_cleared"])
+                val saved=p["settlement_balance"]?.let(::num)
+                val base=if(state=="VERIFIED_SAVED") requireNotNull(saved) else {
+                    require(saved==null && !full && sent==0L && received==0L && ss==0L && sr==0L && !cutoff)
+                    num(p["raw_balance"])
+                }
+                require(residual==if(full) 0L else Math.subtractExact(Math.addExact(base,sent),received))
+                require(clear==(saved!=null && saved!=0L && (full || ((sent>0L || received>0L) && residual==0L))))
+                Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff)
+            }.also { require(it.map { p->p.id }.distinct().size==it.size) }
+            Day(d,state,people,ratio)
+        }
+        val snapshot=obj(raw["server_fund_snapshot"]);require(snapshot["through"]==end)
+        val opening=obj(raw["legacy_opening"])
+        val defaultRules=opening["unsaved_days"]?.let { arr(it).count { v->obj(v)["source"]=="CURRENT_DEFAULT_RULES" } } ?: 0
+        if(snapshot["state"]=="BLOCKED") {
+            require(snapshot["balances"]==null && snapshot["center_partner_id"]==null)
+            require(snapshot["can_settle"]==null || snapshot["can_settle"]==false)
+            val blocked=snapshot["blocked_day"]?.let(::day);require(blocked==null || blocked<=end)
+            return Result(end,null,null,blocked,str(snapshot["reason"]),days,0,defaultRules)
+        }
+        require(snapshot["state"]=="SERVER_SNAPSHOT_ONLY" && snapshot["can_settle"]==false &&
+            snapshot["reason"]==null && snapshot["blocked_day"]==null && end>=effective)
+        require(days.filter{it.date>=effective}.all{it.state in verified})
+        require(opening["state"]=="SERVER_SNAPSHOT_ONLY" &&
+            opening["through"]==LocalDate.parse(effective).minusDays(1).toString())
+        require(proof(snapshot["opening_basis"])==proof(opening["basis"]))
+        val balances=obj(snapshot["balances"]).entries.associate { id(it.key) to num(it.value) }
+        val center=id(snapshot["center_partner_id"])
+        require(center in balances && opening["center_partner_id"]==center)
+        require(obj(opening["balances"]).keys==balances.keys)
+        require(balances.values.fold(BigInteger.ZERO) { total,v->total+BigInteger.valueOf(v) }==BigInteger.ZERO)
+        val guarded=arr(snapshot["guarded_days"]).map { v->
+            val g=obj(v); val d=day(g["day"]);require(d>=effective && d<=end && d<scope.day)
+            proof(g["proof"]);require(str(g["ratio_source"]) in ratios);d
+        }
+        require(guarded.distinct().size==guarded.size &&
+            guarded.filter{it>=start}.toSet()==days.filter{it.state=="GUARDED_HISTORY_AS_OF"}.map{it.date}.toSet())
+        return Result(end,balances,center,null,null,days,guarded.size,defaultRules)
+    }
+}

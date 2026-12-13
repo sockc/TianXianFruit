@@ -14030,13 +14030,27 @@ private fun SettlementScreen(
         return
     }
     if (financeRoute == DirectFinanceRoute.DIRECT) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { onWorkDateChange(LocalDate.parse(workDate).minusDays(1).toString()) }) { Text("‹") }
-                TextButton(onClick = { onWorkDateChange(BusinessDayClock.currentDay()) }) { Text(workDate) }
-                TextButton(enabled = workDate < BusinessDayClock.currentDay(), onClick = { onWorkDateChange(LocalDate.parse(workDate).plusDays(1).toString()) }) { Text("›") }
+        key(currentBook.id, currentBook.cloudBookId) {
+            var fundView by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!fundView) Button(onClick = { fundView = false }, modifier = Modifier.weight(1f)) { Text("当日结算") }
+                    else OutlinedButton(onClick = { fundView = false }, modifier = Modifier.weight(1f)) { Text("当日结算") }
+                    if (fundView) Button(onClick = { fundView = true }, modifier = Modifier.weight(1f)) { Text("资金余额") }
+                    else OutlinedButton(onClick = { fundView = true }, modifier = Modifier.weight(1f)) { Text("资金余额") }
+                }
+                if (fundView) {
+                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion)
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { onWorkDateChange(LocalDate.parse(workDate).minusDays(1).toString()) }) { Text("‹") }
+                        TextButton(onClick = { onWorkDateChange(BusinessDayClock.currentDay()) }) { Text(workDate) }
+                        TextButton(enabled = workDate < BusinessDayClock.currentDay(), onClick = { onWorkDateChange(LocalDate.parse(workDate).plusDays(1).toString()) }) { Text("›") }
+                    }
+                    DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,workDate,false,onChanged,db=db)
+                }
             }
-            DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,workDate,false,onChanged,db=db)
         }
         return
     }
