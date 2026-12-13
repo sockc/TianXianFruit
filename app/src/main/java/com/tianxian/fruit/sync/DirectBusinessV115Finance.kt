@@ -105,17 +105,22 @@ internal class DirectBusinessV115Finance(
         val command=DirectBusinessV115.cutoffUndo(current,requireNotNull(check.expectedToken),check.entry)
         invalidate();return operations.submit(current,command)
     }
+    @Synchronized fun recordProfitBatch(current:DirectBusinessV115.Scope,preview:DirectProfitBatchV115.Preview,operatingDay:String,confirmed:Boolean):Map<String,Any?> {
+        require(confirmed && preview.ready && preview.scope==current && current.day==operatingDay && !hasPending(current))
+        invalidate()
+        return operations.submit(current,DirectProfitBatchV115.command(preview))
+    }
     @Synchronized fun canReviewExpiry(current:DirectBusinessV115.Scope)=operations.canReviewExpiry(current)
     @Synchronized fun releaseExpired(current:DirectBusinessV115.Scope,acknowledged:Boolean):Map<String,Any?> {
         invalidate();return operations.releaseExpired(current,acknowledged)
     }
     @Synchronized fun retryCutoff(current:DirectBusinessV115.Scope,operatingDay:String):Map<String,Any?> {
-        require(current.day==operatingDay && pendingKind(current) in setOf("cutoff","cutoff_undo"))
+        require(current.day==operatingDay && pendingKind(current) in setOf("cutoff","cutoff_undo","profit_batch"))
         invalidate();return operations.retrySameDay(current)
     }
     @Synchronized fun recover(current:DirectBusinessV115.Scope):Map<String,Any?>? { invalidate();return operations.recover(current) }
     @Synchronized fun retry(current:DirectBusinessV115.Scope,operatingDay:String):Map<String,Any?> {
-        check(current.day==operatingDay && pendingKind(current) !in setOf("cutoff","cutoff_undo")) { "累计结清请在资金余额页面核对或重试原请求" }
+        check(current.day==operatingDay && pendingKind(current) !in setOf("cutoff","cutoff_undo","profit_batch")) { "累计结清请在资金余额页面核对或重试原请求" }
         invalidate();return operations.retrySameDay(current)
     }
 }

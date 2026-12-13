@@ -22,6 +22,7 @@ internal class DirectBusinessV115Operations(private val journal: Journal, privat
         // Even on 404 or timeout keep the exact original journal. Never submit
         // a new UUID automatically, especially after operating day rollover.
         if(pending.isCutoff)return cutoffResult(current,pending)
+        if(pending.kind=="profit_batch")return batchResult(current,pending)
         return finish(pending,transport.post(pending.scope,"/finance/result",pending.resultRequest()))
     }
     @Synchronized fun retrySameDay(current: DirectBusinessV115.Scope): Map<String,Any?> {
@@ -31,11 +32,11 @@ internal class DirectBusinessV115Operations(private val journal: Journal, privat
     }
     private fun send(current:DirectBusinessV115.Scope,pending:DirectBusinessV115.Pending):Map<String,Any?> {
         val reply=transport.post(pending.scope,pending.endpoint,pending.wireBody())
-        if(!pending.isCutoff)return finish(pending,reply)
+        if(!pending.isNativeJournal)return finish(pending,reply)
         // Do not accept an unverified commit response as a receipt. No second
         // mutation occurs here; a timeout leaves the original journal intact.
         require(reply["status"] in setOf("committed","already_committed"))
-        return cutoffResult(current,pending)
+        return if(pending.kind=="profit_batch")batchResult(current,pending) else cutoffResult(current,pending)
     }
     private fun cutoffResult(current:DirectBusinessV115.Scope,pending:DirectBusinessV115.Pending):Map<String,Any?> {
         val reply=transport.post(current,"/finance/cutoff/result",current.body()+("operation_id" to pending.operationId))
@@ -43,9 +44,15 @@ internal class DirectBusinessV115Operations(private val journal: Journal, privat
         journal.clear(pending)
         return reply
     }
+    private fun batchResult(current:DirectBusinessV115.Scope,pending:DirectBusinessV115.Pending):Map<String,Any?> {
+        val reply=transport.post(current,"/finance/profit-batch/result",current.body()+("operation_id" to pending.operationId))
+        DirectProfitBatchV115.verifyResult(current,pending,reply)
+        journal.clear(pending)
+        return reply
+    }
     @Synchronized fun canReviewExpiry(current:DirectBusinessV115.Scope):Boolean {
         val p=journal.load(current) ?: return false
-        return p.isCutoff && DirectBusinessV115.canRecover(current,p) && current.day>p.scope.day
+        return p.isNativeJournal && DirectBusinessV115.canRecover(current,p) && current.day>p.scope.day
     }
     @Synchronized fun releaseExpired(current:DirectBusinessV115.Scope,acknowledged:Boolean):Map<String,Any?> {
         require(acknowledged)

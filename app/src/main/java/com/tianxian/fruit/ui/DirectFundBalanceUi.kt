@@ -69,7 +69,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             check(db.ledgerId==book.id && !cloud.isSyncRunning() &&
                 db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
                 BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity &&
-                (if(allowPending)controller.pendingKind(scope) in setOf("cutoff","cutoff_undo") else !controller.hasPending(scope)))
+                (if(allowPending)controller.pendingKind(scope) in setOf("cutoff","cutoff_undo","profit_batch") else !controller.hasPending(scope)))
         }
         var issue by remember { mutableStateOf("") }
         LaunchedEffect(scope,dataVersion,request) { readPending() }
@@ -83,13 +83,13 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             coroutine.launch {
                 try {
                     val response=action()
-                    notice=when(response?.get("state")){
+                    notice=if(response?.get("kind")=="profit_batch" && response["status"]=="committed")"已核实原生利润结算批次" else when(response?.get("state")){
                         "RECORDED"->"已核实原生结清记录"
                         "UNDONE"->"原结清记录已撤销"
                         "EXPIRED_NOT_RECORDED"->"旧请求已核实无法写入。请重新核对实际转账与账本余额。"
                         else->"未确认原操作结果"
                     }
-                    if(response?.get("state") in setOf("RECORDED","UNDONE"))latestChanged()
+                    if(response?.get("state") in setOf("RECORDED","UNDONE") || (response?.get("kind")=="profit_batch" && response["status"]=="committed"))latestChanged()
                 } catch(e:CancellationException){throw e}
                 catch(_:Exception){notice="操作结果尚未确认。不要重复实际转账；请核对原请求。"}
                 finally { writing=false;cutoffFocus=null;cutoffStatus=null;actualTransferred=false;readPending();query(start,end) }
@@ -156,7 +156,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
             if(pendingUnknown || pendingKind!=null) {
                 Text(if(pendingUnknown)"正在核对本机操作凭据" else "有待核对的财务操作，禁止再次结清。")
-                if(pendingKind in setOf("cutoff","cutoff_undo") && !pendingUnknown) {
+                if(pendingKind in setOf("cutoff","cutoff_undo","profit_batch") && !pendingUnknown) {
                     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(enabled=!writing,onClick={perform{withContext(Dispatchers.IO){controller.recover(scope)}}}){Text("核对原结果")}
                         OutlinedButton(enabled=!writing && !expiryAvailable,onClick={perform{
@@ -258,6 +258,13 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 confirmButton={TextButton(onClick={showPlan=false}){Text("关闭")}}
                             )
                         } else Text("转账方案尚未核实",style=MaterialTheme.typography.labelSmall)
+                    }
+                }
+                DirectProfitBatchSection(cloud,session,book,scope,start,end,request,dataVersion,names,
+                    !busy && !writing && !pendingUnknown && pendingKind==null) { checked ->
+                    perform {
+                        requireLocalReady()
+                        withContext(Dispatchers.IO){controller.recordProfitBatch(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
                 }
                 DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,

@@ -6,7 +6,7 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight", "/finance/cutoff/undo", "/finance/cutoff/expired")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight", "/finance/cutoff/undo", "/finance/cutoff/expired", "/finance/profit-batch/preview", "/finance/profit-batch/commit", "/finance/profit-batch/result")
     // At most one background observation attempt per account/book/day every
     // two minutes, even if the finance tabs are recreated. Not a finance write.
     private val captureAttempts = LinkedHashMap<Scope, Long>()
@@ -111,6 +111,7 @@ internal object DirectBusinessV115 {
                 "payment" -> endpoint=="/payment/commit"
                 "cutoff" -> endpoint=="/finance/cutoff/commit"
                 "cutoff_undo" -> endpoint=="/finance/cutoff/undo"
+                "profit_batch" -> endpoint=="/finance/profit-batch/commit"
                 else -> false
             })
             require(body["operation_id"] == operationId && scope.body().all { body[it.key]==it.value })
@@ -126,15 +127,18 @@ internal object DirectBusinessV115 {
                 val start=date(str(body["local_start"]))
                 require(from!=to && focus in setOf(from,to) && money(body["local_amount"])>0 && num(body["local_at"])>0 &&
                     start<=scope.day && num(body["local_days"]) in 1..(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(scope.day))+1))
+            } else if(kind=="profit_batch") {
+                DirectProfitBatchV115.verifyCommand(scope,body)
             }
         }
         val isCutoff:Boolean get()=kind in setOf("cutoff","cutoff_undo")
-        fun wireBody():Map<String,Any?> = if(isCutoff)body.filterKeys{!it.startsWith("local_")} else body
+        val isNativeJournal:Boolean get()=isCutoff || kind=="profit_batch"
+        fun wireBody():Map<String,Any?> = if(isNativeJournal)body.filterKeys{!it.startsWith("local_")} else body
         fun expiryRequest(current:Scope):Map<String,Any?> {
-            require(isCutoff && canRecover(current,this) && current.day>scope.day)
+            require(isNativeJournal && canRecover(current,this) && current.day>scope.day)
             return current.body()+mapOf("operation_id" to operationId,"original_day" to scope.day,
-                "kind" to if(kind=="cutoff")"confirm" else "undo",
-                "target" to body[if(kind=="cutoff")"focus_partner_id" else "target_operation_id"])
+                "kind" to when(kind){"cutoff"->"confirm";"cutoff_undo"->"undo";else->"profit_batch"},
+                "target" to body[when(kind){"cutoff"->"focus_partner_id";"cutoff_undo"->"target_operation_id";else->"expected"}])
         }
         fun resultRequest(): Map<String,Any?> = scope.body() + ("operation_id" to operationId)
     }
