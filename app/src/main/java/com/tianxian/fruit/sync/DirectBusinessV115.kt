@@ -6,7 +6,7 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight", "/finance/cutoff/undo", "/finance/cutoff/expired")
     // At most one background observation attempt per account/book/day every
     // two minutes, even if the finance tabs are recreated. Not a finance write.
     private val captureAttempts = LinkedHashMap<Scope, Long>()
@@ -110,6 +110,7 @@ internal object DirectBusinessV115 {
                 "profit","cash" -> endpoint=="/finance/commit"
                 "payment" -> endpoint=="/payment/commit"
                 "cutoff" -> endpoint=="/finance/cutoff/commit"
+                "cutoff_undo" -> endpoint=="/finance/cutoff/undo"
                 else -> false
             })
             require(body["operation_id"] == operationId && scope.body().all { body[it.key]==it.value })
@@ -118,10 +119,23 @@ internal object DirectBusinessV115 {
                 token(str(body["expected"]));require(body["accept_server_revision"]==true && money(body["confirmed_amount"])>0)
                 val focus=nativePartner(body["focus_partner_id"]);val from=nativePartner(body["local_from"]);val to=nativePartner(body["local_to"])
                 require(from!=to && focus in setOf(from,to))
+            } else if(kind=="cutoff_undo") {
+                require(body.keys==scope.body().keys+setOf("operation_id","expected","target_operation_id","local_focus","local_from","local_to","local_amount","local_start","local_days","local_at"))
+                token(str(body["expected"]));require(uuid(str(body["target_operation_id"]))!=operationId)
+                val focus=nativePartner(body["local_focus"]);val from=nativePartner(body["local_from"]);val to=nativePartner(body["local_to"])
+                val start=date(str(body["local_start"]))
+                require(from!=to && focus in setOf(from,to) && money(body["local_amount"])>0 && num(body["local_at"])>0 &&
+                    start<=scope.day && num(body["local_days"]) in 1..(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(scope.day))+1))
             }
         }
-        // The last two fields are local evidence only, never sent to the API.
-        fun wireBody():Map<String,Any?> = if(kind=="cutoff")body.filterKeys{it!="local_from" && it!="local_to"} else body
+        val isCutoff:Boolean get()=kind in setOf("cutoff","cutoff_undo")
+        fun wireBody():Map<String,Any?> = if(isCutoff)body.filterKeys{!it.startsWith("local_")} else body
+        fun expiryRequest(current:Scope):Map<String,Any?> {
+            require(isCutoff && canRecover(current,this) && current.day>scope.day)
+            return current.body()+mapOf("operation_id" to operationId,"original_day" to scope.day,
+                "kind" to if(kind=="cutoff")"confirm" else "undo",
+                "target" to body[if(kind=="cutoff")"focus_partner_id" else "target_operation_id"])
+        }
         fun resultRequest(): Map<String,Any?> = scope.body() + ("operation_id" to operationId)
     }
     fun financeCommit(scope: Scope, kind: String, expected: String, ratios: List<Ratio>?, op: String=UUID.randomUUID().toString()): Pending =
@@ -135,21 +149,43 @@ internal object DirectBusinessV115 {
         Pending(scope,"/finance/cutoff/commit",op,"cutoff",scope.body()+mapOf("operation_id" to uuid(op),
             "expected" to token(expected),"focus_partner_id" to transfer.focus,"confirmed_amount" to transfer.amount,
             "accept_server_revision" to true,"local_from" to transfer.from,"local_to" to transfer.to))
+    fun cutoffUndo(scope:Scope, expected:String, entry:DirectCutoffHistoryV115.Entry, op:String=UUID.randomUUID().toString()):Pending {
+        require(!entry.undone && entry.date==scope.day)
+        return Pending(scope,"/finance/cutoff/undo",op,"cutoff_undo",scope.body()+mapOf(
+            "operation_id" to uuid(op),"expected" to token(expected),"target_operation_id" to entry.operation,
+            "local_focus" to entry.focus,"local_from" to entry.from,"local_to" to entry.to,
+            "local_amount" to entry.amount,"local_start" to entry.start,"local_days" to entry.businessDays,"local_at" to entry.confirmedAt))
+    }
+    fun verifyExpiry(current:Scope,pending:Pending,reply:Map<*,*>) {
+        val request=pending.expiryRequest(current)
+        require(num(reply["protocol"])==115L && reply["book_id"]==current.book && reply["day"]==current.day &&
+            reply["device_id"]==current.device && reply["state"]=="EXPIRED_NOT_RECORDED" &&
+            reply["can_settle"]==false && reply["can_undo"]==false && reply["actual_transfer_known"]==false &&
+            listOf("operation_id","original_day","kind","target").all{reply[it]==request[it]})
+    }
     /** A successful HTTP commit response alone is not enough. Verify the native
      * result against the original request, not a new preview or today balance. */
     fun verifyCutoffResult(current:Scope,pending:Pending,reply:Map<*,*>) {
-        require(pending.kind=="cutoff" && canRecover(current,pending))
+        require(pending.isCutoff && canRecover(current,pending))
         require(num(reply["protocol"])==115L && reply["book_id"]==current.book && reply["day"]==current.day &&
             reply["operation_id"]==pending.operationId && reply["can_settle"]==false && reply["can_undo"]==false)
         require(reply["state"] in setOf("RECORDED","UNDONE")) { "CUTOFF_RESULT_UNCONFIRMED" }
         val r=obj(reply["receipt"]);val b=pending.body;val t=obj(r["transfer"])
-        require(r["operation_id"]==pending.operationId && r["kind"]=="confirm" && r["target"]==b["focus_partner_id"] &&
+        val undo=pending.kind=="cutoff_undo"
+        val original=if(undo)b["target_operation_id"] else pending.operationId
+        val focus=if(undo)b["local_focus"] else b["focus_partner_id"]
+        val amount=if(undo)b["local_amount"] else b["confirmed_amount"]
+        require(!undo || reply["state"]=="UNDONE")
+        require(r["operation_id"]==pending.operationId && r["kind"]==(if(undo)"undo" else "confirm") &&
+            r["target"]==(if(undo)original else focus) &&
             r["business_day"]==pending.scope.day && r["device_id"]==pending.scope.device && r["expected"]==b["expected"])
         token(str(r["output_proof"]))
-        require(num(t["settlement_id"])==0L && t["settlement_kind"]=="CUTOFF_CENTER" && t["batch_key"]==pending.operationId &&
+        require(num(t["settlement_id"])==0L && t["settlement_kind"]=="CUTOFF_CENTER" && t["batch_key"]==original &&
             t["date"]==pending.scope.day && t["range_end_date"]==pending.scope.day &&
-            t["focus_partner_id"]==b["focus_partner_id"] && t["from_partner_id"]==b["local_from"] && t["to_partner_id"]==b["local_to"] &&
-            money(t["amount_fen"])==money(b["confirmed_amount"]) && money(t["settled_fen"])==money(b["confirmed_amount"]))
+            t["focus_partner_id"]==focus && t["from_partner_id"]==b["local_from"] && t["to_partner_id"]==b["local_to"] &&
+            money(t["amount_fen"])==money(amount) && money(t["settled_fen"])==money(amount))
+        if(undo)require(t["range_start_date"]==b["local_start"] && num(t["business_day_count"])==num(b["local_days"]) &&
+            num(t["confirmed_at"])==num(b["local_at"]))
         val start=date(str(t["range_start_date"]));require(start<=pending.scope.day)
         require(num(t["business_day_count"]) in 1..(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(pending.scope.day))+1))
         require(num(t["confirmed_at"])>0)

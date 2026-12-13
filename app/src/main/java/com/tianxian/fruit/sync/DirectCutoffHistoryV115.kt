@@ -9,7 +9,8 @@ internal object DirectCutoffHistoryV115 {
     data class Entry(val operation:String,val undone:Boolean,val date:String,val from:String,
         val to:String,val focus:String,val fromName:String,val toName:String,val amount:Long,
         val start:String,val businessDays:Long,val confirmedAt:Long,val undoOperation:String?)
-    data class UndoCheck(val ready:Boolean,val reason:String?)
+    data class UndoCheck(val ready:Boolean,val reason:String?,val scope:DirectBusinessV115.Scope,
+        val entry:Entry,val expectedToken:String?)
     private fun obj(v:Any?)=v as? Map<*,*> ?: error("CUTOFF_HISTORY_OBJECT")
     private fun str(v:Any?)=(v as? String)?.takeIf{it.isNotBlank()} ?: error("CUTOFF_HISTORY_TEXT")
     private fun num(v:Any?):Long=when(v){is Long->v;is Int->v.toLong();else->error("CUTOFF_HISTORY_INTEGER")}
@@ -52,12 +53,11 @@ internal object DirectCutoffHistoryV115 {
         val ready=r["can_undo"] as? Boolean ?: error("CUTOFF_UNDO_BOOLEAN")
         if(!ready) {
             require(r["state"]=="BLOCKED" && r["expected"]==null && r["transfer"]==null)
-            return UndoCheck(false,str(r["reason"]))
+            return UndoCheck(false,str(r["reason"]),s,entry,null)
         }
         require(r["state"]=="PREVIEW_READY" && r["reason"]==null &&
             str(r["expected"]).matches(Regex("[0-9a-f]{64}")))
         require(transfer(entry.operation,false,null,obj(r["transfer"]))==entry)
-        // Deliberately discard write token until undo journal is supported.
-        return UndoCheck(true,null)
+        return UndoCheck(true,null,s,entry,str(r["expected"]))
     }
 }

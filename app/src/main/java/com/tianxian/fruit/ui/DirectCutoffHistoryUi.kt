@@ -13,7 +13,8 @@ import kotlinx.coroutines.withContext
 /** Open explicitly; don't add a history scan to ordinary finance refresh. */
 @Composable
 internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSession,book:LedgerBook,
-    scope:DirectBusinessV115.Scope,start:String,end:String,request:Int,dataVersion:Int,allowCheck:Boolean) {
+    scope:DirectBusinessV115.Scope,start:String,end:String,request:Int,dataVersion:Int,allowCheck:Boolean,
+    onUndo:(DirectCutoffHistoryV115.UndoCheck)->Unit) {
     key(scope,start,end,request,dataVersion) {
         var opened by remember { mutableStateOf(false) }
         var rows by remember { mutableStateOf<List<DirectCutoffHistoryV115.Entry>?>(null) }
@@ -22,6 +23,7 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
         var target by remember { mutableStateOf<DirectCutoffHistoryV115.Entry?>(null) }
         var check by remember { mutableStateOf<DirectCutoffHistoryV115.UndoCheck?>(null) }
         var checkBusy by remember { mutableStateOf(false) }
+        var confirmed by remember { mutableStateOf(false) }
         LaunchedEffect(opened) {
             if(!opened)return@LaunchedEffect
             busy=true;rows=null;issue=""
@@ -37,7 +39,7 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
         }
         LaunchedEffect(target,allowCheck) {
             val entry=target ?: return@LaunchedEffect
-            check=null
+            check=null;confirmed=false
             if(!allowCheck)return@LaunchedEffect
             checkBusy=true;issue=""
             try {
@@ -77,9 +79,21 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
                         if(checkBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
                         if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
                         if(!allowCheck)Text("当前有待核对操作，请先处理。")
-                        check?.let{r->Text(if(r.ready)"服务端核对通过，暂不提供实际撤销提交。" else "暂不能撤销："+r.reason.orEmpty())}
+                        check?.let{r->
+                            Text(if(r.ready)"服务端核对通过" else "暂不能撤销："+r.reason.orEmpty())
+                            if(r.ready && allowCheck) Row {
+                                Checkbox(checked=confirmed,onCheckedChange={confirmed=it})
+                                Text("已核实实际资金，确认撤销账本记录")
+                            }
+                        }
                     }},
-                    confirmButton={TextButton(onClick={target=null;check=null}){Text("关闭")}})
+                    confirmButton={
+                        val proof=check
+                        if(proof?.ready==true) TextButton(enabled=allowCheck && !checkBusy && confirmed,onClick={
+                            target=null;check=null;confirmed=false;onUndo(proof)
+                        }){Text("确认撤销")}
+                        else TextButton(onClick={target=null;check=null;confirmed=false}){Text("关闭")}
+                    },dismissButton={TextButton(onClick={target=null;check=null;confirmed=false}){Text("取消")}})
             }
         }
     }
