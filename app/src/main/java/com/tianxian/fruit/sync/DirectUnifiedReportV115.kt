@@ -11,8 +11,9 @@ internal object DirectUnifiedReportV115 {
         val expense:Long,val customers:Long,val records:Long,val days:Long) {
         val label:String get()=(name ?: "位置 "+id.takeLast(8))+(if(shared)" · 共享 "+book.takeLast(6) else "")
     }
-    data class Allocation(val id:String,val name:String,val amount:Long,val days:Long)
-    data class Cash(val revenue:Long,val purchase:Long,val expense:Long,val profit:Long,val planned:Long,val paid:Long,val transfers:List<Transfer>)
+    data class Allocation(val id:String,val name:String,val amount:Long,val days:Long,val ratio:Long?=null)
+    data class CashPerson(val id:String,val name:String,val purchase:Long,val expense:Long,val revenue:Long,val share:Long,val balance:Long,val remaining:Long)
+    data class Cash(val revenue:Long,val purchase:Long,val expense:Long,val profit:Long,val planned:Long,val paid:Long,val transfers:List<Transfer>,val people:List<CashPerson>)
     data class Transfer(val from:String,val to:String,val amount:Long,val paid:Long)
     data class Day(val date:String,val state:String,val totals:Map<String,Long>?,val locations:List<Location>,
         val allocations:List<Allocation>?,val cash:Cash?)
@@ -57,12 +58,16 @@ internal object DirectUnifiedReportV115 {
         val revenue=pos(x["revenue"]);val purchase=pos(x["purchase"]);val expense=pos(x["expense"]);val profit=num(x["profit"])
         require(sum(people.map{pos(it["revenue_received"])})==revenue && sum(people.map{pos(it["purchase_paid"])})==purchase &&
             sum(people.map{pos(it["expense_paid"])})==expense && sum(people.map{num(it["profit_share"])})==profit)
-        people.forEach{p->val pid=id(p["partner_id"])
+        val detail=people.map{p->val pid=id(p["partner_id"])
             val sent=sum(transfers.filter{it.from==pid}.map{it.paid});val received=sum(transfers.filter{it.to==pid}.map{it.paid})
+            val pur=pos(p["purchase_paid"]);val exp=pos(p["expense_paid"]);val rev=pos(p["revenue_received"]);val share=num(p["profit_share"])
+            val bal=num(p["balance"]);val rem=num(p["remaining"])
             require(sent==pos(p["sent"]) && received==pos(p["received"]) &&
-                num(p["remaining"])==sum(listOf(num(p["balance"]),sent,-received)))
+                num(p["should_keep"])==sum(listOf(pur,exp,share)) && bal==sum(listOf(pur,exp,share,-rev)) &&
+                rem==sum(listOf(bal,sent,-received)))
+            CashPerson(pid,str(p["name"]),pur,exp,rev,share,bal,rem)
         }
-        return Cash(revenue,purchase,expense,profit,planned,paid,transfers)
+        return Cash(revenue,purchase,expense,profit,planned,paid,transfers,detail)
     }
     fun parse(scope:DirectBusinessV115.Scope,start:String,end:String,raw:Map<*,*>):Report {
         val a=LocalDate.parse(date(start));val b=LocalDate.parse(date(end));val length=ChronoUnit.DAYS.between(a,b)+1
@@ -79,8 +84,8 @@ internal object DirectUnifiedReportV115 {
             val t=op?.let(::totals);val ls=op?.let{locations(it["locations"],scope,false)}?:emptyList()
             if(t!=null)checkLocations(t,ls)
             val alloc=x["allocations"]?.let(::arr)?.map{r->val p=obj(r);require(p["date"]==d)
-                Allocation(id(p["partner_id"]),str(p["name"]),num(p["earned"]),1)}
-            if(alloc!=null)require(alloc.isNotEmpty() && alloc.map{it.id}.distinct().size==alloc.size)
+                Allocation(id(p["partner_id"]),str(p["name"]),num(p["earned"]),1,pos(p["milli_percent"]).also{require(it<=100000)})}
+            if(alloc!=null)require(alloc.isNotEmpty() && alloc.map{it.id}.distinct().size==alloc.size && sum(alloc.map{requireNotNull(it.ratio)})==100000L)
             val c=x["cash"]?.let{cash(obj(it),d)}
             if(state=="PRE_CUTOVER")require(alloc==null && c==null)
             if(state=="COMMITTED_CASH")require(c!=null && t!=null && c.revenue==t["revenue"] && c.purchase==t["purchase"] && c.expense==t["expense"] && c.profit==t["profit"])

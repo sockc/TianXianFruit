@@ -52,6 +52,7 @@ internal fun DirectUnifiedReportScreen(cloud:CloudSyncManager,session:CloudSessi
             }
         }
         fun amount(v:Long)=DirectBusinessV115FinanceForm.amount(v)
+        fun ratio(v:Long?)=v?.let{java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString()+"% "}.orEmpty()
         fun preset(n:Long){start=LocalDate.parse(scope.day).minusDays(n-1).toString();end=scope.day;query()}
         LaunchedEffect(scope){query()}
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -98,10 +99,11 @@ internal fun DirectUnifiedReportScreen(cloud:CloudSyncManager,session:CloudSessi
                             d.locations.forEach{l->Text(l.label+"　"+amount(l.revenue))}
                             d.totals?.let{t->Text("日合计 "+amount(t.getValue("revenue"))+"　采购 "+amount(t.getValue("purchase"))+"　利润 "+amount(t.getValue("profit")))}
                         }
-                        d.allocations?.forEach{p->Text("实际分配 "+p.name+"　"+amount(p.amount))}?:Text("实际分配待核实")
+                        d.allocations?.forEach{p->Text("实际分配 "+p.name+"　"+ratio(p.ratio)+amount(p.amount))}?:Text("实际分配待核实")
                         if(!personalOnly)d.cash?.let{c->
                             Text("保存结算：营业 "+amount(c.revenue)+"　利润 "+amount(c.profit)+"　应转 "+amount(c.planned)+"　实转 "+amount(c.paid))
-                            val names=d.allocations.orEmpty().associate{it.id to it.name}
+                            val names=c.people.associate{it.id to it.name}
+                            c.people.forEach{p->Text(p.name+"　垫付 "+amount(Math.addExact(p.purchase,p.expense))+"　收款 "+amount(p.revenue)+"　轧差 "+amount(p.balance)+"　剩余 "+amount(p.remaining),style=MaterialTheme.typography.labelSmall)}
                             c.transfers.forEach{t->Text((names[t.from]?:t.from)+" → "+(names[t.to]?:t.to)+"　"+amount(t.amount)+" / 已转 "+amount(t.paid))}
                         }?:Text("未核实保存结算")
                     }
@@ -170,12 +172,16 @@ internal object DirectUnifiedReportExport {
             add(ReportLine(d.date+" · "+label,ReportLineStyle.SECTION))
             d.locations.forEach{l->add(ReportLine(l.label,ReportLineStyle.NORMAL,amount(l.revenue)))}
             d.totals?.let{t->add(ReportLine("日合计营业 / 采购 / 利润",ReportLineStyle.NORMAL,listOf("revenue","purchase","profit").joinToString(" / "){amount(t.getValue(it))}))}
-            d.allocations?.forEach{p->add(ReportLine("实际分配 "+p.name,ReportLineStyle.NORMAL,amount(p.amount)))}
+            d.allocations?.forEach{p->add(ReportLine("实际分配 "+p.name+" "+p.ratio?.let{java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString()+"%"}.orEmpty(),ReportLineStyle.NORMAL,amount(p.amount)))}
                 ?:add(ReportLine("实际分配待核实",ReportLineStyle.WARNING))
             d.cash?.let{c->
                 add(ReportLine("保存结算营业 / 利润",ReportLineStyle.NORMAL,amount(c.revenue)+" / "+amount(c.profit)))
                 add(ReportLine("应转 / 实转",ReportLineStyle.NORMAL,amount(c.planned)+" / "+amount(c.paid)))
-                val names=d.allocations.orEmpty().associate{it.id to it.name}
+                val names=c.people.associate{it.id to it.name}
+                c.people.forEach{p->
+                    add(ReportLine(p.name+" · 垫付 / 收款",ReportLineStyle.NORMAL,amount(Math.addExact(p.purchase,p.expense))+" / "+amount(p.revenue)))
+                    add(ReportLine("轧差 / 剩余",ReportLineStyle.NORMAL,amount(p.balance)+" / "+amount(p.remaining)))
+                }
                 c.transfers.forEach{t->add(ReportLine((names[t.from]?:t.from)+" → "+(names[t.to]?:t.to),ReportLineStyle.NORMAL,amount(t.amount)+" / "+amount(t.paid)))}
             }?:add(ReportLine("未核实保存结算",ReportLineStyle.MUTED))
         }
