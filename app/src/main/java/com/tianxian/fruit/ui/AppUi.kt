@@ -17365,11 +17365,34 @@ private fun MoreScreen(
                 "生成报表",
                 { sub = MorePage.MENU }
             ) {
-                ReportContent(
-                    db = db,
-                    dataVersion = dataVersion,
-                    nativeOnly = currentBook.cloudEnabled || currentBook.cloudBookId.isNotBlank()
-                )
+                val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
+                val session=cloudSyncManager.session()
+                val identity=session?.let(::sharedBusinessSessionKey)
+                val reportDay=BusinessDayClock.currentDay()
+                val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,reportDay,route) {
+                    if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
+                        runCatching {
+                            com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,reportDay,
+                                cloudSyncManager.sharedBusinessResetDeviceId(session))
+                        }.getOrNull()
+                    else null
+                }
+                if(reportScope!=null && session!=null) {
+                    var snapshotTab by remember(currentBook.id,identity) { mutableStateOf(true) }
+                    Column(Modifier.fillMaxSize()) {
+                        TabRow(selectedTabIndex=if(snapshotTab)0 else 1) {
+                            Tab(selected=snapshotTab,onClick={snapshotTab=true},text={Text("结算快照")})
+                            Tab(selected=!snapshotTab,onClick={snapshotTab=false},text={Text("本机报表")})
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            if(snapshotTab) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                                verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                                DirectFinanceHistoryReportSection(cloudSyncManager,session,currentBook,reportScope,exportEnabled=true)
+                            } else ReportContent(db,dataVersion,nativeOnly=true)
+                        }
+                    }
+                } else ReportContent(db,dataVersion,nativeOnly=route!=DirectFinanceRoute.LEGACY &&
+                    (currentBook.cloudEnabled || currentBook.cloudBookId.isNotBlank()))
             }
         }
     }
