@@ -70,7 +70,8 @@ internal object DirectFundBalanceV115 {
         return TransferPlan(actual,total)
     }
 
-    data class CutoffCheck(val ready: Boolean,val reason:String?,val amount:Long?)
+    data class CutoffCheck(val ready: Boolean,val reason:String?,val amount:Long?,
+        val scope:DirectBusinessV115.Scope,val transfer:Transfer,val expectedToken:String?)
     /** Preflight may report candidate eligibility. No authorization token is
      * exposed to UI or retained; actual write requires a separate journal. */
     fun cutoffCheck(scope:DirectBusinessV115.Scope, focus:String, expected:Transfer, raw:Map<*,*>):CutoffCheck {
@@ -97,7 +98,8 @@ internal object DirectFundBalanceV115 {
             require(proposal!=null && revision!=null && raw["blocked_day"]==null)
             proof(raw["expected"])
         } else require(raw["expected"]==null)
-        return CutoffCheck(ready,reason,proposal?.let{expected.amount})
+        return CutoffCheck(ready,reason,proposal?.let{expected.amount},scope,expected,
+            if(ready)proof(raw["expected"]) else null)
     }
 
     fun parse(scope: DirectBusinessV115.Scope, start: String, end: String, raw: Map<*, *>): Result {

@@ -14041,7 +14041,7 @@ private fun SettlementScreen(
                     else OutlinedButton(onClick = { fundView = true }, modifier = Modifier.weight(1f)) { Text("资金余额") }
                 }
                 if (fundView) {
-                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion)
+                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged)
                 } else {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = { onWorkDateChange(LocalDate.parse(workDate).minusDays(1).toString()) }) { Text("‹") }

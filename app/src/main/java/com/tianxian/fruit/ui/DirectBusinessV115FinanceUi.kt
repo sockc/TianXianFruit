@@ -169,7 +169,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
                 if(ruleNotice.isNotBlank()) Text(ruleNotice,style=MaterialTheme.typography.bodySmall)
                 if(pending) {
-                    Text("有待核对的财务操作，先查询原操作结果。")
+                    Text("有待核对的财务操作，先查询原操作结果。累计结清重试请使用资金余额页面。")
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled=!busy,onClick={run{
                             val actual=scope.copy(day=BusinessDayClock.currentDay())

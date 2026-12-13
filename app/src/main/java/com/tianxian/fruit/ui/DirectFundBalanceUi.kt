@@ -12,13 +12,14 @@ import com.tianxian.fruit.sync.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
 /** Read-only server snapshot. The native balance screen and its writers are
  * deliberately not mounted in DIRECT mode. */
 @Composable
-internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int) {
+internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -44,14 +45,52 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var cutoffStatus by remember { mutableStateOf<DirectFundBalanceV115.CutoffCheck?>(null) }
         var cutoffIssue by remember { mutableStateOf("") }
         var cutoffBusy by remember { mutableStateOf(false) }
+        val controller=remember(scope){cloud.directBusinessV115Finance(session,book)}
+        val coroutine=rememberCoroutineScope()
+        val latestChanged by rememberUpdatedState(onChanged)
+        var pendingKind by remember { mutableStateOf<String?>(null) }
+        var pendingUnknown by remember { mutableStateOf(true) }
+        var writing by remember { mutableStateOf(false) }
+        var notice by remember { mutableStateOf("") }
+        var actualTransferred by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(true) }
+        suspend fun readPending() {
+            pendingUnknown=true
+            try { pendingKind=withContext(Dispatchers.IO){controller.pendingKind(scope)};pendingUnknown=false }
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){notice="本机操作凭据无法读取，禁止继续结清。"}
+        }
+        suspend fun requireLocalReady(allowPending:Boolean=false) = withContext(Dispatchers.IO) {
+            check(db.ledgerId==book.id && !cloud.isSyncRunning() &&
+                db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
+                BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity &&
+                (if(allowPending)controller.pendingKind(scope)=="cutoff" else !controller.hasPending(scope)))
+        }
         var issue by remember { mutableStateOf("") }
+        LaunchedEffect(scope,dataVersion,request) { readPending() }
         fun query(a:String,b:String) {
-            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";issue="";busy=true
+            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;issue="";busy=true
             start=a;end=b;draftStart=a;draftEnd=b;request++
         }
+        fun perform(action:suspend ()->Map<String,Any?>?) {
+            if(writing)return
+            writing=true;notice=""
+            coroutine.launch {
+                try {
+                    val response=action()
+                    notice=when(response?.get("state")){
+                        "RECORDED"->"已核实原生结清记录"
+                        "UNDONE"->"原结清记录已撤销"
+                        else->"未确认原操作结果"
+                    }
+                    if(response?.get("state") in setOf("RECORDED","UNDONE"))latestChanged()
+                } catch(e:CancellationException){throw e}
+                catch(_:Exception){notice="操作结果尚未确认。不要重复实际转账；请核对原请求。"}
+                finally { writing=false;cutoffFocus=null;cutoffStatus=null;actualTransferred=false;readPending();query(start,end) }
+            }
+        }
         LaunchedEffect(scope,start,end,request,dataVersion) {
-            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";busy=true;issue=""
+            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;busy=true;issue=""
             try {
                 val a=LocalDate.parse(start);val b=LocalDate.parse(end)
                 require(a.toString()==start && b.toString()==end && end<=today &&
@@ -72,7 +111,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         LaunchedEffect(scope,cutoffFocus,result,dataVersion) {
             val focus=cutoffFocus ?: return@LaunchedEffect
             val proposal=result?.transferPlan?.transfers?.singleOrNull{it.focus==focus}
-            cutoffStatus=null;cutoffIssue="";cutoffBusy=true
+            cutoffStatus=null;cutoffIssue="";actualTransferred=false;cutoffBusy=true
             try {
                 check(proposal!=null && end==today && BusinessDayClock.currentDay()==today)
                 val checked=withContext(Dispatchers.IO) {
@@ -92,29 +131,43 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(enabled=!busy,onClick={query(LocalDate.parse(today).minusDays(6).toString(),today)},modifier=Modifier.weight(1f)){Text("近7天")}
-                OutlinedButton(enabled=!busy,onClick={query(LocalDate.parse(today).minusDays(29).toString(),today)},modifier=Modifier.weight(1f)){Text("近30天")}
-                TextButton(enabled=!busy,onClick={custom=!custom}){Text("自定义")}
+                OutlinedButton(enabled=!busy && !writing,onClick={query(LocalDate.parse(today).minusDays(6).toString(),today)},modifier=Modifier.weight(1f)){Text("近7天")}
+                OutlinedButton(enabled=!busy && !writing,onClick={query(LocalDate.parse(today).minusDays(29).toString(),today)},modifier=Modifier.weight(1f)){Text("近30天")}
+                TextButton(enabled=!busy && !writing,onClick={custom=!custom}){Text("自定义")}
             }
             if(custom) {
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(draftStart,{draftStart=it},label={Text("开始日期")},singleLine=true,enabled=!busy,modifier=Modifier.weight(1f))
-                    OutlinedTextField(draftEnd,{draftEnd=it},label={Text("截至日期")},singleLine=true,enabled=!busy,modifier=Modifier.weight(1f))
+                    OutlinedTextField(draftStart,{draftStart=it},label={Text("开始日期")},singleLine=true,enabled=!busy && !writing,modifier=Modifier.weight(1f))
+                    OutlinedTextField(draftEnd,{draftEnd=it},label={Text("截至日期")},singleLine=true,enabled=!busy && !writing,modifier=Modifier.weight(1f))
                 }
-                Button(enabled=!busy,onClick={query(draftStart,draftEnd)}){Text("查询")}
+                Button(enabled=!busy && !writing,onClick={query(draftStart,draftEnd)}){Text("查询")}
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("$start ～ $end",style=MaterialTheme.typography.labelMedium)
-                TextButton(enabled=!busy,onClick={query(start,end)}){Text("刷新")}
+                TextButton(enabled=!busy && !writing,onClick={query(start,end)}){Text("刷新")}
             }
-            if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(busy || writing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
+            if(pendingUnknown || pendingKind!=null) {
+                Text(if(pendingUnknown)"正在核对本机操作凭据" else "有待核对的财务操作，禁止再次结清。")
+                if(pendingKind=="cutoff" && !pendingUnknown) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(enabled=!writing,onClick={perform{withContext(Dispatchers.IO){controller.recover(scope)}}}){Text("核对原结果")}
+                        OutlinedButton(enabled=!writing,onClick={perform{
+                            requireLocalReady(true)
+                            withContext(Dispatchers.IO){controller.retryCutoff(scope,BusinessDayClock.currentDay())}
+                        }}){Text("同日重试原请求")}
+                    }
+                    Text("只重试同一笔账本记录，不需要再次实际转账；跨日只能查询。",style=MaterialTheme.typography.labelSmall)
+                } else if(!pendingUnknown)Text("请在原当日结算页面核对。",style=MaterialTheme.typography.labelSmall)
+            }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             result?.let { r ->
                 fun amount(v:Long)=DirectBusinessV115FinanceForm.amount(v)
                 val latestNames=r.days.flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
                 Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
-                Text("日期范围仅筛选明细。服务端只读余额，不代表所有设备已同步，暂不支持累计结清。",style=MaterialTheme.typography.bodySmall)
+                Text("日期范围仅筛选明细。按服务器已接收数据计算，其他离线设备后续可能产生差额。",style=MaterialTheme.typography.bodySmall)
                 if(r.balances==null) {
                     Text("累计余额待核实${r.blockedDay?.let { "（$it）" }.orEmpty()}",color=MaterialTheme.colorScheme.error)
                     Text(r.reason.orEmpty(),style=MaterialTheme.typography.labelSmall)
@@ -136,12 +189,12 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                             }
                             val focus=selected
                             if(focus!=null && proposal.transfers.any{it.focus==focus}) {
-                                OutlinedButton(enabled=!busy && !cutoffBusy,onClick={
-                                    cutoffStatus=null;cutoffIssue="";cutoffFocus=focus
+                                OutlinedButton(enabled=!busy && !cutoffBusy && !writing && !pendingUnknown && pendingKind==null,onClick={
+                                    cutoffStatus=null;cutoffIssue="";actualTransferred=false;cutoffFocus=focus
                                 },modifier=Modifier.fillMaxWidth()) { Text("结清截至今日 · 前置核对") }
                             }
                             if(cutoffFocus!=null) AlertDialog(
-                                onDismissRequest={cutoffFocus=null;cutoffStatus=null;cutoffIssue=""},
+                                onDismissRequest={if(!writing){cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false}},
                                 title={Text("累计结清前置核对")},
                                 text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                                     Text("按服务器已接收版本核对，其他离线设备可能还有未上传数据。")
@@ -152,9 +205,27 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                         checked.amount?.let{Text("待核对金额 "+amount(it))}
                                         checked.reason?.let{Text(it,style=MaterialTheme.typography.labelSmall)}
                                     }
-                                    Text("此版本仅核对，不记录实际转账。",style=MaterialTheme.typography.bodySmall)
+                                    val checked=cutoffStatus
+                                    if(checked?.ready==true) {
+                                        Text(name(checked.transfer.from)+" → "+name(checked.transfer.to)+"  "+amount(checked.transfer.amount))
+                                        Row {
+                                            Checkbox(checked=actualTransferred,onCheckedChange={actualTransferred=it},enabled=!writing && !cutoffBusy)
+                                            Text("我已实际完成上述转账，接受服务器当前版本。")
+                                        }
+                                    } else Text("服务端未授权，不能记录结清。",style=MaterialTheme.typography.bodySmall)
                                 }},
-                                confirmButton={TextButton(onClick={cutoffFocus=null;cutoffStatus=null;cutoffIssue=""}){Text("关闭")}}
+                                confirmButton={
+                                    val checked=cutoffStatus
+                                    if(checked?.ready==true) TextButton(enabled=actualTransferred && !writing && !cutoffBusy && !pendingUnknown && pendingKind==null,onClick={
+                                        actualTransferred=false
+                                        perform {
+                                            requireLocalReady()
+                                            withContext(Dispatchers.IO){controller.recordCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
+                                        }
+                                    }){Text("确认记录结清")}
+                                    else TextButton(onClick={cutoffFocus=null;cutoffStatus=null;cutoffIssue=""}){Text("关闭")}
+                                },
+                                dismissButton={TextButton(enabled=!writing,onClick={cutoffFocus=null;cutoffStatus=null;actualTransferred=false}){Text("取消")}}
                             )
                             if(showPlan) AlertDialog(
                                 onDismissRequest={showPlan=false},

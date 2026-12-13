@@ -6,7 +6,7 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result")
     // At most one background observation attempt per account/book/day every
     // two minutes, even if the finance tabs are recreated. Not a finance write.
     private val captureAttempts = LinkedHashMap<Scope, Long>()
@@ -104,7 +104,24 @@ internal object DirectBusinessV115 {
         return FinancePreview(token(str(data["expected"])),money(data["revenue"]),money(data["purchase"]),money(data["expense"]),profit,ratios,shares,unresolved)
     }
     data class Pending(val scope: Scope, val endpoint: String, val operationId: String, val kind: String, val body: Map<String,Any?>) {
-        init { uuid(operationId); require(endpoint in setOf("/finance/commit","/payment/commit")); require(kind in setOf("profit","cash","payment")); require(body["operation_id"] == operationId && scope.body().all { body[it.key]==it.value }) }
+        init {
+            uuid(operationId)
+            require(when(kind) {
+                "profit","cash" -> endpoint=="/finance/commit"
+                "payment" -> endpoint=="/payment/commit"
+                "cutoff" -> endpoint=="/finance/cutoff/commit"
+                else -> false
+            })
+            require(body["operation_id"] == operationId && scope.body().all { body[it.key]==it.value })
+            if(kind=="cutoff") {
+                require(body.keys==scope.body().keys+setOf("operation_id","expected","focus_partner_id","confirmed_amount","accept_server_revision","local_from","local_to"))
+                token(str(body["expected"]));require(body["accept_server_revision"]==true && money(body["confirmed_amount"])>0)
+                val focus=nativePartner(body["focus_partner_id"]);val from=nativePartner(body["local_from"]);val to=nativePartner(body["local_to"])
+                require(from!=to && focus in setOf(from,to))
+            }
+        }
+        // The last two fields are local evidence only, never sent to the API.
+        fun wireBody():Map<String,Any?> = if(kind=="cutoff")body.filterKeys{it!="local_from" && it!="local_to"} else body
         fun resultRequest(): Map<String,Any?> = scope.body() + ("operation_id" to operationId)
     }
     fun financeCommit(scope: Scope, kind: String, expected: String, ratios: List<Ratio>?, op: String=UUID.randomUUID().toString()): Pending =
@@ -112,6 +129,30 @@ internal object DirectBusinessV115 {
     fun paymentCommit(scope: Scope, expected: String, targets: Map<String,Long>, op: String=UUID.randomUUID().toString()): Pending {
         require(targets.size in 1..100); targets.forEach { (k,v)->ident(k); require(v>=0) }
         return Pending(scope,"/payment/commit",op,"payment",scope.body()+mapOf("expected" to token(expected),"operation_id" to uuid(op),"targets" to targets.toMap()))
+    }
+    private fun nativePartner(v:Any?):String = str(v).also { require(it.toLongOrNull()?.let{n->n>0 && n.toString()==it}==true) }
+    fun cutoffCommit(scope:Scope, expected:String, transfer:DirectFundBalanceV115.Transfer, op:String=UUID.randomUUID().toString()):Pending =
+        Pending(scope,"/finance/cutoff/commit",op,"cutoff",scope.body()+mapOf("operation_id" to uuid(op),
+            "expected" to token(expected),"focus_partner_id" to transfer.focus,"confirmed_amount" to transfer.amount,
+            "accept_server_revision" to true,"local_from" to transfer.from,"local_to" to transfer.to))
+    /** A successful HTTP commit response alone is not enough. Verify the native
+     * result against the original request, not a new preview or today balance. */
+    fun verifyCutoffResult(current:Scope,pending:Pending,reply:Map<*,*>) {
+        require(pending.kind=="cutoff" && canRecover(current,pending))
+        require(num(reply["protocol"])==115L && reply["book_id"]==current.book && reply["day"]==current.day &&
+            reply["operation_id"]==pending.operationId && reply["can_settle"]==false && reply["can_undo"]==false)
+        require(reply["state"] in setOf("RECORDED","UNDONE")) { "CUTOFF_RESULT_UNCONFIRMED" }
+        val r=obj(reply["receipt"]);val b=pending.body;val t=obj(r["transfer"])
+        require(r["operation_id"]==pending.operationId && r["kind"]=="confirm" && r["target"]==b["focus_partner_id"] &&
+            r["business_day"]==pending.scope.day && r["device_id"]==pending.scope.device && r["expected"]==b["expected"])
+        token(str(r["output_proof"]))
+        require(num(t["settlement_id"])==0L && t["settlement_kind"]=="CUTOFF_CENTER" && t["batch_key"]==pending.operationId &&
+            t["date"]==pending.scope.day && t["range_end_date"]==pending.scope.day &&
+            t["focus_partner_id"]==b["focus_partner_id"] && t["from_partner_id"]==b["local_from"] && t["to_partner_id"]==b["local_to"] &&
+            money(t["amount_fen"])==money(b["confirmed_amount"]) && money(t["settled_fen"])==money(b["confirmed_amount"]))
+        val start=date(str(t["range_start_date"]));require(start<=pending.scope.day)
+        require(num(t["business_day_count"]) in 1..(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(pending.scope.day))+1))
+        require(num(t["confirmed_at"])>0)
     }
     /** Recovered operation may belong to yesterday, but never another session/book/device. */
     fun canRecover(current: Scope, pending: Pending): Boolean = current.sessionKey == pending.scope.sessionKey && current.book == pending.scope.book && current.device == pending.scope.device && current.day >= pending.scope.day

@@ -14,19 +14,34 @@ internal class DirectBusinessV115Operations(private val journal: Journal, privat
         check(journal.load(current)==null) { "DIRECT_OPERATION_PENDING" }
         journal.save(command) // if durable save fails, do not send
         check(journal.load(current)?.let { same(it,command) } == true) { "DIRECT_JOURNAL_READBACK_FAILED" }
-        return finish(command,transport.post(command.scope,command.endpoint,command.body))
+        return send(current,command)
     }
     @Synchronized fun recover(current: DirectBusinessV115.Scope): Map<String,Any?>? {
         val pending=journal.load(current) ?: return null
         check(DirectBusinessV115.canRecover(current,pending)) { "DIRECT_OPERATION_SCOPE_CHANGED" }
         // Even on 404 or timeout keep the exact original journal. Never submit
         // a new UUID automatically, especially after operating day rollover.
+        if(pending.kind=="cutoff")return cutoffResult(current,pending)
         return finish(pending,transport.post(pending.scope,"/finance/result",pending.resultRequest()))
     }
     @Synchronized fun retrySameDay(current: DirectBusinessV115.Scope): Map<String,Any?> {
         val pending=journal.load(current) ?: error("DIRECT_OPERATION_NOT_PENDING")
         check(current==pending.scope) { "DIRECT_OPERATION_DAY_CHANGED" }
-        return finish(pending,transport.post(pending.scope,pending.endpoint,pending.body))
+        return send(current,pending)
+    }
+    private fun send(current:DirectBusinessV115.Scope,pending:DirectBusinessV115.Pending):Map<String,Any?> {
+        val reply=transport.post(pending.scope,pending.endpoint,pending.wireBody())
+        if(pending.kind!="cutoff")return finish(pending,reply)
+        // Do not accept an unverified commit response as a receipt. No second
+        // mutation occurs here; a timeout leaves the original journal intact.
+        require(reply["status"] in setOf("committed","already_committed"))
+        return cutoffResult(current,pending)
+    }
+    private fun cutoffResult(current:DirectBusinessV115.Scope,pending:DirectBusinessV115.Pending):Map<String,Any?> {
+        val reply=transport.post(current,"/finance/cutoff/result",current.body()+("operation_id" to pending.operationId))
+        DirectBusinessV115.verifyCutoffResult(current,pending,reply)
+        journal.clear(pending)
+        return reply
     }
     private fun normalized(v: Any?): Any? = when(v) {
         is Int -> v.toLong()
