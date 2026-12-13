@@ -199,14 +199,15 @@ internal object DirectBusinessV115 {
     fun verifyReceipt(pending: Pending, reply: Map<*,*>) {
         require(reply["status"] in setOf("committed","already_committed") && reply["book_id"]==pending.scope.book && reply["date"]==pending.scope.day && reply["kind"]==pending.kind && reply["operation_id"]==pending.operationId)
     }
-    data class Payment(val token: String, val status: Long, val frozen: Boolean, val stale: Boolean, val historical: Boolean, val transfers: Map<String,Pair<Long,Long>>) {
-        fun mayPay(fresh: Boolean): Boolean = fresh && !stale && !historical
+    data class Payment(val token: String, val status: Long, val frozen: Boolean, val stale: Boolean, val historical: Boolean, val transfers: Map<String,Pair<Long,Long>>,val cutoffActive:Boolean=false) {
+        fun mayPay(fresh: Boolean): Boolean = fresh && !stale && !historical && !cutoffActive
     }
     fun payment(data: Map<*,*>): Payment {
         val rows=arr(data["transfers"]); val transfers=rows.associate { raw -> val r=obj(raw); val amount=money(r["amount"]); val paid=money(r["settled_amount"]); require(paid<=amount); ident(str(r["sync_id"])) to (amount to paid) }; require(transfers.size==rows.size)
         val status=num(data["status"]); val frozen=bool(data["frozen"]); val stale=bool(data["needs_rebuild"]); val historical=bool(data["historical"])
         val total=sum(transfers.values.map { it.first }); val paid=sum(transfers.values.map { it.second }); require(frozen==(paid>0)); require(!stale || !frozen)
         val expected=if(paid==0L) 0L else if(paid==total) 1L else 2L; require(status==expected || (total==0L && status==1L))
-        return Payment(token(str(data["settlement_token"])),status,frozen,stale,historical,transfers)
+        val cutoffActive=if(data.containsKey("cutoff_active"))bool(data["cutoff_active"]) else false
+        return Payment(token(str(data["settlement_token"])),status,frozen,stale,historical,transfers,cutoffActive)
     }
 }

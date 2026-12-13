@@ -238,13 +238,13 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 val pay=payment
                 if(pay!=null) {
                     Text("结算营业额 ${Form.amount(pay.revenue)}　利润 ${Form.amount(pay.profit)}")
-                    Text(if(pay.value.frozen) "已记录实际转账，结算依据已固定" else if(pay.value.stale) "营业数据已变化，请重新生成结算" else "结算单已保存")
+                    Text(if(pay.value.cutoffActive) "当日存在累计结清，原结算单只读；请在资金余额核对" else if(pay.value.frozen) "已记录实际转账，结算依据已固定" else if(pay.value.stale) "营业数据已变化，请重新生成结算" else "结算单已保存")
                     if(!profitOnly) pay.transfers.forEach { t->
                         Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}")
                         Text("已记录 ${Form.amount(t.paid)}")
                         TextButton(enabled=canEdit && pay.value.mayPay(true),onClick={target=t;paymentInput=Form.amount(t.paid)}){Text("确认 / 撤销转账")}
                     }
-                    if(!pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}}){Text("调整利润 / 重新生成")}
+                    if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}}){Text("调整利润 / 重新生成")}
                 }
             }
             if(confirmSave && preview!=null) AlertDialog(onDismissRequest={confirmSave=false},title={Text("确认保存")},text={Text("按当前预览保存财务记录；不会执行真实银行转账。")},

@@ -127,6 +127,26 @@ internal fun DirectUnifiedReportScreen(cloud:CloudSyncManager,session:CloudSessi
                         f.balances?.forEach{(id,v)->Text((names[id]?:id)+(if(id==f.center)" · 资金中心" else "")+"　"+amount(v))}
                             ?:Text("累计余额待核实："+f.reason.orEmpty(),color=MaterialTheme.colorScheme.error)
                         f.transferPlan?.let{p->Text("资金中心最少转账预览 "+p.transfers.size+" 笔　"+amount(p.total))}
+                        if(exportEnabled && f.balances!=null) {
+                            fun exportFunds(pdf:Boolean) {
+                                if(busy)return
+                                busy=true;issue=""
+                                coroutine.launch{
+                                    try{fresh();val file=withContext(Dispatchers.IO){
+                                        val lines=DirectFundSnapshotExport.lines(f,names)
+                                        val base="天鲜果业_累计资金快照_"+f.through
+                                        if(pdf)ReportGenerator.createPdf(context,base,lines) else ReportGenerator.createPng(context,base,lines)
+                                    };fresh();ReportGenerator.share(context,file)}
+                                    catch(e:CancellationException){throw e}
+                                    catch(_:Exception){issue="资金快照生成失败"}
+                                    finally{busy=false}
+                                }
+                            }
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                OutlinedButton(enabled=!busy,onClick={exportFunds(true)},modifier=Modifier.weight(1f)){Text("余额 PDF")}
+                                OutlinedButton(enabled=!busy,onClick={exportFunds(false)},modifier=Modifier.weight(1f)){Text("余额图片")}
+                            }
+                        }
                     }
                 }
                 if(exportEnabled && r.operatingCount>0){
@@ -184,6 +204,34 @@ internal object DirectUnifiedReportExport {
                 }
                 c.transfers.forEach{t->add(ReportLine((names[t.from]?:t.from)+" → "+(names[t.to]?:t.to),ReportLineStyle.NORMAL,amount(t.amount)+" / "+amount(t.paid)))}
             }?:add(ReportLine("未核实保存结算",ReportLineStyle.MUTED))
+        }
+    }
+}
+
+/** Export only the independently parsed cumulative snapshot; never use
+ * an operating period subtotal as a balance or a blocked state as zero. */
+internal object DirectFundSnapshotExport {
+    fun lines(f:DirectFundBalanceV115.Result,names:Map<String,String>):List<ReportLine> {
+        val balances=requireNotNull(f.balances)
+        val center=requireNotNull(f.center)
+        require(center in balances)
+        fun amount(v:Long)=DirectBusinessV115FinanceForm.amount(v)
+        fun name(id:String)=names[id]?.takeIf{it.isNotBlank()} ?: "合伙人 "+id
+        return buildList {
+            add(ReportLine("天鲜果业",ReportLineStyle.TITLE))
+            add(ReportLine("累计资金余额 · 服务器快照",ReportLineStyle.SUBTITLE))
+            add(ReportLine("截至营业日 "+f.through,ReportLineStyle.MUTED))
+            add(ReportLine("独立读取，非区间合计；其他离线设备可能有未上传数据",ReportLineStyle.WARNING))
+            add(ReportLine("正数应收，负数应付；不构成转账确认",ReportLineStyle.MUTED))
+            if(f.guardedCount>0)add(ReportLine("含受保护历史归档 "+f.guardedCount+" 天",ReportLineStyle.WARNING))
+            if(f.openingDefaultRuleCount>0)add(ReportLine("切换前 "+f.openingDefaultRuleCount+" 天按当前默认规则估算",ReportLineStyle.WARNING))
+            for((id,v) in balances.entries.sortedWith(compareBy({it.key==center},{it.key.toLong()})))
+                add(ReportLine(name(id)+if(id==center)" · 资金中心" else "",ReportLineStyle.NORMAL,amount(v)))
+            f.transferPlan?.let{p->
+                add(ReportLine("资金中心转账预览（非实际付款）",ReportLineStyle.SECTION))
+                p.transfers.forEach{t->add(ReportLine(name(t.from)+" → "+name(t.to),ReportLineStyle.NORMAL,amount(t.amount)))}
+                add(ReportLine("预览合计 "+p.transfers.size+" 笔",ReportLineStyle.NORMAL,amount(p.total)))
+            }
         }
     }
 }
