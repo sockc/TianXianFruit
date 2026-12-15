@@ -30,3 +30,26 @@ class OriginalSettlementLayoutContract(unittest.TestCase):
         self.assertIn("verifiedLocalDailyDisplay(p,local.getCashSettlement(day),local.getProfitDistribution(day))",D)
         self.assertIn('?: "—"',D)
         self.assertIn("未按零计入",D)
+
+F=(B/"ui/DirectFundBalanceUi.kt").read_text()
+
+class OriginalFundBalanceLayoutContract(unittest.TestCase):
+    def test_direct_fund_overview_uses_validated_server_balances(self):
+        for token in ("val balances=r.balances", "val others=balances.filterKeys{it!=r.center}.values", "中心待收", "中心待付", "待结人数", "累计余额来自服务端快照，不是所选日期明细的加总",):
+            self.assertIn(token,F)
+
+    def test_direct_fund_date_and_partner_navigation(self):
+        for token in ("mutableStateOf(7L)", "CompactDateNavigator(label=null,date=end", "date<=today", "in 0L..30L", "Text(\"总览\")", "if(selected?.let{it !in available}==true) selected=null",):
+            self.assertIn(token,F)
+
+    def test_direct_fund_missing_daily_evidence_is_not_zero(self):
+        for token in ("person?.let{directFundBalanceText(it.residual)} ?: \"—\"", "该日个人资金明细未核实，不按零处理", "当前证据未提供；不使用旧核算金额代替", "查看资金构成",):
+            self.assertIn(token,F)
+
+    def test_direct_fund_write_guards_retained(self):
+        for token in ("controller.recordCutoff(scope,checked,BusinessDayClock.currentDay(),true)", "controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)", "controller.recordProfitBatch(scope,checked,BusinessDayClock.currentDay(),true)", "controller.retryCutoff(scope,BusinessDayClock.currentDay())", "requireLocalReady()", "actualTransferred && !writing && !cutoffBusy && !pendingUnknown && pendingKind==null", "end==today",):
+            self.assertIn(token,F)
+
+    def test_direct_fund_never_calls_legacy_finance_writers(self):
+        for name in ("generateCashSettlement","confirmCashSettlement","undoCutoffSettlement","saveProfitDistribution","getDailySummary"):
+            self.assertNotIn("db."+name+"(",F)
