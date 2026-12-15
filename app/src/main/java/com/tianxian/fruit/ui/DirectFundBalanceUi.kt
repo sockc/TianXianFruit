@@ -1,11 +1,16 @@
 package com.tianxian.fruit.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tianxian.fruit.data.AppDatabase
 import com.tianxian.fruit.sync.*
@@ -34,6 +39,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var start by remember { mutableStateOf(LocalDate.parse(today).minusDays(6).toString()) }
         var end by remember { mutableStateOf(today) }
         var custom by remember { mutableStateOf(false) }
+        var periodDays by remember { mutableStateOf(7L) }
+        var expandedDays by remember { mutableStateOf(setOf<String>()) }
         var draftStart by remember { mutableStateOf(start) }
         var draftEnd by remember { mutableStateOf(end) }
         var request by remember { mutableStateOf(0) }
@@ -74,7 +81,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var issue by remember { mutableStateOf("") }
         LaunchedEffect(scope,dataVersion,request) { readPending() }
         fun query(a:String,b:String) {
-            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;issue="";busy=true
+            result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;issue="";busy=true
             start=a;end=b;draftStart=a;draftEnd=b;request++
         }
         fun perform(action:suspend ()->Map<String,Any?>?) {
@@ -96,7 +103,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
         }
         LaunchedEffect(scope,start,end,request,dataVersion) {
-            result=null;selected=null;showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;busy=true;issue=""
+            result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;busy=true;issue=""
             try {
                 val a=LocalDate.parse(start);val b=LocalDate.parse(end)
                 require(a.toString()==start && b.toString()==end && end<=today &&
@@ -110,6 +117,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
+                val available=response.first.balances?.keys.orEmpty()+response.first.days.flatMap{it.people.orEmpty()}.map{it.id}
+                if(selected?.let{it !in available}==true) selected=null
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { issue="资金证据读取失败或不完整，请同步后刷新；不会回退旧余额。" }
             finally { busy=false }
@@ -136,17 +145,42 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(enabled=!busy && !writing,onClick={query(LocalDate.parse(today).minusDays(6).toString(),today)},modifier=Modifier.weight(1f)){Text("近7天")}
-                OutlinedButton(enabled=!busy && !writing,onClick={query(LocalDate.parse(today).minusDays(29).toString(),today)},modifier=Modifier.weight(1f)){Text("近30天")}
-                TextButton(enabled=!busy && !writing,onClick={custom=!custom}){Text("自定义")}
+            Text("资金余额",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+            val period=if(custom) "自定义" else "近${periodDays}天"
+            var periodMenu by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                CompactDateNavigator(label=null,date=end,modifier=Modifier.weight(1f),showWeekday=true) { date ->
+                    if(!busy && !writing && date<=today) {
+                        val days=if(custom) ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(end))+1 else periodDays
+                        query(LocalDate.parse(date).minusDays(days-1).toString(),date)
+                    }
+                }
+                Box {
+                    OutlinedButton(enabled=!busy && !writing,onClick={periodMenu=true}){Text(period)}
+                    DropdownMenu(expanded=periodMenu,onDismissRequest={periodMenu=false}) {
+                        listOf(7L,30L).forEach { days ->
+                            DropdownMenuItem(text={Text("近${days}天")},onClick={
+                                periodMenu=false;custom=false;periodDays=days
+                                query(LocalDate.parse(end).minusDays(days-1).toString(),end)
+                            })
+                        }
+                        DropdownMenuItem(text={Text("自定义")},onClick={periodMenu=false;custom=true})
+                    }
+                }
             }
             if(custom) {
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(draftStart,{draftStart=it},label={Text("开始日期")},singleLine=true,enabled=!busy && !writing,modifier=Modifier.weight(1f))
-                    OutlinedTextField(draftEnd,{draftEnd=it},label={Text("截至日期")},singleLine=true,enabled=!busy && !writing,modifier=Modifier.weight(1f))
+                    CompactDateNavigator(label="开始日期",date=draftStart,modifier=Modifier.weight(1f)) {
+                        if(!busy && !writing && it<=today) draftStart=it
+                    }
+                    CompactDateNavigator(label="结束日期",date=draftEnd,modifier=Modifier.weight(1f)) {
+                        if(!busy && !writing && it<=today) draftEnd=it
+                    }
                 }
-                Button(enabled=!busy && !writing,onClick={query(draftStart,draftEnd)}){Text("查询")}
+                val valid=runCatching { ChronoUnit.DAYS.between(LocalDate.parse(draftStart),LocalDate.parse(draftEnd)) in 0L..30L && draftEnd<=today }.getOrDefault(false)
+                Button(enabled=!busy && !writing && valid,onClick={query(draftStart,draftEnd)}){Text("查询")}
+                if(!valid) Text("请选择不超过31天的有效日期范围。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("$start ～ $end",style=MaterialTheme.typography.labelMedium)
@@ -176,24 +210,53 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             result?.let { r ->
-                fun amount(v:Long)=DirectBusinessV115FinanceForm.amount(v)
+                fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
                 val latestNames=r.days.flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
+                val ids=(r.balances?.keys.orEmpty()+r.days.flatMap{it.people.orEmpty()}.map{it.id}).distinct()
+                    .sortedWith(compareBy({it==r.center},{it.toLong()}))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(selected==null) Button(onClick={selected=null}){Text("总览")}
+                    else OutlinedButton(onClick={selected=null}){Text("总览")}
+                    ids.forEach { id ->
+                        val choose={selected=id;expandedDays=emptySet()}
+                        if(selected==id) Button(onClick=choose){Text(name(id),maxLines=1)}
+                        else OutlinedButton(onClick=choose){Text(name(id),maxLines=1)}
+                    }
+                }
                 Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
                 Text("日期范围仅筛选明细。按服务器已接收数据计算，其他离线设备后续可能产生差额。",style=MaterialTheme.typography.bodySmall)
                 if(r.balances==null) {
                     Text("累计余额待核实${r.blockedDay?.let { "（$it）" }.orEmpty()}",color=MaterialTheme.colorScheme.error)
                     Text(r.reason.orEmpty(),style=MaterialTheme.typography.labelSmall)
                 } else {
-                    r.balances.entries.sortedWith(compareBy({it.key==r.center},{it.key.toLong()})).forEach { (id,value)->
-                        OutlinedButton(onClick={selected=if(selected==id)null else id},modifier=Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                                Text(name(id)+if(id==r.center)" · 资金中心" else "")
-                                Text(amount(value))
+                    val balances=r.balances
+                    if(selected==null) {
+                        val others=balances.filterKeys{it!=r.center}.values
+                        val centerReceives=others.filter{it<0}.fold(java.math.BigInteger.ZERO){a,v->a-java.math.BigInteger.valueOf(v)}
+                        val centerPays=others.filter{it>0}.fold(java.math.BigInteger.ZERO){a,v->a+java.math.BigInteger.valueOf(v)}
+                        fun total(v:java.math.BigInteger)=java.math.BigDecimal(v,2).stripTrailingZeros().toPlainString()
+                        Text("资金中心：${r.center?.let{ name(it) } ?: "—"}",style=MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            DirectFundSummaryCard("待结人数","${others.count{it!=0L}}人",Modifier.weight(1f))
+                            DirectFundSummaryCard("中心待收",total(centerReceives),Modifier.weight(1f))
+                            DirectFundSummaryCard("中心待付",total(centerPays),Modifier.weight(1f))
+                        }
+                    }
+                    balances.entries.sortedWith(compareBy({it.key==r.center},{it.key.toLong()}))
+                        .filter{selected==null || it.key==selected}.forEach { (id,value)->
+                        Card(Modifier.fillMaxWidth().clickable { selected=id;expandedDays=emptySet() }) {
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Text(name(id)+if(id==r.center)" · 资金中心" else "",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                                    Text(directFundBalanceText(value),fontWeight=FontWeight.Bold,color=directFundBalanceColor(value))
+                                }
+                                Text("截至 ${r.through}"+if(value==0L)" 无待结差额" else " 累计待结",style=MaterialTheme.typography.bodySmall)
+                                if(selected==null) Text("点击查看日期明细",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                             }
                         }
                     }
-                    Text("正数为应收，负数为应付；资金中心按其他合伙人余额轧差。",style=MaterialTheme.typography.labelSmall)
+                    Text("累计余额来自服务端快照，不是所选日期明细的加总。",style=MaterialTheme.typography.labelSmall)
                     if(end==today) {
                         val proposal=r.transferPlan
                         if(proposal!=null) {
@@ -277,24 +340,71 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 if(r.guardedCount>0)Text("包含 ${r.guardedCount} 天受保护历史归档",style=MaterialTheme.typography.labelSmall)
                 if(r.openingDefaultRuleCount>0)Text("切换前 ${r.openingDefaultRuleCount} 天使用当前默认利润规则",style=MaterialTheme.typography.labelSmall)
                 HorizontalDivider()
-                Text(selected?.let { "${name(it)} · 每日差额" }?:"每日资金证据",style=MaterialTheme.typography.titleSmall)
-                r.days.asReversed().forEach { d->
-                    val label=when(d.state) {
-                        "VERIFIED_SAVED"->"已保存结算"
-                        "GUARDED_HISTORY_AS_OF"->"受保护归档"
-                        "CURRENT_PREVIEW","CURRENT_RAW_PREVIEW"->"当日预览"
-                        "PRE_CUTOVER"->"切换前（已纳入期初计算）"
-                        else->"证据待核实"
-                    }
-                    Text("${d.date} · $label",style=MaterialTheme.typography.labelMedium)
-                    if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
-                    d.people?.filter{selected==null || it.id==selected}?.forEach { p->
-                        Text("${p.name}  差额 ${amount(p.residual)}${if(p.cleared)" · 归零断点" else ""}",style=MaterialTheme.typography.bodySmall)
-                        if(p.dailySent!=0L || p.dailyReceived!=0L || p.standaloneSent!=0L || p.standaloneReceived!=0L)
-                            Text("实转出 ${amount(p.dailySent)} / 入 ${amount(p.dailyReceived)}；累计转出 ${amount(p.standaloneSent)} / 入 ${amount(p.standaloneReceived)}",style=MaterialTheme.typography.labelSmall)
+                if(selected==null) {
+                    Text("经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                    Text("选择合伙人查看每日差额及实际转账。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                } else {
+                    Text("${name(requireNotNull(selected))} · 经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                    r.days.asReversed().forEach { d->
+                        val label=when(d.state) {
+                            "VERIFIED_SAVED"->"已保存结算"
+                            "GUARDED_HISTORY_AS_OF"->"受保护归档"
+                            "CURRENT_PREVIEW","CURRENT_RAW_PREVIEW"->"当日预览"
+                            "PRE_CUTOVER"->"切换前（已纳入期初计算）"
+                            else->"证据待核实"
+                        }
+                        val person=d.people?.singleOrNull{it.id==selected}
+                        val expanded=d.date in expandedDays
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Text(d.date,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                                    Text(person?.let{directFundBalanceText(it.residual)} ?: "—",
+                                        fontWeight=FontWeight.Bold,color=if(person!=null) directFundBalanceColor(person.residual) else Color.Gray)
+                                }
+                                Text(label,style=MaterialTheme.typography.labelSmall)
+                                if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
+                                if(person==null) Text("该日个人资金明细未核实，不按零处理。",style=MaterialTheme.typography.bodySmall)
+                                else {
+                                    DirectSettlementSummaryRow("当日剩余差额",directFundBalanceText(person.residual))
+                                    if(person.cleared) Text("存在归零断点",style=MaterialTheme.typography.labelSmall)
+                                    TextButton(onClick={expandedDays=if(expanded) expandedDays-d.date else expandedDays+d.date},
+                                        contentPadding=PaddingValues(0.dp)) {Text(if(expanded)"收起资金构成" else "查看资金构成")}
+                                    if(expanded) {
+                                        DirectSettlementSummaryRow("当日实际转出",amount(person.dailySent))
+                                        DirectSettlementSummaryRow("当日实际转入",amount(person.dailyReceived))
+                                        DirectSettlementSummaryRow("独立结清转出",amount(person.standaloneSent))
+                                        DirectSettlementSummaryRow("独立结清转入",amount(person.standaloneReceived))
+                                        Text("个人采购、费用、收款、利润分项及截至该日累计未结，当前证据未提供；不使用旧核算金额代替。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun DirectFundSummaryCard(label:String,value:String,modifier:Modifier=Modifier) {
+    Card(modifier) {
+        Column(Modifier.padding(horizontal=10.dp,vertical=8.dp)) {
+            Text(label,style=MaterialTheme.typography.labelSmall)
+            Text(value,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+        }
+    }
+}
+
+private fun directFundBalanceText(value:Long):String {
+    val amount=java.math.BigDecimal.valueOf(value,2).abs().stripTrailingZeros().toPlainString()
+    return when { value>0L->"应收 $amount";value<0L->"应付 $amount";else->"已平" }
+}
+
+@Composable
+private fun directFundBalanceColor(value:Long):Color = when {
+    value>0L->Color(0xFF16834B)
+    value<0L->MaterialTheme.colorScheme.error
+    else->Color.Gray
 }
