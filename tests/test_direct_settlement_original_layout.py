@@ -237,3 +237,26 @@ class DirectCashDeleteRC1BContract(unittest.TestCase):
         self.assertIn('deleteProof==null && target==null && !pending',D)
         self.assertIn('deleteProof=null;run {',D)
         self.assertIn('historyRefresh++;latestChanged();refresh()',D)
+
+class DirectFundOverviewRC2Contract(unittest.TestCase):
+    def test_overview_uses_existing_personal_period_and_verified_window(self):
+        overview=F.split('val periodByPartner=remember(r,periodReport)',1)[1].split('Text("累计余额来自服务端快照',1)[0]
+        for token in ('DirectFundPeriodV115.personal(r,periodReport,id)',
+                      'r.displayHistory?.windows?.get(id)','个人采购','个人收款','个人利润',
+                      '期间已执行转账','未结范围','最近归零/核对断点','仅核实小计','未结范围待核实',
+                      'v?.let(::amount) ?: "—"','当前默认利润规则，非已保存分配'):
+            self.assertIn(token,overview)
+        for forbidden in ('directBusinessV115Call','db.','controller.','getDailySummary','getFundPeriodSummary'):
+            self.assertNotIn(forbidden,overview)
+    def test_center_net_zero_does_not_hide_open_partner_obligations(self):
+        self.assertIn('val centerHasOpen=id==r.center && balances.any{it.key!=id && it.value!=0L}',F)
+        self.assertIn('else if(value!=0L || centerHasOpen)',F)
+        self.assertIn('if(window?.rangeStart!=null)',F)
+    def test_selected_balance_precedes_period_stats_and_missing_value_is_explicit(self):
+        selected=F.split('val currentBalance=r.balances?.get(focusId)',1)[1].split('if(selected==null) Text("截至',1)[0]
+        self.assertLess(selected.index('currentBalance?.let(::directFundBalanceText) ?: "待核实"'),
+                        selected.index('Text("期间资金统计"'))
+        self.assertIn('containerColor=balanceTint,contentColor=DirectFundInk',selected)
+        self.assertIn('DirectFundPurple)',F)
+        self.assertIn('DirectFundGreen)',F)
+        self.assertIn('DirectFundOrange)',F)
