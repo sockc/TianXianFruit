@@ -288,7 +288,19 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 }
                             },modifier=Modifier.fillMaxWidth()){Text("保存百分比规则")}
                         }
-                        Button(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
+                        val validRatios=runCatching { Form.ratios(partners,inputs) }.getOrNull()
+                        if(originalDayLayout && showRatioEditor) {
+                            val total=runCatching { inputs.values.fold(0L){sum,raw->Math.addExact(sum,Form.parsePercent(raw))} }.getOrNull()
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text("比例合计 "+(total?.let{Form.percent(it)+"%"} ?: "—"),
+                                    modifier=Modifier.weight(1f),color=if(validRatios!=null)DirectSettlementGreen else MaterialTheme.colorScheme.error)
+                                TextButton(enabled=canEdit,onClick={
+                                    inputs=Form.defaults(p.partners,p.value.ratios.ifEmpty{p.suggested})
+                                    editing=false;ratioEditorOpen=false;confirmed=false
+                                }){Text("取消调整")}
+                            }
+                        }
+                        Button(enabled=canEdit && validRatios!=null,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
                         Button(enabled=canEdit && !editing && confirmed && v.ratios.isNotEmpty() && v.profit!=0L,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text("保存当日分配")}
                         if(!profitOnly) {
                             if(originalDayLayout) {
@@ -297,7 +309,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 DirectSettlementCheckCard(v.purchase,v.revenue,v.expense,v.shares.values.fold(0L,Math::addExact),
                                     "预览利润/亏损分担")
                             }
-                            Button(enabled=canEdit && v.unresolved.isEmpty(),onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){
+                            Button(enabled=canEdit && validRatios!=null && v.unresolved.isEmpty(),onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){
                                 Text(if(originalDayLayout) "生成当日资金轧差方案" else "预览资金结算")
                             }
                         }
@@ -319,6 +331,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                             Text("服务器预览 · 尚未保存结算单",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                             if(p.transfers.isEmpty()) Text("本次预览无需转账",color=DirectSettlementGreen)
                             p.transfers.forEach { t->DirectSettlementTransferCard(t, false, false, {}) }
+                            DirectSettlementShareButtons(scope,cloud,!busy && !pending && confirmed && v.unresolved.isEmpty(),
+                                "天鲜果业_当日结算预览_$day"){DirectSettlementShareLines.preview(p)}
                         } else p.transfers.forEach { t->Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}") }
                         Button(enabled=canEdit && confirmed,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text(if(originalDayLayout) "确认生成资金轧差方案" else "生成结算单")}
                         TextButton(enabled=!busy,onClick={run{refresh()}}){Text("返回")}
@@ -366,6 +380,17 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         }
                     }
                     if(originalDayLayout && pay.transfers.isEmpty()) Text("原结算单无需转账",color=DirectSettlementGreen)
+                    if(originalDayLayout) DirectSettlementShareButtons(scope,cloud,!busy && !pending && !pay.value.stale,
+                        "天鲜果业_当日结算_$day") {
+                        val local=localDisplay?.bundle
+                        val rows=local?.partners?.map { row ->
+                            DirectBusinessV115Finance.CashRow(row.partnerId.toString(),row.partnerName,localFen(row.purchasePaid),
+                                localFen(row.expensePaid),localFen(row.revenueReceived),localFen(row.profitShare),
+                                localFen(row.shouldKeep),localFen(row.balance))
+                        }.orEmpty()
+                        DirectSettlementShareLines.saved(pay,local?.let{localFen(it.settlement.purchaseCost)},
+                            local?.let{localFen(it.settlement.expense)},rows)
+                    }
                     if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}},modifier=Modifier.fillMaxWidth()){Text("调整利润 / 重新生成")}
                 }
                 if(!profitOnly && current && modeReady) DirectFinanceHistoryReportSection(cloud,session,book,scope)
