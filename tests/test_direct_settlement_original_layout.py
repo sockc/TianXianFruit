@@ -88,7 +88,7 @@ class DirectSettlementShareContract(unittest.TestCase):
     def test_sync_hint_preserves_active_edit_and_confirmation(self):
         self.assertIn("dataVersion = dataVersion",S)
         self.assertIn("dataVersion!=null && dataVersion!=observedDataVersion",D)
-        self.assertIn('if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
+        self.assertIn('if(!busy && !editing && !confirmSave && !confirmAll && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
         self.assertIn("delay(if(current && dataChanged) 500L else 15000L)",D)
         self.assertIn("!pending && !dataChanged && confirmed",D)
 
@@ -185,3 +185,31 @@ class DirectSettlementOperatingDayContract(unittest.TestCase):
         self.assertIn("不能选择未来营业日；当前营业日", D)
         self.assertIn("if(p.mode==DirectBusinessV115.Mode.LEGACY)", D)
         self.assertIn("scope.day == BusinessDayClock.currentDay()", D)
+
+
+class DirectDailySettlementRc1Contract(unittest.TestCase):
+    def test_batch_confirmation_uses_existing_journal_and_not_a_legacy_writer(self):
+        for token in ("全部确认当日资金已结清", "已核对并实际完成上述全部剩余转账",
+                      "controller.recordAll(scope,proof,BusinessDayClock.currentDay())",
+                      "canRecord && proof.value.mayPay(true) && targets!=null && actualTransferred"):
+            self.assertIn(token,D)
+        self.assertIn("record(current,proof,DirectDailyPaymentTargets.outstanding(proof.value),operatingDay)",C)
+        P=(B/"sync/DirectDailyPaymentTargets.kt").read_text()
+        self.assertIn("paid<amount",P)
+        self.assertIn("value.first",P)
+        self.assertIn("targets.size in 1..100",P)
+        self.assertNotIn("db.",P)
+
+    def test_recent_and_stale_comparison_are_display_only(self):
+        for token in ('最近资金轧差记录','DirectFinanceHistoryReport.parse(scope,start,end,raw)',
+                      'filter{it.state=="SAVED"}.take(7)','当前服务端预览利润',
+                      'Math.subtractExact(fresh.profit,pay.profit)','DirectBusinessV115.financePreview(scope,"profit",null)'):
+            self.assertIn(token,D)
+        self.assertNotIn("db.deleteCashSettlement(",D)
+        self.assertIn("未列入；累计结清状态请查资金余额",D)
+
+    def test_data_generation_and_sync_fence_applies_to_payment(self):
+        for token in ("val canRecord=canEdit && !dataChanged","!cloud.isSyncRunning()",
+                      "scope.day == BusinessDayClock.currentDay()",
+                      "canRecord && payment?.value?.mayPay(true)==true"):
+            self.assertIn(token,D)
