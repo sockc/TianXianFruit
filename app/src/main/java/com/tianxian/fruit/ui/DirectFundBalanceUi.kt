@@ -123,6 +123,33 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             catch(_:Exception) { issue="资金证据读取失败或不完整，请同步后刷新；不会回退旧余额。" }
             finally { busy=false }
         }
+        val selectedPerson=selected
+        var savedReport by remember(scope,start,end,request,dataVersion,selectedPerson,result) {
+            mutableStateOf<DirectFinanceHistoryReport.Report?>(null)
+        }
+        var savedReportBusy by remember(scope,start,end,request,dataVersion,selectedPerson,result) { mutableStateOf(false) }
+        val needSavedDetails=selectedPerson!=null && result?.days?.any {
+            it.date in expandedDays && it.date<today && it.state=="VERIFIED_SAVED" &&
+                it.people.orEmpty().any{p->p.id==selectedPerson}
+        }==true
+        LaunchedEffect(scope,start,end,request,dataVersion,selectedPerson,result,needSavedDetails) {
+            if(!needSavedDetails || savedReport!=null)return@LaunchedEffect
+            val last=minOf(end,LocalDate.parse(today).minusDays(1).toString())
+            if(start>last)return@LaunchedEffect
+            savedReportBusy=true
+            try {
+                val report=withContext(Dispatchers.IO) {
+                    val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/history-report",
+                        scope.body()+mapOf("start" to start,"end" to last))
+                    DirectFinanceHistoryReport.parse(scope,start,last,raw)
+                }
+                check(db.ledgerId==book.id && BusinessDayClock.currentDay()==today &&
+                    cloud.session()?.let(::sharedBusinessSessionKey)==identity)
+                savedReport=report
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){ /* Optional display evidence; no zero or legacy fallback. */ }
+            finally{savedReportBusy=false}
+        }
         LaunchedEffect(scope,cutoffFocus,result,dataVersion) {
             val focus=cutoffFocus ?: return@LaunchedEffect
             val proposal=result?.transferPlan?.transfers?.singleOrNull{it.focus==focus}
@@ -375,7 +402,18 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                         DirectSettlementSummaryRow("当日实际转入",amount(person.dailyReceived))
                                         DirectSettlementSummaryRow("独立结清转出",amount(person.standaloneSent))
                                         DirectSettlementSummaryRow("独立结清转入",amount(person.standaloneReceived))
-                                        Text("个人采购、费用、收款、利润分项及截至该日累计未结，当前证据未提供；不使用旧核算金额代替。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        val detail=DirectFundBalanceV115.savedDetail(d,person,savedReport)
+                                        if(detail!=null) {
+                                            DirectSettlementSummaryRow("采购垫付",amount(detail.purchase))
+                                            DirectSettlementSummaryRow("费用垫付",amount(detail.expense))
+                                            DirectSettlementSummaryRow("营业收款",amount(detail.revenue))
+                                            DirectSettlementSummaryRow(if(detail.profit<0)"亏损分担" else "利润分配",amount(detail.profit))
+                                            DirectSettlementSummaryRow("原当日净额",directFundBalanceText(detail.balance))
+                                            Text("已保存结算快照 · 已与资金证据核对",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        } else Text(if(savedReportBusy && d.state=="VERIFIED_SAVED" && d.date<today)
+                                            "正在核对已保存结算明细" else "个人采购、费用、收款、利润分项当前证据未提供；不使用旧核算金额代替。",
+                                            style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        Text("截至该日累计未结未单独核实。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                                     }
                                 }
                             }
