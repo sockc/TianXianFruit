@@ -533,7 +533,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 Text(label,style=MaterialTheme.typography.labelSmall)
                                 if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
                                 val point=if(d.date==r.through)DirectFundAsOfV115.endpoint(r) else asOfPoints[d.date]
-                                val asOfBalance=point?.balances?.get(selected)
+                                val asOfBalance=selected?.let{point?.balances?.get(it)}
                                 DirectSettlementSummaryRow("截至当日累计未结",asOfBalance?.let(::directFundBalanceText) ?: "—")
                                 if(d.date<r.through && point==null) {
                                     TextButton(enabled=!busy && !writing && !asOfBusy && cutoffFocus==null && d.state!="PRE_CUTOVER",
