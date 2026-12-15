@@ -127,4 +127,23 @@ class DirectFundBalanceV115Test {
         assertEquals(parsed.balances,invalid.balances)
         assertEquals(parsed.days.single().people,invalid.days.single().people)
     }
+    @Test fun optionalSameSnapshotTimelineAndWindowMustMatchEndpoint() {
+        val raw=fixture()
+        val balances=mapOf("1" to 105L,"2" to -105L)
+        val windows=mapOf("1" to mapOf("range_start" to "2026-12-12","business_days" to 2L,
+            "last_checkpoint" to "2026-12-11","executed_since_checkpoint" to 10L,"total_sent" to 0L,"total_received" to 20L),
+            "2" to mapOf("range_start" to "2026-12-12","business_days" to 2L,
+            "last_checkpoint" to "2026-12-11","executed_since_checkpoint" to 10L,"total_sent" to 20L,"total_received" to 0L))
+        val extension=mapOf("through" to scope.day,"opening_basis" to basis,"center_partner_id" to "2",
+            "can_settle" to false,"count_policy" to "NATIVE_BUSINESS_OR_FINANCIAL_ACTIVITY",
+            "days" to listOf(mapOf("day" to scope.day,"balances" to balances)),"windows" to windows)
+        val parsed=parse(raw+("display_fund_history" to extension))
+        assertEquals(balances,parsed.displayHistory?.days?.get(scope.day))
+        assertEquals("2026-12-12",parsed.displayHistory?.windows?.get("1")?.rangeStart)
+        for(invalid in listOf(extension+("can_settle" to true),extension+("opening_basis" to "b".repeat(64)),
+            extension+("days" to listOf(mapOf("day" to scope.day,"balances" to mapOf("1" to 104L,"2" to -104L)))))) {
+            val result=parse(raw+("display_fund_history" to invalid))
+            assertNull(result.displayHistory);assertEquals(balances,result.balances)
+        }
+    }
 }
