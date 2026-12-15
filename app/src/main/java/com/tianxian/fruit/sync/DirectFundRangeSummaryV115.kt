@@ -19,7 +19,7 @@ internal object DirectFundRangeSummaryV115 {
         return if(known.isEmpty())null else known.fold(0L,Math::addExact)
     }
     fun summarize(range:DirectFundDateRange.Range,pages:List<Page>):Summary {
-        val allowed=pages(range).toSet()
+        val allowed=this.pages(range).toSet()
         require(pages.map{it.range}.distinct().size==pages.size && pages.all{it.range in allowed})
         val requested=range.days.toInt()
         for(p in pages) {
@@ -30,12 +30,13 @@ internal object DirectFundRangeSummaryV115 {
         }
         val effective=pages.map{it.funds.effectiveDay}.distinct()
         require(effective.size<=1)
+        require(pages.mapNotNull{it.funds.openingBasis}.distinct().size<=1)
         val ready=pages.map{it.funds}.filter{it.balances!=null}
         require(ready.map{it.openingBasis}.distinct().size<=1 && ready.map{it.center}.distinct().size<=1 &&
             ready.map{it.balances!!.keys}.distinct().size<=1)
         val ops=pages.map{DirectFundPeriodV115.operating(it.funds,it.report)}
         val flows=pages.map{DirectFundPeriodV115.transfers(it.funds)}
-        val ids=pages.flatMap{p->p.funds.days.flatMap{it.people.orEmpty()}.map{it.id}+p.funds.balances?.keys.orEmpty()}.distinct()
+        val ids=pages.flatMap{p->DirectFundBalanceV115.displayDays(p.funds).flatMap{it.people.orEmpty()}.map{it.id}+p.funds.balances?.keys.orEmpty()}.distinct()
         val personal=ids.associateWith{id->
             val pp=pages.map{DirectFundPeriodV115.personal(it.funds,it.report,id)}
             DirectFundPeriodV115.PersonSummary(requested,pp.sumOf{it.operatingDays},pp.sumOf{it.transferDays},
