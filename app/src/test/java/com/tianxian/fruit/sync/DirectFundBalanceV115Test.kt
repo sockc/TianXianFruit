@@ -2,6 +2,7 @@ package com.tianxian.fruit.sync
 
 import org.junit.Assert.*
 import org.junit.Test
+import com.tianxian.fruit.ui.DirectSettlementShareLines
 
 class DirectFundBalanceV115Test {
     private val scope=DirectBusinessV115.Scope("session","12345678-1234-1234-1234-123456789012","2026-12-13","device")
@@ -95,5 +96,18 @@ class DirectFundBalanceV115Test {
         assertNull(DirectFundBalanceV115.savedDetail(day.copy(state="CURRENT_PREVIEW"),person,report))
         assertNull(DirectFundBalanceV115.savedDetail(day.copy(date="2026-12-11"),person,report))
         assertNull(DirectFundBalanceV115.savedDetail(day,person,null))
+    }
+    @Test fun fundShareUsesServerCumulativeBalanceNotDailySum() {
+        val day=DirectFundBalanceV115.Day("2026-12-15","VERIFIED_SAVED",
+            listOf(DirectFundBalanceV115.Person("1","甲",50L,0L,0L,0L,0L,false)),"SAVED_RATIOS")
+        val result=DirectFundBalanceV115.Result("2026-12-15",mapOf("1" to 200L,"2" to -200L),"2",null,null,
+            listOf(day),0,0,null)
+        val lines=DirectSettlementShareLines.fund(result,"2026-12-15",mapOf("1" to "甲","2" to "乙"),"1")
+        assertTrue(lines.any{it.text=="甲" && it.rightText=="2"})
+        assertTrue(lines.any{it.text.contains("当日剩余差额") && it.rightText=="0.5"})
+        assertFalse(lines.any{it.text=="乙" && it.rightText=="-2"})
+        assertThrows(IllegalArgumentException::class.java){
+            DirectSettlementShareLines.fund(result.copy(balances=null),"2026-12-15",emptyMap(),null)
+        }
     }
 }
