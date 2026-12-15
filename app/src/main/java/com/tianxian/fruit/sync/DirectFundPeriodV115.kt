@@ -12,7 +12,49 @@ internal object DirectFundPeriodV115 {
     }
     data class OperatingSummary(val requested:Int,val covered:Int,val archiveDays:Int,
         val purchase:Long?,val revenue:Long?,val profit:Long?,val expense:Long?)
+    data class PersonSummary(val requested:Int,val operatingDays:Int,val transferDays:Int,
+        val defaultRuleDays:Int,val purchase:Long?,val expense:Long?,val revenue:Long?,val profit:Long?,
+        val operatingBalance:Long?,val sent:Long?,val received:Long?,val executed:Long?)
+    data class CenterPending(val receivable:java.math.BigInteger,val payable:java.math.BigInteger)
     private fun sum(values:Iterable<Long>)=values.fold(0L,Math::addExact)
+    /** Same-day native cash rows must agree with independently verified fund
+     * evidence, including the actual transfer directions and clearing status. */
+    fun personalDay(day:DirectFundBalanceV115.Day,id:String,reported:DirectUnifiedReportV115.Day?):DirectFundBalanceV115.PersonalOperating? {
+        val person=day.people?.singleOrNull{it.id==id} ?: return null
+        if(day.state in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF")) {
+            return day.personalOperating?.singleOrNull{it.id==id}
+        }
+        if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || reported?.date!=day.date)return null
+        val cash=reported.cash ?: return null
+        val row=cash.people.singleOrNull{it.id==id} ?: return null
+        val sent=sum(cash.transfers.filter{it.from==id}.map{it.paid})
+        val received=sum(cash.transfers.filter{it.to==id}.map{it.paid})
+        if(row.balance!=person.savedBalance || sent!=person.dailySent || received!=person.dailyReceived ||
+            (if(cash.planned==cash.paid)0L else row.remaining)!=person.residual)return null
+        return DirectFundBalanceV115.PersonalOperating(id,row.purchase,row.expense,row.revenue,row.share,row.balance)
+    }
+    fun personal(funds:DirectFundBalanceV115.Result,report:DirectUnifiedReportV115.Report?,id:String):PersonSummary {
+        if(report!=null) require(report.days.map{it.date}==funds.days.map{it.date} && report.end==funds.through)
+        val byDate=report?.days.orEmpty().associateBy{it.date}
+        val rows=funds.days.mapNotNull{d->personalDay(d,id,byDate[d.date])?.let{d to it}}
+        fun operatingValue(f:(DirectFundBalanceV115.PersonalOperating)->Long)=
+            rows.takeIf{it.isNotEmpty()}?.let{sum(it.map{(_,p)->f(p)})}
+        val actual=transfers(funds).days.mapNotNull{d->d.people.singleOrNull{it.id==id}}
+        val sent=actual.takeIf{it.isNotEmpty()}?.let{sum(it.map{p->Math.addExact(p.dailySent,p.standaloneSent)})}
+        val received=actual.takeIf{it.isNotEmpty()}?.let{sum(it.map{p->Math.addExact(p.dailyReceived,p.standaloneReceived)})}
+        return PersonSummary(funds.days.size,rows.size,actual.size,
+            rows.count{(d,_)->d.ratioSource=="CURRENT_DEFAULT_RULES"},
+            operatingValue{it.purchase},operatingValue{it.expense},operatingValue{it.revenue},operatingValue{it.profit},
+            operatingValue{it.balance},sent,received,if(sent!=null && received!=null)Math.addExact(sent,received) else null)
+    }
+    fun centerPending(funds:DirectFundBalanceV115.Result):CenterPending? {
+        val center=funds.center ?: return null
+        val balances=funds.balances ?: return null
+        require(center in balances)
+        val other=balances.filterKeys{it!=center}.values
+        return CenterPending(other.filter{it<0}.fold(java.math.BigInteger.ZERO){s,v->s-java.math.BigInteger.valueOf(v)},
+            other.filter{it>0}.fold(java.math.BigInteger.ZERO){s,v->s+java.math.BigInteger.valueOf(v)})
+    }
     private val verified=setOf("VERIFIED_SAVED","CURRENT_PREVIEW","CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF")
     fun transfers(funds:DirectFundBalanceV115.Result):TransferSummary {
         val days=funds.days.mapNotNull { d ->
