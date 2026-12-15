@@ -82,4 +82,18 @@ class DirectFundBalanceV115Test {
         val raw=fixture();val snap=raw["server_fund_snapshot"] as Map<*,*>
         assertThrows(IllegalArgumentException::class.java){parse(raw+("server_fund_snapshot" to (snap+("balances" to mapOf("1" to 105L,"2" to 0L)))))}
     }
+    @Test fun savedDetailRequiresMatchingDayPartnerBalanceAndTransfers() {
+        val person=DirectFundBalanceV115.Person("1","A",5L,2L,0L,0L,0L,false,3L)
+        val day=DirectFundBalanceV115.Day("2026-12-12","VERIFIED_SAVED",listOf(person),"SAVED_RATIOS")
+        val detail=DirectFinanceHistoryReport.Person("1","A",10L,0L,7L,0L,10L,3L,2L,0L,5L)
+        val row=DirectFinanceHistoryReport.Day(day.date,"SAVED",7L,0L,2L,2L,10L,0L,2L,listOf(detail))
+        val report=DirectFinanceHistoryReport.Report(listOf(row),1,true,emptyMap(),emptyList())
+        assertEquals(detail,DirectFundBalanceV115.savedDetail(day,person,report))
+        assertNull(DirectFundBalanceV115.savedDetail(day,person.copy(savedBalance=4L),report))
+        assertNull(DirectFundBalanceV115.savedDetail(day,person.copy(dailySent=3L),report))
+        assertNull(DirectFundBalanceV115.savedDetail(day,person.copy(id="2"),report))
+        assertNull(DirectFundBalanceV115.savedDetail(day.copy(state="CURRENT_PREVIEW"),person,report))
+        assertNull(DirectFundBalanceV115.savedDetail(day.copy(date="2026-12-11"),person,report))
+        assertNull(DirectFundBalanceV115.savedDetail(day,person,null))
+    }
 }
