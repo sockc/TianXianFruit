@@ -42,6 +42,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var dateFilter by remember { mutableStateOf(DirectFundDateRange.Filter.LAST_7) }
         var filterRange by remember { mutableStateOf(DirectFundDateRange.Range(start,end)) }
         var knownEffective by remember { mutableStateOf<String?>(null) }
+        var knownFirstActivity by remember { mutableStateOf<String?>(null) }
         var expandedDays by remember { mutableStateOf(setOf<String>()) }
         var draftStart by remember { mutableStateOf(start) }
         var draftEnd by remember { mutableStateOf(end) }
@@ -121,7 +122,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
                 knownEffective=response.first.effectiveDay ?: knownEffective
-                val available=response.first.balances?.keys.orEmpty()+response.first.days.flatMap{it.people.orEmpty()}.map{it.id}
+                knownFirstActivity=response.first.legacyDisplay?.firstActivity
+                val available=response.first.balances?.keys.orEmpty()+DirectFundBalanceV115.displayDays(response.first).flatMap{it.people.orEmpty()}.map{it.id}
                 if(selected?.let{it !in available}==true) selected=null
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { issue="资金证据读取失败或不完整，请同步后刷新；不会回退旧余额。" }
@@ -248,13 +250,13 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     OutlinedButton(enabled=!busy && !writing,onClick={periodMenu=true}){Text(period)}
                     DropdownMenu(expanded=periodMenu,onDismissRequest={periodMenu=false}) {
                         DirectFundDateRange.Filter.entries.forEach { option ->
-                            DropdownMenuItem(text={Text(if(option==DirectFundDateRange.Filter.ALL)"全部时间（V115）" else option.label)},
+                            DropdownMenuItem(text={Text(if(option==DirectFundDateRange.Filter.ALL && knownFirstActivity==null)"全部时间（V115）" else option.label)},
                                 enabled=option!=DirectFundDateRange.Filter.ALL || knownEffective!=null,
                                 onClick={
                                     periodMenu=false
                                     dateFilter=option;custom=option==DirectFundDateRange.Filter.CUSTOM
                                     if(custom) {draftStart=filterRange.start;draftEnd=filterRange.end}
-                                    else useRange(DirectFundDateRange.select(option,today,end,knownEffective))
+                                    else useRange(DirectFundDateRange.select(option,today,end,knownFirstActivity ?: knownEffective))
                                 })
                         }
                     }
@@ -288,7 +290,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 DirectFundRangeSummarySection(cloud,session,book,scope,filterRange,dataVersion,request,
                     selected,!busy && !writing && cutoffFocus==null)
             }
-            if(dateFilter==DirectFundDateRange.Filter.ALL) Text("全部时间从 V115 生效日开始；切换前日期可自定义查询，缺失证据不按零。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            if(dateFilter==DirectFundDateRange.Filter.ALL) Text(if(knownFirstActivity!=null)"全部时间从已核实最早历史活动日开始，缺失日期不按零。" else "全部时间从 V115 生效日开始；切换前日期可自定义查询，缺失证据不按零。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("$start ～ $end",style=MaterialTheme.typography.labelMedium)
                 TextButton(enabled=!busy && !writing,onClick={query(start,end)}){Text("刷新")}
@@ -333,9 +335,9 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
             result?.let { r ->
                 fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
-                val latestNames=r.days.flatMap{it.people.orEmpty()}.associate{it.id to it.name}
+                val latestNames=DirectFundBalanceV115.displayDays(r).flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
-                val ids=(r.balances?.keys.orEmpty()+r.days.flatMap{it.people.orEmpty()}.map{it.id}).distinct()
+                val ids=(r.balances?.keys.orEmpty()+DirectFundBalanceV115.displayDays(r).flatMap{it.people.orEmpty()}.map{it.id}).distinct()
                     .sortedWith(compareBy({it==r.center},{it.toLong()}))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     if(selected==null) Button(onClick={selected=null}){Text("总览")}
@@ -418,6 +420,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                             if(window!=null) {
                                 DirectSettlementSummaryRow("未结时间范围",window.rangeStart?.let{"$it ～ ${r.through}"} ?: "无未结范围")
                                 DirectSettlementSummaryRow("涉及营业日","${window.businessDays}天")
+                                window.verifiedSharedDays?.let{DirectSettlementSummaryRow("已核实共享营业日","${it}天")}
+                                window.verifiedCombinedDays?.let{DirectSettlementSummaryRow("本机及共享经营日（已核实）","${it}天")}
                                 DirectSettlementSummaryRow("最近归零/核对断点",window.lastCheckpoint ?: "—")
                                 DirectSettlementSummaryRow("累计已执行转账",amount(window.executedSinceCheckpoint))
                                 Text("同一服务端快照 · 营业日按原生经营日期统计，无经营时按财务活动日期。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
@@ -556,11 +560,12 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     DirectFundTransferHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
                         r,periodReport,requireNotNull(selected),!busy && !writing && cutoffFocus==null)
                     Text("${name(requireNotNull(selected))} · 经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                    r.days.asReversed().forEach { d->
+                    DirectFundBalanceV115.displayDays(r).asReversed().forEach { d->
                         val label=when(d.state) {
                             "VERIFIED_SAVED"->"已保存结算"
                             "GUARDED_HISTORY_AS_OF"->"受保护归档"
                             "CURRENT_PREVIEW","CURRENT_RAW_PREVIEW"->"当日预览"
+                            "LEGACY_DISPLAY"->"切换前 · 已核实原生记录"
                             "PRE_CUTOVER"->"切换前（已纳入期初计算）"
                             else->"证据待核实"
                         }
@@ -575,8 +580,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 }
                                 Text(label,style=MaterialTheme.typography.labelSmall)
                                 if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
-                                val point=if(d.date==r.through)DirectFundAsOfV115.endpoint(r)
-                                    else DirectFundAsOfV115.sameSnapshot(r,d.date) ?: asOfPoints[d.date]
+                                val point=DirectFundAsOfV115.sameSnapshot(r,d.date) ?: if(d.date==r.through)DirectFundAsOfV115.endpoint(r)
+                                    else asOfPoints[d.date]
                                 val asOfBalance=selected?.let{point?.balances?.get(it)}
                                 DirectSettlementSummaryRow("截至当日累计未结",asOfBalance?.let(::directFundBalanceText) ?: "—")
                                 if(d.date<r.through && point==null) {
@@ -610,7 +615,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                             DirectSettlementSummaryRow("营业收款",amount(detail.revenue))
                                             DirectSettlementSummaryRow(if(detail.profit<0)"亏损分担" else "利润分配",amount(detail.profit))
                                             DirectSettlementSummaryRow("原当日净额",directFundBalanceText(detail.balance))
-                                            Text(when(d.state){"GUARDED_HISTORY_AS_OF"->"受保护历史归档";"CURRENT_RAW_PREVIEW"->"当日服务端原始证据";else->"已保存结算快照 · 已与资金证据核对"},style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                            Text(when(d.state){"LEGACY_DISPLAY"->"切换前已保存原生结算";"GUARDED_HISTORY_AS_OF"->"受保护历史归档";"CURRENT_RAW_PREVIEW"->"当日服务端原始证据";else->"已保存结算快照 · 已与资金证据核对"},style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                                         } else Text(if(savedReportBusy && d.state=="VERIFIED_SAVED" && d.date<today)
                                             "正在核对已保存结算明细" else "个人采购、费用、收款、利润分项当前证据未提供；不使用旧核算金额代替。",
                                             style=MaterialTheme.typography.labelSmall,color=Color.Gray)
