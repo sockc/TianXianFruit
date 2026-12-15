@@ -24,7 +24,8 @@ internal object DirectFundBalanceV115 {
         val executedSinceCheckpoint:Long,val totalSent:Long,val totalReceived:Long,
         val verifiedSharedDays:Long?=null,val verifiedCombinedDays:Long?=null)
     data class DisplayHistory(val days:Map<String,Map<String,Long>>,val windows:Map<String,DisplayWindow>)
-    data class LegacyDay(val day:Day,val balances:Map<String,Long>,val totals:Map<String,Long>?)
+    data class LegacyTransfer(val id:String,val kind:String,val from:String,val to:String,val amount:Long,val confirmedAt:Long?)
+    data class LegacyDay(val day:Day,val balances:Map<String,Long>,val totals:Map<String,Long>?,val transfers:List<LegacyTransfer> = emptyList())
     data class LegacyDisplay(val firstActivity:String?,val basis:String,val days:Map<String,LegacyDay>)
     data class Result(val through: String, val balances: Map<String, Long>?,
         val center: String?, val blockedDay: String?, val reason: String?,
@@ -158,7 +159,20 @@ internal object DirectFundBalanceV115 {
                 m
             }
             require(totals!=null || detail.isEmpty())
-            LegacyDay(Day(date,"LEGACY_DISPLAY",people,null,personalOperating=detail.takeIf{it.isNotEmpty()}),balances,totals)
+            val transfers=arr(q["transfers"]).map{raw->
+                val t=obj(raw);val kind=str(t["kind"]);val from=id(t["from_partner_id"]);val to=id(t["to_partner_id"])
+                require(kind in setOf("DAILY","STANDALONE") && from!=to && from in directory && to in directory)
+                val amount=nonneg(t["amount"]);require(amount>0)
+                val at=t["confirmed_at"]?.let(::nonneg);require(at==null || at>0)
+                LegacyTransfer(id(t["id"]),kind,from,to,amount,at)
+            }
+            require(transfers.map{it.id}.distinct().size==transfers.size)
+            for(p in people) {
+                fun flow(kind:String,out:Boolean)=sum(transfers.filter{it.kind==kind && (if(out)it.from==p.id else it.to==p.id)}.map{it.amount})
+                require(flow("DAILY",true)==p.dailySent && flow("DAILY",false)==p.dailyReceived &&
+                    flow("STANDALONE",true)==p.standaloneSent && flow("STANDALONE",false)==p.standaloneReceived)
+            }
+            LegacyDay(Day(date,"LEGACY_DISPLAY",people,null,personalOperating=detail.takeIf{it.isNotEmpty()}),balances,totals,transfers)
         }
         require(list.map{it.day.date}==list.map{it.day.date}.distinct().sorted())
         return LegacyDisplay(first,basis,list.associateBy{it.day.date})
