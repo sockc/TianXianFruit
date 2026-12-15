@@ -39,7 +39,9 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var start by remember { mutableStateOf(LocalDate.parse(today).minusDays(6).toString()) }
         var end by remember { mutableStateOf(today) }
         var custom by remember { mutableStateOf(false) }
-        var periodDays by remember { mutableStateOf(7L) }
+        var dateFilter by remember { mutableStateOf(DirectFundDateRange.Filter.LAST_7) }
+        var filterRange by remember { mutableStateOf(DirectFundDateRange.Range(start,end)) }
+        var knownEffective by remember { mutableStateOf<String?>(null) }
         var expandedDays by remember { mutableStateOf(setOf<String>()) }
         var draftStart by remember { mutableStateOf(start) }
         var draftEnd by remember { mutableStateOf(end) }
@@ -82,7 +84,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         LaunchedEffect(scope,dataVersion,request) { readPending() }
         fun query(a:String,b:String) {
             result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;issue="";busy=true
-            start=a;end=b;draftStart=a;draftEnd=b;request++
+            start=a;end=b;request++
         }
         fun perform(action:suspend ()->Map<String,Any?>?) {
             if(writing)return
@@ -118,6 +120,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
+                knownEffective=response.first.effectiveDay ?: knownEffective
                 val available=response.first.balances?.keys.orEmpty()+response.first.days.flatMap{it.people.orEmpty()}.map{it.id}
                 if(selected?.let{it !in available}==true) selected=null
             } catch(e:CancellationException) { throw e }
@@ -224,26 +227,36 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(if(historyOnly)"结算记录" else "资金余额",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-            val period=if(custom) "自定义" else "近${periodDays}天"
+            fun useRange(range:DirectFundDateRange.Range) {
+                filterRange=range
+                val page=DirectFundDateRange.page(range)
+                query(page.start,page.end)
+                draftStart=range.start;draftEnd=range.end
+            }
+            val period=dateFilter.label
             var periodMenu by remember { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 CompactDateNavigator(label=null,date=end,modifier=Modifier.weight(1f),showWeekday=true) { date ->
                     if(!busy && !writing && date<=today) {
-                        val days=if(custom) ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(end))+1 else periodDays
-                        query(LocalDate.parse(date).minusDays(days-1).toString(),date)
+                        val days=filterRange.days
+                        dateFilter=DirectFundDateRange.Filter.CUSTOM;custom=false
+                        useRange(DirectFundDateRange.Range(LocalDate.parse(date).minusDays(days-1).toString(),date))
                     }
                 }
                 Box {
                     OutlinedButton(enabled=!busy && !writing,onClick={periodMenu=true}){Text(period)}
                     DropdownMenu(expanded=periodMenu,onDismissRequest={periodMenu=false}) {
-                        listOf(7L,30L).forEach { days ->
-                            DropdownMenuItem(text={Text("近${days}天")},onClick={
-                                periodMenu=false;custom=false;periodDays=days
-                                query(LocalDate.parse(end).minusDays(days-1).toString(),end)
-                            })
+                        DirectFundDateRange.Filter.entries.forEach { option ->
+                            DropdownMenuItem(text={Text(if(option==DirectFundDateRange.Filter.ALL)"全部时间（V115）" else option.label)},
+                                enabled=option!=DirectFundDateRange.Filter.ALL || knownEffective!=null,
+                                onClick={
+                                    periodMenu=false
+                                    dateFilter=option;custom=option==DirectFundDateRange.Filter.CUSTOM
+                                    if(custom) {draftStart=filterRange.start;draftEnd=filterRange.end}
+                                    else useRange(DirectFundDateRange.select(option,today,end,knownEffective))
+                                })
                         }
-                        DropdownMenuItem(text={Text("自定义")},onClick={periodMenu=false;custom=true})
                     }
                 }
             }
@@ -256,10 +269,22 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         if(!busy && !writing && it<=today) draftEnd=it
                     }
                 }
-                val valid=runCatching { ChronoUnit.DAYS.between(LocalDate.parse(draftStart),LocalDate.parse(draftEnd)) in 0L..30L && draftEnd<=today }.getOrDefault(false)
-                Button(enabled=!busy && !writing && valid,onClick={query(draftStart,draftEnd)}){Text("查询")}
-                if(!valid) Text("请选择不超过31天的有效日期范围。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                val valid=runCatching { draftStart<=draftEnd && draftEnd<=today && DirectFundDateRange.Range(draftStart,draftEnd).days>0 }.getOrDefault(false)
+                Button(enabled=!busy && !writing && valid,onClick={useRange(DirectFundDateRange.Range(draftStart,draftEnd))}){Text("查询")}
+                if(!valid) Text("请选择有效日期范围。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
             }
+            val currentPage=DirectFundDateRange.Range(start,end)
+            if(filterRange.days>31) {
+                Text("筛选范围 ${filterRange.start} ～ ${filterRange.end}",style=MaterialTheme.typography.labelMedium)
+                Text("长周期每页最多31天。期间统计、日期明细及分享只对应当前页，累计余额截至当前页末。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                val prev=DirectFundDateRange.previous(filterRange,currentPage)
+                val next=DirectFundDateRange.next(filterRange,currentPage)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(enabled=!busy && !writing && prev!=null,onClick={prev?.let{query(it.start,it.end)}},modifier=Modifier.weight(1f)){Text("更早日期")}
+                    OutlinedButton(enabled=!busy && !writing && next!=null,onClick={next?.let{query(it.start,it.end)}},modifier=Modifier.weight(1f)){Text("较新日期")}
+                }
+            }
+            if(dateFilter==DirectFundDateRange.Filter.ALL) Text("全部时间从 V115 生效日开始；切换前日期可自定义查询，缺失证据不按零。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("$start ～ $end",style=MaterialTheme.typography.labelMedium)
                 TextButton(enabled=!busy && !writing,onClick={query(start,end)}){Text("刷新")}
