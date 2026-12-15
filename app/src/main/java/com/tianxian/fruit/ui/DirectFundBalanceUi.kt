@@ -291,18 +291,18 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     }
                 }
                 if(selected==null) {
-                    val operating=remember(periodReport){periodReport?.let(DirectFundPeriodV115::operating)}
+                    val operating=remember(r,periodReport){runCatching{DirectFundPeriodV115.operating(r,periodReport)}.getOrNull()}
                     val transfers=remember(r){runCatching{DirectFundPeriodV115.transfers(r)}.getOrNull()}
                     Text("统计期间 $start ～ $end",style=MaterialTheme.typography.bodySmall)
                     if(periodBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if(periodIssue) Text("期间经营统计未核实，请刷新重试。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                    if(periodIssue) Text("统一经营报表未核实，仅显示已有资金证据，请刷新重试。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                         DirectFundSummaryCard("采购金额",operating?.purchase?.let(::amount) ?: "—",Modifier.weight(1f))
                         DirectFundSummaryCard("营业额",operating?.revenue?.let(::amount) ?: "—",Modifier.weight(1f))
                         DirectFundSummaryCard("利润",operating?.profit?.let(::amount) ?: "—",Modifier.weight(1f))
                     }
                     operating?.let { o ->
-                        Text("已核实经营 ${o.covered}/${o.requested} 天 · 有经营记录 ${o.businessDays} 天"+
+                        Text("已核实经营 ${o.covered}/${o.requested} 天"+(if(o.archiveDays>0)" · 归档 ${o.archiveDays} 天" else "")+
                             if(o.covered<o.requested)" · 仅核实小计" else "",
                             style=MaterialTheme.typography.labelSmall,color=if(o.covered<o.requested)MaterialTheme.colorScheme.error else Color.Gray)
                     }
