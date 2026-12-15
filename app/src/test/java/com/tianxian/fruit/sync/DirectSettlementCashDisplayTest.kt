@@ -2,6 +2,7 @@ package com.tianxian.fruit.sync
 
 import org.junit.Assert.*
 import org.junit.Test
+import com.tianxian.fruit.ui.DirectSettlementShareLines
 
 class DirectSettlementCashDisplayTest {
     private val scope=DirectBusinessV115.Scope("test","00000000-0000-0000-0000-000000000001","2026-12-15","test-device")
@@ -61,5 +62,22 @@ class DirectSettlementCashDisplayTest {
         assertThrows(IllegalArgumentException::class.java){
             read(listOf(rows[0]+mapOf("revenue_received" to "-1.00","balance" to "1551.00"),rows[1]))
         }
+    }
+    @Test fun sharePreviewUsesExactEvidenceAndLabelsUncommittedTransfers() {
+        val p=read(rows)
+        val lines=DirectSettlementShareLines.preview(p)
+        assertTrue(lines.any{it.text.contains("未保存结算单")})
+        assertTrue(lines.any{it.text=="营业额" && it.rightText=="1900"})
+        assertTrue(lines.any{it.text=="乙 → 甲" && it.rightText=="1550"})
+        assertFalse(lines.any{it.text=="实际已转"})
+        assertThrows(IllegalArgumentException::class.java){
+            DirectSettlementShareLines.preview(p.copy(value=p.value.copy(unresolved=listOf("unknown"))))
+        }
+    }
+    @Test fun sharePreviewDoesNotInventMissingCashRows() {
+        val p=read(rows.map{it.filterKeys{k->k in setOf("partner_id","partner_name")}})
+        val lines=DirectSettlementShareLines.preview(p)
+        assertTrue(lines.any{it.text.contains("个人明细未核实")})
+        assertFalse(lines.any{it.text=="采购垫付"})
     }
 }
