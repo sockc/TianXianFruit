@@ -300,6 +300,10 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         }
                     }
                     Text("累计余额来自服务端快照，不是所选日期明细的加总。",style=MaterialTheme.typography.labelSmall)
+                    DirectSettlementShareButtons(scope,cloud,!busy && !writing && !pendingUnknown && pendingKind==null &&
+                        (selected?.let{it in balances.keys} != false),"天鲜果业_资金余额_$end") {
+                        DirectSettlementShareLines.fund(r,start,names+latestNames,selected)
+                    }
                     if(end==today) {
                         val proposal=r.transferPlan
                         if(proposal!=null) {
