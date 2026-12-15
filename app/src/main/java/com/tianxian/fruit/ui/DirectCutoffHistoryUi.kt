@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.tianxian.fruit.sync.*
 import kotlinx.coroutines.CancellationException
@@ -13,10 +16,10 @@ import kotlinx.coroutines.withContext
 /** Open explicitly; don't add a history scan to ordinary finance refresh. */
 @Composable
 internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSession,book:LedgerBook,
-    scope:DirectBusinessV115.Scope,start:String,end:String,request:Int,dataVersion:Int,allowCheck:Boolean,
+    scope:DirectBusinessV115.Scope,start:String,end:String,request:Int,dataVersion:Int,allowCheck:Boolean,initiallyOpen:Boolean=false,
     onUndo:(DirectCutoffHistoryV115.UndoCheck)->Unit) {
-    key(scope,start,end,request,dataVersion) {
-        var opened by remember { mutableStateOf(false) }
+    key(scope,start,end,request,dataVersion,initiallyOpen) {
+        var opened by remember { mutableStateOf(initiallyOpen) }
         var rows by remember { mutableStateOf<List<DirectCutoffHistoryV115.Entry>?>(null) }
         var busy by remember { mutableStateOf(false) }
         var issue by remember { mutableStateOf("") }
@@ -28,11 +31,13 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
             if(!opened)return@LaunchedEffect
             busy=true;rows=null;issue=""
             try {
-                rows=withContext(Dispatchers.IO) {
+                val verified=withContext(Dispatchers.IO) {
                     val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/cutoff/history",
                         scope.body()+mapOf("start" to start,"end" to end))
                     DirectCutoffHistoryV115.parse(scope,start,end,raw)
                 }
+                kotlin.check(cloud.session()?.let(::sharedBusinessSessionKey)==scope.sessionKey && BusinessDayClock.currentDay()==scope.day)
+                rows=verified
             } catch(e:CancellationException){throw e}
             catch(_:Exception){issue="结清历史无法核实，请刷新后重试。"}
             finally{busy=false}
@@ -43,16 +48,18 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
             if(!allowCheck)return@LaunchedEffect
             checkBusy=true;issue=""
             try {
-                check=withContext(Dispatchers.IO){
+                val verified=withContext(Dispatchers.IO){
                     val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/cutoff/undo-preflight",
                         scope.body()+("target_operation_id" to entry.operation))
                     DirectCutoffHistoryV115.undoCheck(scope,entry,raw)
                 }
+                kotlin.check(cloud.session()?.let(::sharedBusinessSessionKey)==scope.sessionKey && BusinessDayClock.currentDay()==scope.day)
+                check=verified
             } catch(e:CancellationException){throw e}
             catch(_:Exception){issue="撤销条件未满足或数据已变化，请刷新。"}
             finally{checkBusy=false}
         }
-        OutlinedButton(onClick={opened=!opened;target=null;check=null;issue=""},modifier=Modifier.fillMaxWidth()){
+        if(!initiallyOpen) OutlinedButton(onClick={opened=!opened;target=null;check=null;issue=""},modifier=Modifier.fillMaxWidth()){
             Text(if(opened)"收起累计结清历史" else "累计结清历史")
         }
         if(opened) {
@@ -60,15 +67,30 @@ internal fun DirectCutoffHistorySection(cloud:CloudSyncManager,session:CloudSess
             if(busy || checkBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             rows?.let { entries ->
+                val active=entries.filterNot{it.undone}
+                val total=active.fold(java.math.BigInteger.ZERO){sum,e->sum+java.math.BigInteger.valueOf(e.amount)}
+                Text("累计结清 ${active.size}次 · 已撤销 ${entries.size-active.size}次",style=MaterialTheme.typography.titleSmall)
+                DirectSettlementSummaryRow("未撤销结清金额",java.math.BigDecimal(total,2).stripTrailingZeros().toPlainString(),true)
                 if(entries.isEmpty())Text("此范围内暂无新版结清记录")
-                entries.forEach { e->
-                    Text(e.date+" · "+if(e.undone)"已撤销" else "已结清",style=MaterialTheme.typography.labelMedium)
-                    Text(e.fromName+" → "+e.toName+"  "+DirectBusinessV115FinanceForm.amount(e.amount))
-                    Text(e.start+" ～ "+e.date+" · "+e.businessDays+" 天",style=MaterialTheme.typography.labelSmall)
-                    if(!e.undone && e.date==scope.day) {
-                        TextButton(enabled=allowCheck && !checkBusy,onClick={target=e;check=null}){Text("撤销前置核对")}
+                entries.sortedWith(compareByDescending<DirectCutoffHistoryV115.Entry>{it.date}.thenByDescending{it.confirmedAt}).forEach { e->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text("结清截至今日",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                                Text(if(e.undone)"已撤销" else "已结清",fontWeight=FontWeight.Bold,
+                                    color=if(e.undone)Color.Gray else Color(0xFF16834B))
+                            }
+                            Text("结算日 ${e.date}",style=MaterialTheme.typography.bodySmall)
+                            Text("时间范围 ${e.start} ～ ${e.date} · ${e.businessDays}个营业日",style=MaterialTheme.typography.bodySmall)
+                            HorizontalDivider()
+                            DirectSettlementSummaryRow(e.fromName+" → "+e.toName,
+                                java.math.BigDecimal.valueOf(e.amount,2).stripTrailingZeros().toPlainString(),true)
+                            if(!e.undone && e.date==scope.day) {
+                                OutlinedButton(enabled=allowCheck && !checkBusy,onClick={target=e;check=null},
+                                    modifier=Modifier.fillMaxWidth()){Text("撤销本次结清")}
+                            } else if(!e.undone) Text("跨营业日记录只读",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                        }
                     }
-                    HorizontalDivider()
                 }
             }
             target?.let {
