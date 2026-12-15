@@ -88,7 +88,7 @@ class DirectSettlementShareContract(unittest.TestCase):
     def test_sync_hint_preserves_active_edit_and_confirmation(self):
         self.assertIn("dataVersion = dataVersion",S)
         self.assertIn("dataVersion!=null && dataVersion!=observedDataVersion",D)
-        self.assertIn('if(!busy && !editing && !confirmSave && !confirmAll && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
+        self.assertIn('if(!busy && !editing && !confirmSave && !confirmAll && deleteProof==null && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
         self.assertIn("delay(if(current && dataChanged) 500L else 15000L)",D)
         self.assertIn("!pending && !dataChanged && confirmed",D)
 
@@ -213,3 +213,27 @@ class DirectDailySettlementRc1Contract(unittest.TestCase):
                       "scope.day == BusinessDayClock.currentDay()",
                       "canRecord && payment?.value?.mayPay(true)==true"):
             self.assertIn(token,D)
+
+class DirectCashDeleteRC1BContract(unittest.TestCase):
+    def test_delete_capability_and_original_scope_fences(self):
+        W=(B/"sync/DirectBusinessV115.kt").read_text()
+        for token in ('"/payment/delete"','if(data.containsKey("can_delete"))bool(data["can_delete"]) else false',
+                      'fresh && canDelete && settlementSyncId!=null','!historical && !cutoffActive && !frozen && status==0L',
+                      'proof.value.mayDelete(true) && !hasPending(current)'):
+            self.assertIn(token,W+C)
+        self.assertIn('originalDayLayout && current && pay.value.mayDelete(true)',D)
+        self.assertIn('canRecord && payment===proof && proof.value.mayDelete(true)',D)
+        self.assertIn('controller.deleteCash(scope,proof,BusinessDayClock.currentDay(),true)',D)
+        self.assertIn('requireSyncReady()',D.split('deleteProof?.let { proof ->',1)[1].split('if(confirmAll',1)[0])
+    def test_delete_has_persisted_exact_receipt_and_scope(self):
+        W=(B/"sync/DirectBusinessV115.kt").read_text()
+        for token in ('"cash_delete" -> endpoint=="/payment/delete"','"local_settlement_sync_id"','"local_transfer_sync_ids"',
+                      'if(isNativeJournal || kind=="cash_delete")body.filterKeys','row["operation"]=="DELETE"',
+                      'reply["settlement_sync_id"]==parent','keys.filter{it.first=="settlement_transfer"}'):
+            self.assertIn(token,W)
+        self.assertIn('return operations.submit(current,command)',C.split('fun deleteCash(',1)[1].split('fun pendingKind',1)[0])
+        self.assertNotIn('db.deleteCashSettlement(',D)
+    def test_delete_confirmation_blocks_auto_refresh_and_runs_one_shot(self):
+        self.assertIn('deleteProof==null && target==null && !pending',D)
+        self.assertIn('deleteProof=null;run {',D)
+        self.assertIn('historyRefresh++;latestChanged();refresh()',D)

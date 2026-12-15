@@ -6,7 +6,7 @@ import java.util.UUID
 /** RC4A candidate wire and policy. No fallback to old financial writer on failure. */
 internal object DirectBusinessV115 {
     const val BASE = "/api/v1/direct-business-v115"
-    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight", "/finance/cutoff/undo", "/finance/cutoff/expired", "/finance/profit-batch/preview", "/finance/profit-batch/commit", "/finance/profit-batch/result", "/finance/unified-report")
+    val endpoints = setOf("/mode", "/preferences", "/preferences/set", "/cutover/preview", "/cutover/commit", "/effective", "/finance/preview", "/finance/commit", "/payment/view", "/payment/commit", "/payment/delete", "/finance/result", "/finance/history-report", "/finance/fund-capture", "/finance/fund-evidence", "/finance/cutoff/preflight", "/finance/cutoff/commit", "/finance/cutoff/result", "/finance/cutoff/history", "/finance/cutoff/undo-preflight", "/finance/cutoff/undo", "/finance/cutoff/expired", "/finance/profit-batch/preview", "/finance/profit-batch/commit", "/finance/profit-batch/result", "/finance/unified-report")
     // At most one background observation attempt per account/book/day every
     // two minutes, even if the finance tabs are recreated. Not a finance write.
     private val captureAttempts = LinkedHashMap<Scope, Long>()
@@ -109,6 +109,7 @@ internal object DirectBusinessV115 {
             require(when(kind) {
                 "profit","cash" -> endpoint=="/finance/commit"
                 "payment" -> endpoint=="/payment/commit"
+                "cash_delete" -> endpoint=="/payment/delete"
                 "cutoff" -> endpoint=="/finance/cutoff/commit"
                 "cutoff_undo" -> endpoint=="/finance/cutoff/undo"
                 "profit_batch" -> endpoint=="/finance/profit-batch/commit"
@@ -127,13 +128,18 @@ internal object DirectBusinessV115 {
                 val start=date(str(body["local_start"]))
                 require(from!=to && focus in setOf(from,to) && money(body["local_amount"])>0 && num(body["local_at"])>0 &&
                     start<=scope.day && num(body["local_days"]) in 1..(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(start),LocalDate.parse(scope.day))+1))
+            } else if(kind=="cash_delete") {
+                require(body.keys==scope.body().keys+setOf("operation_id","expected","local_settlement_sync_id","local_transfer_sync_ids"))
+                token(str(body["expected"]));ident(str(body["local_settlement_sync_id"]))
+                val transfers=arr(body["local_transfer_sync_ids"]).map { ident(str(it)) }
+                require(transfers.distinct().size==transfers.size)
             } else if(kind=="profit_batch") {
                 DirectProfitBatchV115.verifyCommand(scope,body)
             }
         }
         val isCutoff:Boolean get()=kind in setOf("cutoff","cutoff_undo")
         val isNativeJournal:Boolean get()=isCutoff || kind=="profit_batch"
-        fun wireBody():Map<String,Any?> = if(isNativeJournal)body.filterKeys{!it.startsWith("local_")} else body
+        fun wireBody():Map<String,Any?> = if(isNativeJournal || kind=="cash_delete")body.filterKeys{!it.startsWith("local_")} else body
         fun expiryRequest(current:Scope):Map<String,Any?> {
             require(isNativeJournal && canRecover(current,this) && current.day>scope.day)
             return current.body()+mapOf("operation_id" to operationId,"original_day" to scope.day,
@@ -147,6 +153,15 @@ internal object DirectBusinessV115 {
     fun paymentCommit(scope: Scope, expected: String, targets: Map<String,Long>, op: String=UUID.randomUUID().toString()): Pending {
         require(targets.size in 1..100); targets.forEach { (k,v)->ident(k); require(v>=0) }
         return Pending(scope,"/payment/commit",op,"payment",scope.body()+mapOf("expected" to token(expected),"operation_id" to uuid(op),"targets" to targets.toMap()))
+    }
+    /** Expected token authorizes the exact saved plan. Local identities bind
+     * the receipt only; the server never accepts them as delete targets. */
+    fun cashDelete(scope: Scope, proof: Payment, op: String=UUID.randomUUID().toString()): Pending {
+        require(proof.mayDelete(true))
+        return Pending(scope,"/payment/delete",op,"cash_delete",scope.body()+mapOf(
+            "expected" to token(proof.token),"operation_id" to uuid(op),
+            "local_settlement_sync_id" to requireNotNull(proof.settlementSyncId),
+            "local_transfer_sync_ids" to proof.transfers.keys.sorted()))
     }
     private fun nativePartner(v:Any?):String = str(v).also { require(it.toLongOrNull()?.let{n->n>0 && n.toString()==it}==true) }
     fun cutoffCommit(scope:Scope, expected:String, transfer:DirectFundBalanceV115.Transfer, op:String=UUID.randomUUID().toString()):Pending =
@@ -198,9 +213,31 @@ internal object DirectBusinessV115 {
     fun canRecover(current: Scope, pending: Pending): Boolean = current.sessionKey == pending.scope.sessionKey && current.book == pending.scope.book && current.device == pending.scope.device && current.day >= pending.scope.day
     fun verifyReceipt(pending: Pending, reply: Map<*,*>) {
         require(reply["status"] in setOf("committed","already_committed") && reply["book_id"]==pending.scope.book && reply["date"]==pending.scope.day && reply["kind"]==pending.kind && reply["operation_id"]==pending.operationId)
+        if(pending.kind=="cash_delete") {
+            val parent=ident(str(pending.body["local_settlement_sync_id"]))
+            val transfers=arr(pending.body["local_transfer_sync_ids"]).map { ident(str(it)) }.toSet()
+            require(reply["settlement_sync_id"]==parent)
+            val rows=arr(reply["changes"]).map(::obj)
+            val keys=rows.map { row ->
+                val table=str(row["table_name"]);val id=ident(str(row["sync_id"]))
+                require(table in setOf("daily_cash_settlement","settlement_partner","settlement_transfer") &&
+                    row["operation"]=="DELETE" && num(row["row_version"])>=2L && num(row["cursor"])>0L)
+                table to id
+            }
+            require(keys.distinct().size==keys.size && rows.map{num(it["cursor"])}.distinct().size==rows.size)
+            require(keys.filter{it.first=="daily_cash_settlement"}.map{it.second}==listOf(parent))
+            require(keys.any{it.first=="settlement_partner"} &&
+                keys.filter{it.first=="settlement_transfer"}.map{it.second}.toSet()==transfers)
+        }
     }
-    data class Payment(val token: String, val status: Long, val frozen: Boolean, val stale: Boolean, val historical: Boolean, val transfers: Map<String,Pair<Long,Long>>,val cutoffActive:Boolean=false) {
+    data class Payment(val token: String, val status: Long, val frozen: Boolean, val stale: Boolean, val historical: Boolean, val transfers: Map<String,Pair<Long,Long>>,val cutoffActive:Boolean=false,
+        val canDelete:Boolean=false,val settlementSyncId:String?=null) {
         fun mayPay(fresh: Boolean): Boolean = fresh && !stale && !historical && !cutoffActive
+        // Stale source data does not authorize payment, but can be the reason
+        // to delete this exact unpaid saved plan. It must still be server-admitted.
+        fun mayDelete(fresh:Boolean):Boolean = fresh && canDelete && settlementSyncId!=null &&
+            !historical && !cutoffActive && !frozen && status==0L &&
+            transfers.values.all { it.first>0L && it.second==0L }
     }
     fun payment(data: Map<*,*>): Payment {
         val rows=arr(data["transfers"]); val transfers=rows.associate { raw -> val r=obj(raw); val amount=money(r["amount"]); val paid=money(r["settled_amount"]); require(paid<=amount); ident(str(r["sync_id"])) to (amount to paid) }; require(transfers.size==rows.size)
@@ -208,6 +245,12 @@ internal object DirectBusinessV115 {
         val total=sum(transfers.values.map { it.first }); val paid=sum(transfers.values.map { it.second }); require(frozen==(paid>0)); require(!stale || !frozen)
         val expected=if(paid==0L) 0L else if(paid==total) 1L else 2L; require(status==expected || (total==0L && status==1L))
         val cutoffActive=if(data.containsKey("cutoff_active"))bool(data["cutoff_active"]) else false
-        return Payment(token(str(data["settlement_token"])),status,frozen,stale,historical,transfers,cutoffActive)
+        // Old V115 servers omit can_delete. Do not infer write authority from
+        // local payment status; an explicit server capability is required.
+        val canDelete=if(data.containsKey("can_delete"))bool(data["can_delete"]) else false
+        val settlementId=data["settlement_sync_id"]?.let { ident(str(it)) }
+        val result=Payment(token(str(data["settlement_token"])),status,frozen,stale,historical,transfers,cutoffActive,canDelete,settlementId)
+        require(!canDelete || result.mayDelete(true)) { "DIRECT_CASH_DELETE_CAPABILITY_INVALID" }
+        return result
     }
 }

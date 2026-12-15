@@ -75,6 +75,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             var paymentInput by remember { mutableStateOf("") }
             var confirmSave by remember { mutableStateOf(false) }
             var confirmAll by remember { mutableStateOf(false) }
+            var deleteProof by remember { mutableStateOf<DirectBusinessV115Finance.Payment?>(null) }
             var stalePreview by remember { mutableStateOf<DirectBusinessV115.FinancePreview?>(null) }
             var historyRefresh by remember { mutableStateOf(0) }
             var ruleCenter by remember { mutableStateOf("") }
@@ -150,7 +151,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             }
             suspend fun refresh() {
                 observedDataVersion=dataVersion
-                preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;modeReady=false;confirmed=false
+                preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;deleteProof=null;modeReady=false;confirmed=false
                 val route=verifyMode()
                 suspend fun readHistoricalCache() {
                     val local=requireNotNull(db) { "本机历史记录不可用" }
@@ -169,7 +170,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 coroutine.launch {
                     try { action() }
                     catch(e:CancellationException){throw e}
-                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;target=null;confirmSave=false;confirmAll=false;error=e.message ?: "财务操作未确认，请联网核对" }
+                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;target=null;confirmSave=false;confirmAll=false;deleteProof=null;error=e.message ?: "财务操作未确认，请联网核对" }
                     finally {
                         try { pending=withContext(Dispatchers.IO){controller.hasPending(scope.copy(day=BusinessDayClock.currentDay()))} }
                         catch(e:CancellationException){throw e}
@@ -183,7 +184,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             // background job after the screen closes. Keep ordinary refresh
             // and actual finance writes independent of observation failure.
             val captureReady by rememberUpdatedState(canEdit && !editing &&
-                !confirmSave && !confirmAll && target == null && payment == null && preview?.kind == "profit" && db != null)
+                !confirmSave && !confirmAll && deleteProof==null && target == null && payment == null && preview?.kind == "profit" && db != null)
             LaunchedEffect(scope) {
                 while (true) {
                     delay(15000)
@@ -201,8 +202,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             }
             // Read-only refresh of the current data while idle; do not replace a user
             // edited percentage/amount or an explicit write preview during confirmation.
-            LaunchedEffect(scope,busy,editing,confirmSave,confirmAll,target,pending,preview?.kind,confirmed,dataVersion,current) {
-                if(!busy && !editing && !confirmSave && !confirmAll && target==null && !pending && preview?.kind!="cash" && !confirmed) {
+            LaunchedEffect(scope,busy,editing,confirmSave,confirmAll,deleteProof,target,pending,preview?.kind,confirmed,dataVersion,current) {
+                if(!busy && !editing && !confirmSave && !confirmAll && deleteProof==null && target==null && !pending && preview?.kind!="cash" && !confirmed) {
                     // A local sync generation is a refresh hint, not finance authority.
                     // Keep the existing 15s polling for remote-only updates.
                     delay(if(current && dataChanged) 500L else 15000L)
@@ -215,14 +216,14 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     CompactDateNavigator(label=null,date=day,modifier=Modifier.fillMaxWidth(),
                         chineseDisplay=true,showWeekday=true) { selected ->
                         if(selected>BusinessDayClock.currentDay()) error="不能选择未来营业日"
-                        else if(!busy && !confirmSave && !confirmAll && target==null) onWorkDateChange?.invoke(selected)
+                        else if(!busy && !confirmSave && !confirmAll && deleteProof==null && target==null) onWorkDateChange?.invoke(selected)
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                        TextButton(enabled=!busy && !confirmAll && !confirmSave && target==null,onClick={editing=false;ratioEditorOpen=false;historyRefresh++;run{refresh()}}){Text("刷新")}
+                        TextButton(enabled=!busy && !confirmAll && !confirmSave && deleteProof==null && target==null,onClick={editing=false;ratioEditorOpen=false;historyRefresh++;run{refresh()}}){Text("刷新")}
                     }
                 } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text(if(profitOnly) "利润分配 · $day" else "当日结算 · $day",style=MaterialTheme.typography.titleMedium)
-                    TextButton(enabled=!busy,onClick={editing=false;run{refresh()}}){Text("刷新")}
+                    TextButton(enabled=!busy && deleteProof==null,onClick={editing=false;run{refresh()}}){Text("刷新")}
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
@@ -452,11 +453,17 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         DirectSettlementShareLines.saved(pay,local?.let{localFen(it.settlement.purchaseCost)},
                             local?.let{localFen(it.settlement.expense)},rows)
                     }
+                    if(originalDayLayout && current && pay.value.mayDelete(true)) {
+                        OutlinedButton(enabled=canRecord,onClick={deleteProof=pay},modifier=Modifier.fillMaxWidth(),
+                            colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error)) {
+                            Text("删除未付款结算单")
+                        }
+                    }
                     if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}},modifier=Modifier.fillMaxWidth()){Text("调整利润 / 重新生成")}
                 }
                 if(originalDayLayout && current && modeReady) {
                     DirectRecentDailySettlements(cloud,session,book,scope,historyRefresh,
-                        !busy && !confirmAll && !confirmSave && target==null) { selected ->
+                        !busy && !confirmAll && !confirmSave && deleteProof==null && target==null) { selected ->
                         onWorkDateChange?.invoke(selected)
                     }
                     var showHistory by remember(scope){mutableStateOf(false)}
@@ -468,6 +475,18 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 confirmButton={TextButton(enabled=canEdit,onClick={val proof=preview!!;confirmSave=false;run{
                     requireSyncReady();withContext(Dispatchers.IO){controller.save(scope,proof,BusinessDayClock.currentDay())};latestChanged();refresh()
                 }}){Text("确认")}},dismissButton={TextButton(onClick={confirmSave=false}){Text("取消")}})
+            deleteProof?.let { proof ->
+                AlertDialog(onDismissRequest={deleteProof=null},title={Text("删除当日结算单")},text={
+                    Text("仅删除 $day 尚未付款的资金轧差方案及其转账计划，保留利润分配、营业和采购。删除后可重新生成结算单，不会退回或转移实际资金。")
+                },confirmButton={TextButton(enabled=canRecord && payment===proof && proof.value.mayDelete(true),onClick={
+                    deleteProof=null;run {
+                        requireSyncReady()
+                        withContext(Dispatchers.IO){controller.deleteCash(scope,proof,BusinessDayClock.currentDay(),true)}
+                        historyRefresh++;latestChanged();refresh()
+                    }
+                }){Text("确认删除",color=MaterialTheme.colorScheme.error)}},
+                    dismissButton={TextButton(onClick={deleteProof=null}){Text("取消")}})
+            }
             if(confirmAll && payment!=null) {
                 val proof=payment!!
                 val targets=runCatching { DirectDailyPaymentTargets.outstanding(proof.value) }.getOrNull()

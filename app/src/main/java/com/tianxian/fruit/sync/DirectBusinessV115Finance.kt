@@ -127,6 +127,13 @@ internal class DirectBusinessV115Finance(
      * Amounts are cumulative targets, not increments. A replay keeps the same UUID. */
     @Synchronized fun recordAll(current:DirectBusinessV115.Scope,proof:Payment,operatingDay:String):Map<String,Any?> =
         record(current,proof,DirectDailyPaymentTargets.outstanding(proof.value),operatingDay)
+    @Synchronized fun deleteCash(current:DirectBusinessV115.Scope,proof:Payment,operatingDay:String,confirmed:Boolean):Map<String,Any?> {
+        check(confirmed && current.day==operatingDay && current==proof.scope && payment===proof &&
+            proof.value.mayDelete(true) && !hasPending(current)) { "DIRECT_CASH_DELETE_REFRESH_REQUIRED" }
+        val command=DirectBusinessV115.cashDelete(current,proof.value)
+        invalidate()
+        return operations.submit(current,command)
+    }
     @Synchronized fun pendingKind(scope:DirectBusinessV115.Scope)=journal.load(scope)?.kind
     @Synchronized fun recordCutoff(current:DirectBusinessV115.Scope,check:DirectFundBalanceV115.CutoffCheck,operatingDay:String,confirmed:Boolean):Map<String,Any?> {
         require(confirmed && check.ready && check.scope==current && current.day==operatingDay && !hasPending(current))
