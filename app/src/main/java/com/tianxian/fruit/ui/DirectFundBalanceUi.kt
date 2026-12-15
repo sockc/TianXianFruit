@@ -124,6 +124,29 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             catch(_:Exception) { issue="资金证据读取失败或不完整，请同步后刷新；不会回退旧余额。" }
             finally { busy=false }
         }
+        // One bounded read per displayed range/sync generation. Do not add
+        // a polling task or make balance availability depend on report success.
+        var periodReport by remember(scope,start,end,request,dataVersion,result) {
+            mutableStateOf<DirectUnifiedReportV115.Report?>(null)
+        }
+        var periodBusy by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
+        var periodIssue by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
+        LaunchedEffect(scope,start,end,request,dataVersion,result,historyOnly) {
+            if(historyOnly || result==null)return@LaunchedEffect
+            periodBusy=true;periodIssue=false
+            try {
+                val report=withContext(Dispatchers.IO) {
+                    val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/unified-report",
+                        scope.body()+mapOf("start" to start,"end" to end))
+                    DirectUnifiedReportV115.parse(scope,start,end,raw)
+                }
+                check(db.ledgerId==book.id && BusinessDayClock.currentDay()==today &&
+                    cloud.session()?.let(::sharedBusinessSessionKey)==identity)
+                periodReport=report
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){periodIssue=true}
+            finally{periodBusy=false}
+        }
         val selectedPerson=selected
         var savedReport by remember(scope,start,end,request,dataVersion,selectedPerson,result) {
             mutableStateOf<DirectFinanceHistoryReport.Report?>(null)
@@ -266,6 +289,30 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         if(selected==id) Button(onClick=choose){Text(name(id),maxLines=1)}
                         else OutlinedButton(onClick=choose){Text(name(id),maxLines=1)}
                     }
+                }
+                if(selected==null) {
+                    val operating=remember(periodReport){periodReport?.let(DirectFundPeriodV115::operating)}
+                    val transfers=remember(r){runCatching{DirectFundPeriodV115.transfers(r)}.getOrNull()}
+                    Text("统计期间 $start ～ $end",style=MaterialTheme.typography.bodySmall)
+                    if(periodBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(periodIssue) Text("期间经营统计未核实，请刷新重试。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        DirectFundSummaryCard("采购金额",operating?.purchase?.let(::amount) ?: "—",Modifier.weight(1f))
+                        DirectFundSummaryCard("营业额",operating?.revenue?.let(::amount) ?: "—",Modifier.weight(1f))
+                        DirectFundSummaryCard("利润",operating?.profit?.let(::amount) ?: "—",Modifier.weight(1f))
+                    }
+                    operating?.let { o ->
+                        Text("已核实经营 ${o.covered}/${o.requested} 天 · 有经营记录 ${o.businessDays} 天"+
+                            if(o.covered<o.requested)" · 仅核实小计" else "",
+                            style=MaterialTheme.typography.labelSmall,color=if(o.covered<o.requested)MaterialTheme.colorScheme.error else Color.Gray)
+                    }
+                    DirectFundSummaryCard("已执行资金结算",transfers?.amount?.let(::amount) ?: "—",Modifier.fillMaxWidth())
+                    transfers?.let{ t ->
+                        Text("实转证据 ${t.covered}/${t.requested} 天 · 按转出侧统计一次"+
+                            if(t.covered<t.requested)" · 仅核实小计" else "",
+                            style=MaterialTheme.typography.labelSmall,color=if(t.covered<t.requested)MaterialTheme.colorScheme.error else Color.Gray)
+                    }
+                    Text("期间经营和结算分别读取；缺失日期不按零计入。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                 }
                 Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
                 Text("日期范围仅筛选明细。按服务器已接收数据计算，其他离线设备后续可能产生差额。",style=MaterialTheme.typography.bodySmall)
