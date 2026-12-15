@@ -14093,7 +14093,21 @@ private fun SettlementScreen(
                 )
 
             SettlementView.STATS ->
-                SettlementStatsContent(
+                if (financeRoute == DirectFinanceRoute.DIRECT) {
+                    var nativeHistory by remember(currentBook.id,currentBook.cloudBookId) { mutableStateOf(false) }
+                    Column(Modifier.fillMaxSize()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            if(!nativeHistory) Button(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
+                            else OutlinedButton(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
+                            if(nativeHistory) Button(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
+                            else OutlinedButton(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
+                        }
+                        if(nativeHistory) SettlementStatsContent(
+                            db=db,dataVersion=dataVersion,protectHistoricalAction=protectHistoricalAction,
+                            onChanged=onChanged,allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY
+                        ) else DirectFundBalancePanel(cloudSyncManager,currentBook,db,dataVersion,onChanged,historyOnly=true)
+                    }
+                } else SettlementStatsContent(
                     db = db,
                     dataVersion = dataVersion,
                     protectHistoricalAction = protectHistoricalAction,
