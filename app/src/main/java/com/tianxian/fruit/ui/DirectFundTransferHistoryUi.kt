@@ -48,7 +48,7 @@ internal fun DirectFundTransferHistorySection(cloud:CloudSyncManager,session:Clo
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(issue)TextButton(enabled=allowRead && !busy,onClick={retry++}){Text("累计结清历史读取失败 · 重试")}
             Text("实际转账历史 · $start ～ $end",fontWeight=FontWeight.Bold)
-            Text("仅列有效已记录金额，不含待转方案或已撤销记录；普通日结时间为最近一次确认时间。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            Text("仅列有效已记录金额，不含待转方案或已撤销记录；普通日结时间为最近一次确认时间。切换前记录依据原生账本，不代表银行流水。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
             if(history==null)Text("转账证据未核实",style=MaterialTheme.typography.bodySmall)
             else {
                 Text("日结证据 ${history.dailyCovered}/${history.requested} 天 · 累计结清证据 ${history.cutoffCovered}/${history.requested} 天",
