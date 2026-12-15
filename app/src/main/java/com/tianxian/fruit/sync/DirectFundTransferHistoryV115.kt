@@ -13,13 +13,22 @@ internal object DirectFundTransferHistoryV115 {
         if(report!=null)require(report.days.map{it.date}==funds.days.map{it.date} && report.end==funds.through)
         val byDate=report?.days.orEmpty().associateBy{it.date}
         val verified=DirectFundPeriodV115.transfers(funds).days.associateBy{it.date}
-        val names=funds.days.flatMap{it.people.orEmpty()}.associate{it.id to it.name}
+        val names=DirectFundBalanceV115.displayDays(funds).flatMap{it.people.orEmpty()}.associate{it.id to it.name}
         val rows=mutableListOf<Entry>()
         var dailyCovered=0;var cutoffCovered=0
-        for(day in funds.days) {
+        for(day in DirectFundBalanceV115.displayDays(funds)) {
             val evidence=verified[day.date] ?: continue
             val people=evidence.people.associateBy{it.id}
             if(partner !in people)continue
+            if(day.state=="LEGACY_DISPLAY") {
+                val legacy=funds.legacyDisplay?.days?.get(day.date) ?: continue
+                dailyCovered++;cutoffCovered++
+                legacy.transfers.filter{it.from==partner || it.to==partner}.forEach{t->
+                    rows.add(Entry(day.date,if(t.kind=="DAILY")"切换前原生日结" else "切换前独立结清",t.from,t.to,t.amount,
+                        t.confirmedAt,names[t.from]?:t.from,names[t.to]?:t.to))
+                }
+                continue
+            }
             val cash=byDate[day.date]?.cash
             if(cash!=null && day.state=="VERIFIED_SAVED") {
                 val paid=cash.transfers.filter{it.paid>0L}
