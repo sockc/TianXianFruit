@@ -23,7 +23,7 @@ internal object DirectFundBalanceV115 {
     data class Result(val through: String, val balances: Map<String, Long>?,
         val center: String?, val blockedDay: String?, val reason: String?,
         val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int,
-        val transferPlan: TransferPlan? = null)
+        val transferPlan: TransferPlan? = null, val openingBasis:String?=null, val effectiveDay:String?=null)
     /** Supplement display only: match saved snapshot to independently validated fund evidence.
      * Never derive a cumulative balance or finance write proof here. */
     fun savedDetail(day:Day,person:Person,report:DirectFinanceHistoryReport.Report?):DirectFinanceHistoryReport.Person? {
@@ -202,7 +202,7 @@ internal object DirectFundBalanceV115 {
             require(snapshot["can_settle"]==null || snapshot["can_settle"]==false)
             val blocked=snapshot["blocked_day"]?.let(::day);require(blocked==null || blocked<=end)
             return Result(end,null,null,blocked,str(snapshot["reason"]),days,0,defaultRules,
-                plan(raw["fund_transfer_plan"],end,scope.day,null,null))
+                plan(raw["fund_transfer_plan"],end,scope.day,null,null),effectiveDay=effective)
         }
         require(snapshot["state"]=="SERVER_SNAPSHOT_ONLY" && snapshot["can_settle"]==false &&
             snapshot["reason"]==null && snapshot["blocked_day"]==null && end>=effective)
@@ -222,6 +222,6 @@ internal object DirectFundBalanceV115 {
         require(guarded.distinct().size==guarded.size &&
             guarded.filter{it>=start}.toSet()==days.filter{it.state=="GUARDED_HISTORY_AS_OF"}.map{it.date}.toSet())
         return Result(end,balances,center,null,null,days,guarded.size,defaultRules,
-            plan(raw["fund_transfer_plan"],end,scope.day,balances,center))
+            plan(raw["fund_transfer_plan"],end,scope.day,balances,center),proof(snapshot["opening_basis"]),effective)
     }
 }
