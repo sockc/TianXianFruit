@@ -64,6 +64,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             var partners by remember { mutableStateOf(emptyList<DirectBusinessV115Finance.Partner>()) }
             var inputs by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
             var editing by remember { mutableStateOf(false) }
+            var ratioEditorOpen by remember { mutableStateOf(false) }
             var confirmed by remember { mutableStateOf(false) }
             var currentDay by remember { mutableStateOf(BusinessDayClock.currentDay()) }
             var target by remember { mutableStateOf<DirectBusinessV115Finance.Transfer?>(null) }
@@ -187,7 +188,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         else if(!busy && !confirmSave && target==null) onWorkDateChange?.invoke(selected)
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                        TextButton(enabled=!busy,onClick={editing=false;run{refresh()}}){Text("刷新")}
+                        TextButton(enabled=!busy,onClick={editing=false;ratioEditorOpen=false;run{refresh()}}){Text("刷新")}
                     }
                 } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text(if(profitOnly) "利润分配 · $day" else "当日结算 · $day",style=MaterialTheme.typography.titleMedium)
@@ -222,9 +223,15 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     }
                     if(v.unresolved.isNotEmpty()) Text("存在未明确收款归属，不能生成资金结算。",color=MaterialTheme.colorScheme.error)
                     if(p.kind=="profit") {
+                        val showRatioEditor=ratioEditorOpen || inputs.values.any { it.isBlank() }
                         if(originalDayLayout) {
-                            Text(if(v.profit<0) "当日亏损分担" else "当日利润分担",
-                                style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text(if(v.profit<0) "当日亏损分担" else "当日利润分担",
+                                    style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                                if(!showRatioEditor) TextButton(enabled=canEdit,onClick={ratioEditorOpen=true;editing=true;confirmed=false}) {
+                                    Text("调整比例")
+                                }
+                            }
                             Text("金额按服务器当前预览显示，未确认保存不会改变已保存分配。",
                                 style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                         }
@@ -235,13 +242,15 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                         horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                         Column(Modifier.weight(1f)) {
                                             Text(partner.name,fontWeight=FontWeight.Bold)
-                                            v.shares[partner.id]?.takeIf { !editing }?.let {
-                                                Text(dailySigned(it),fontWeight=FontWeight.Bold,
-                                                    color=if(it<0) MaterialTheme.colorScheme.error else DirectSettlementGreen)
-                                            } ?: Text("待重新预览",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                                            if(!showRatioEditor) Text(inputs[partner.id].orEmpty()+"%",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                                         }
-                                        OutlinedTextField(value=inputs[partner.id].orEmpty(),onValueChange={if(canEdit){inputs=inputs+(partner.id to it);editing=true}},
+                                        if(showRatioEditor) OutlinedTextField(value=inputs[partner.id].orEmpty(),onValueChange={if(canEdit){inputs=inputs+(partner.id to it);editing=true;confirmed=false}},
                                             label={Text("比例 %")},singleLine=true,enabled=canEdit,modifier=Modifier.weight(0.8f))
+                                        else {
+                                            val share=v.shares[partner.id]?.takeIf { !editing }
+                                            Text(share?.let(::dailySigned) ?: "待预览",fontWeight=FontWeight.Bold,
+                                                color=if(share==null) Color.Gray else if(share<0) MaterialTheme.colorScheme.error else DirectSettlementGreen)
+                                        }
                                     }
                                 }
                             } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -279,7 +288,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 }
                             },modifier=Modifier.fillMaxWidth()){Text("保存百分比规则")}
                         }
-                        Button(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
+                        Button(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
                         Button(enabled=canEdit && !editing && confirmed && v.ratios.isNotEmpty() && v.profit!=0L,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text("保存当日分配")}
                         if(!profitOnly) {
                             if(originalDayLayout) {
@@ -288,7 +297,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 DirectSettlementCheckCard(v.purchase,v.revenue,v.expense,v.shares.values.fold(0L,Math::addExact),
                                     "预览利润/亏损分担")
                             }
-                            Button(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){
+                            Button(enabled=canEdit && v.unresolved.isEmpty(),onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){
                                 Text(if(originalDayLayout) "生成当日资金轧差方案" else "预览资金结算")
                             }
                         }
@@ -337,7 +346,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 }
                                 val paid=related.fold(0L){n,t->Math.addExact(n,t.paid)}
                                 DirectSettlementPartnerAmountsCard(row.partnerName,localFen(row.purchasePaid),localFen(row.expensePaid),
-                                    localFen(row.revenueReceived),localFen(row.profitShare),balance,paid)
+                                    localFen(row.revenueReceived),localFen(row.profitShare),balance,paid,
+                                    if(pay.value.cutoffActive) "原轧差余额；累计结清覆盖后的余额请查看资金余额。" else null)
                             }
                         }
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -383,7 +393,10 @@ private data class DirectLegacyFinanceSnapshot(val bundle:CashSettlementBundle?,
 
 private val DirectSettlementGreen=Color(0xFF13A868)
 private val DirectSettlementSoftGreen=Color(0xFFE9F8F0)
-private fun dailyMoney(fen:Long):String = "¥"+java.math.BigDecimal.valueOf(fen,2).stripTrailingZeros().toPlainString()
+private fun dailyMoney(fen:Long):String {
+    val value=java.math.BigDecimal.valueOf(fen,2)
+    return "¥"+(if(fen%100L==0L)value.stripTrailingZeros() else value).toPlainString()
+}
 private fun dailySigned(fen:Long):String = when {
     fen>0 -> "+"+dailyMoney(fen)
     fen<0 -> "-"+dailyMoney(Math.negateExact(fen))
@@ -471,7 +484,7 @@ private fun DirectSettlementStoredAllocations(rows:List<ProfitDistributionRecord
 
 @Composable
 private fun DirectSettlementPartnerAmountsCard(name:String,purchase:Long,expense:Long,revenue:Long,
-    share:Long,balance:Long,paid:Long?) {
+    share:Long,balance:Long,paid:Long?,statusNote:String?=null) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
             Row {
@@ -482,7 +495,8 @@ private fun DirectSettlementPartnerAmountsCard(name:String,purchase:Long,expense
             Text("采购垫付 +${dailyMoney(purchase)} · 费用 +${dailyMoney(expense)} · "+
                 (if(share<0) "亏损 -${dailyMoney(Math.negateExact(share))}" else "利润 +${dailyMoney(share)}")+
                 " · 已收 -${dailyMoney(revenue)}",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
-            if(paid==null) Text("服务器预览，尚未生成结算单。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            if(statusNote!=null) Text(statusNote,style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            else if(paid==null) Text("服务器预览，尚未生成结算单。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
             else if(balance!=0L) {
                 val need=if(balance<0)Math.negateExact(balance) else balance
                 val remaining=(need-paid).coerceAtLeast(0L)
@@ -502,8 +516,10 @@ private fun DirectSettlementTransferCard(t:DirectBusinessV115Finance.Transfer,sa
     Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=DirectSettlementSoftGreen)) {
         Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text("${t.fromName}  →  ${t.toName}",fontWeight=FontWeight.Bold)
-                Text(dailyMoney(t.amount),fontWeight=FontWeight.Bold,color=DirectSettlementGreen)
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("${t.fromName}  →  ${t.toName}",fontWeight=FontWeight.Bold)
+                    Text(dailyMoney(t.amount),fontWeight=FontWeight.Bold,color=DirectSettlementGreen)
+                }
                 Text(if(!saved) "待生成结算单" else if(t.paid==t.amount) "已结清" else if(t.paid>0)
                     "已结 ${dailyMoney(t.paid)} · 剩 ${dailyMoney(t.amount-t.paid)}" else "未结算",
                     style=MaterialTheme.typography.labelSmall,color=Color.Gray)
