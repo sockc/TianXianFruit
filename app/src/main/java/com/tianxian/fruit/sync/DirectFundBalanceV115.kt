@@ -12,8 +12,10 @@ internal object DirectFundBalanceV115 {
     data class Person(val id: String, val name: String, val residual: Long,
         val dailySent: Long, val dailyReceived: Long, val standaloneSent: Long,
         val standaloneReceived: Long, val cleared: Boolean, val savedBalance: Long? = null)
+    data class Operating(val purchase:Long,val expense:Long,val revenue:Long,val profit:Long,
+        val opening:Long,val closing:Long,val ownRevenue:Long,val sharedRevenue:Long)
     data class Day(val date: String, val state: String, val people: List<Person>?,
-        val ratioSource: String?)
+        val ratioSource: String?,val operating:Operating?=null)
     data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
     data class TransferPlan(val transfers: List<Transfer>, val total: Long)
     data class Result(val through: String, val balances: Map<String, Long>?,
@@ -30,6 +32,32 @@ internal object DirectFundBalanceV115 {
             it.balance==person.savedBalance && it.sent==person.dailySent && it.received==person.dailyReceived &&
                 (if(row.status==1L) 0L else it.remaining)==person.residual
         }
+    }
+    // Guarded archive/current raw evidence retains these fields. Older
+    // responses and ordinary saved/current-cash rows may not supply them.
+    private fun operating(row:Map<*,*>,state:String):Operating? {
+        if(state !in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF"))return null
+        val fields=listOf("purchase","expense","revenue","profit","opening","closing","own_revenue","shared_revenue")
+        if(fields.none{row.containsKey(it)})return null
+        require(fields.all{row.containsKey(it)})
+        val v=Operating(nonneg(row["purchase"]),nonneg(row["expense"]),nonneg(row["revenue"]),num(row["profit"]),
+            nonneg(row["opening"]),nonneg(row["closing"]),nonneg(row["own_revenue"]),nonneg(row["shared_revenue"]))
+        fun sum(values:Iterable<Long>)=values.fold(0L,Math::addExact)
+        require(sum(listOf(v.ownRevenue,v.sharedRevenue))==v.revenue &&
+            sum(listOf(v.revenue,v.closing,-v.opening,-v.purchase,-v.expense))==v.profit)
+        val people=arr(row["people"]).map(::obj)
+        require(people.isNotEmpty())
+        for(p in people) {
+            val buy=nonneg(p["purchase_paid"]);val expense=nonneg(p["expense_paid"])
+            val revenue=nonneg(p["revenue_received"]);val share=num(p["profit_share"])
+            require(sum(listOf(buy,expense,share))==num(p["should_keep"]) &&
+                Math.subtractExact(num(p["should_keep"]),revenue)==num(p["raw_balance"]))
+        }
+        for((field,total) in listOf("purchase_paid" to v.purchase,"expense_paid" to v.expense,
+            "revenue_received" to v.revenue,"profit_share" to v.profit))
+            require(sum(people.map{num(it[field])})==total)
+        require(sum(people.map{num(it["raw_balance"])})==Math.subtractExact(v.closing,v.opening))
+        return v
     }
     private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
     private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
@@ -150,7 +178,7 @@ internal object DirectFundBalanceV115 {
                 require(clear==(saved!=null && saved!=0L && (full || ((sent>0L || received>0L) && residual==0L))))
                 Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff,saved)
             }.also { require(it.map { p->p.id }.distinct().size==it.size) }
-            Day(d,state,people,ratio)
+            Day(d,state,people,ratio,operating(r,state))
         }
         val snapshot=obj(raw["server_fund_snapshot"]);require(snapshot["through"]==end)
         val opening=obj(raw["legacy_opening"])
