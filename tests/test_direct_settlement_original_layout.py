@@ -103,3 +103,13 @@ class DirectFundPeriodContract(unittest.TestCase):
         self.assertIn("dailyOut!=dailyIn || standaloneOut!=standaloneIn",P)
         for token in ("db.","controller.","getDailySummary(","getFundPeriodSummary("):
             self.assertNotIn(token,P)
+
+class DirectFundPersonalPeriodContract(unittest.TestCase):
+    def test_personal_period_and_center_are_read_only(self):
+        for token in ("DirectFundPeriodV115.personal(r,periodReport,focusId)", "期间个人采购", "期间营业收款",
+                      "期间实际转出", "期间实际转入", "当前待收合伙人", "当前待付合伙人", "全部历史累计待补证据"):
+            self.assertIn(token,F)
+        P=(B/"sync/DirectFundPeriodV115.kt").read_text()
+        for token in ("row.balance!=person.savedBalance", "sent!=person.dailySent", "received!=person.dailyReceived",
+                      "day.personalOperating?.singleOrNull", "rows.takeIf{it.isNotEmpty()}", "balances.filterKeys{it!=center}"):
+            self.assertIn(token,P)
