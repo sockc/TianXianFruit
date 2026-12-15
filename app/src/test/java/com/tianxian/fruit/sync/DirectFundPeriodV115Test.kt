@@ -29,11 +29,25 @@ class DirectFundPeriodV115Test {
         val d=DirectUnifiedReportV115.Day("2026-12-14","COMMITTED_CASH",totals,emptyList(),null,null)
         val missing=DirectUnifiedReportV115.Day("2026-12-13","PRE_CUTOVER",null,emptyList(),null,null)
         val report=DirectUnifiedReportV115.Report(missing.date,d.date,listOf(missing,d),totals,emptyList(),emptyList(),1,0,0)
-        val s=DirectFundPeriodV115.operating(report)
+        val funds=result(listOf(day(missing.date,null,"PRE_CUTOVER"),day(d.date,listOf(person("1")))))
+        val s=DirectFundPeriodV115.operating(funds,report)
         assertEquals(1,s.covered);assertEquals(2,s.requested);assertEquals(1000L,s.revenue)
         assertEquals(400L,s.purchase);assertEquals(600L,s.profit)
         val none=report.copy(end=missing.date,days=listOf(missing),operatingCount=0,
             totals=DirectUnifiedReportV115.fields.associateWith{0L})
-        assertNull(DirectFundPeriodV115.operating(none).revenue)
+        assertNull(DirectFundPeriodV115.operating(result(listOf(day(missing.date,null,"PRE_CUTOVER"))),none).revenue)
+    }
+    @Test fun guardedArchiveFillsMissingReportDayWithoutDoubleCounting() {
+        val o=DirectFundBalanceV115.Operating(400,0,1000,600,0,0,700,300)
+        val archived=day("2026-12-14",listOf(person("1")),"GUARDED_HISTORY_AS_OF").copy(operating=o)
+        val funds=result(listOf(archived))
+        val fallback=DirectFundPeriodV115.operating(funds,null)
+        assertEquals(1,fallback.archiveDays);assertEquals(1000L,fallback.revenue)
+        val totals=DirectUnifiedReportV115.fields.associateWith{key->when(key){"revenue","own_revenue"->1100L;"purchase"->400L;"profit"->700L;else->0L}}
+        val d=DirectUnifiedReportV115.Day(archived.date,"COMMITTED_PROFIT",totals,emptyList(),null,null)
+        val report=DirectUnifiedReportV115.Report(d.date,d.date,listOf(d),totals,emptyList(),emptyList(),1,0,0)
+        val combined=DirectFundPeriodV115.operating(funds,report)
+        assertEquals(0,combined.archiveDays);assertEquals(1100L,combined.revenue)
+        assertEquals(1,combined.covered)
     }
 }
