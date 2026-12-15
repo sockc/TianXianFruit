@@ -123,6 +123,10 @@ internal class DirectBusinessV115Finance(
         invalidate()
         return operations.submit(current,command)
     }
+    /** Complete only the outstanding transfers in ONE existing payment transaction.
+     * Amounts are cumulative targets, not increments. A replay keeps the same UUID. */
+    @Synchronized fun recordAll(current:DirectBusinessV115.Scope,proof:Payment,operatingDay:String):Map<String,Any?> =
+        record(current,proof,DirectDailyPaymentTargets.outstanding(proof.value),operatingDay)
     @Synchronized fun pendingKind(scope:DirectBusinessV115.Scope)=journal.load(scope)?.kind
     @Synchronized fun recordCutoff(current:DirectBusinessV115.Scope,check:DirectFundBalanceV115.CutoffCheck,operatingDay:String,confirmed:Boolean):Map<String,Any?> {
         require(confirmed && check.ready && check.scope==current && current.day==operatingDay && !hasPending(current))
