@@ -146,4 +146,37 @@ class DirectFundBalanceV115Test {
             assertNull(result.displayHistory);assertEquals(balances,result.balances)
         }
     }
+    @Test fun legacyOptionalHistoryReadOnlyAndExactTransferCoverage() {
+        val d="2026-12-12"
+        val balance=mapOf("1" to 100L,"2" to -100L)
+        fun person(id:String,sent:Long,received:Long,rev:Long,profit:Long,net:Long)=mapOf(
+            "partner_id" to id,"name" to id,"residual" to net+sent-received,
+            "daily_sent" to sent,"daily_received" to received,"standalone_sent" to 0L,"standalone_received" to 0L,
+            "cleared" to false,"saved_balance" to net,
+            "operating" to mapOf("purchase_paid" to 0L,"expense_paid" to 0L,"revenue_received" to rev,"profit_share" to profit,"balance" to net))
+        val legacyRow=mapOf("day" to d,"balances" to balance,
+            "people" to listOf(person("1",0,20,0,120,120),person("2",20,0,120,0,-120)),
+            "operating" to mapOf("purchase" to 0L,"expense" to 0L,"revenue" to 120L,"profit" to 120L),
+            "transfers" to listOf(mapOf("id" to "10","kind" to "DAILY","from_partner_id" to "2","to_partner_id" to "1","amount" to 20L,"confirmed_at" to null)))
+        val legacy=mapOf("start" to d,"end" to d,"through" to d,"opening_basis" to basis,
+            "center_partner_id" to "2","first_activity" to d,"can_settle" to false,"days" to listOf(legacyRow))
+        val raw=fixture()+mapOf("start" to d,"end" to d,
+            "days" to listOf(mapOf("day" to d,"state" to "PRE_CUTOVER","people" to null)),
+            "server_fund_snapshot" to mapOf("state" to "BLOCKED","through" to d,"reason" to "FUND_BEFORE_CUTOVER",
+                "blocked_day" to d,"balances" to null,"center_partner_id" to null),"display_legacy_history" to legacy)
+        fun read(v:Map<*,*>)=DirectFundBalanceV115.parse(scope,d,d,v)
+        val result=read(raw)
+        assertNull(result.balances);assertNull(result.transferPlan)
+        assertEquals("PRE_CUTOVER",result.days.single().state)
+        assertEquals("LEGACY_DISPLAY",DirectFundBalanceV115.displayDays(result).single().state)
+        assertEquals(100L,DirectFundAsOfV115.sameSnapshot(result,d)?.balances?.get("1"))
+        assertEquals(120L,DirectFundPeriodV115.operating(result,null).revenue)
+        assertEquals(20L,DirectFundPeriodV115.transfers(result).amount)
+        assertEquals(20L,DirectFundTransferHistoryV115.build(result,null,null,"1").entries.single().amount)
+        val bad=legacy+("days" to listOf(legacyRow+("transfers" to emptyList<Any>())))
+        val invalid=read(raw+("display_legacy_history" to bad))
+        assertNull(invalid.legacyDisplay);assertNull(invalid.balances)
+        assertNull(DirectFundPeriodV115.operating(invalid,null).revenue)
+        assertNull(read(raw+("display_legacy_history" to (legacy+("can_settle" to true)))).legacyDisplay)
+    }
 }
