@@ -549,6 +549,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     Text("经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                     Text("选择合伙人查看每日差额及实际转账。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                 } else {
+                    DirectFundTransferHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
+                        r,periodReport,requireNotNull(selected),!busy && !writing && cutoffFocus==null)
                     Text("${name(requireNotNull(selected))} · 经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                     r.days.asReversed().forEach { d->
                         val label=when(d.state) {
