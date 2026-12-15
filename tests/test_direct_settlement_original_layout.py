@@ -39,7 +39,7 @@ class OriginalFundBalanceLayoutContract(unittest.TestCase):
             self.assertIn(token,F)
 
     def test_direct_fund_date_and_partner_navigation(self):
-        for token in ("mutableStateOf(7L)", "CompactDateNavigator(label=null,date=end", "date<=today", "in 0L..30L", "Text(\"总览\")", "if(selected?.let{it !in available}==true) selected=null",):
+        for token in ("mutableStateOf(DirectFundDateRange.Filter.LAST_7)", "CompactDateNavigator(label=null,date=end", "date<=today", "in 0L..30L", "Text(\"总览\")", "if(selected?.let{it !in available}==true) selected=null",):
             self.assertIn(token,F)
 
     def test_direct_fund_missing_daily_evidence_is_not_zero(self):
@@ -130,3 +130,20 @@ class DirectFundAsOfContract(unittest.TestCase):
         for token in ("DirectFundAsOfV115.sameSnapshot(r,d.date)","未结时间范围","涉及营业日","最近归零/核对断点",
                       "累计已执行转账","累计代收合伙人","累计代付合伙人"):
             self.assertIn(token,F)
+
+class DirectFundRangeAndTransfersContract(unittest.TestCase):
+    def test_long_filters_only_load_bounded_page(self):
+        R=(B/"sync/DirectFundDateRange.kt").read_text()
+        for token in ("ALL", "TODAY", "YESTERDAY", "LAST_90", "THIS_MONTH", "LAST_MONTH", "CUSTOM", "minusDays(30)"):
+            self.assertIn(token,R)
+        for token in ("DirectFundDateRange.previous(filterRange,currentPage)", "DirectFundDateRange.next(filterRange,currentPage)", "期间统计、日期明细及分享只对应当前页"):
+            self.assertIn(token,F)
+    def test_actual_history_is_read_only_and_matches_evidence(self):
+        H=(B/"sync/DirectFundTransferHistoryV115.kt").read_text()
+        U=(B/"ui/DirectFundTransferHistoryUi.kt").read_text()
+        self.assertIn("DirectFundTransferHistorySection(",F)
+        for token in ("it.paid>0L", "!it.undone", "==p.dailySent", "==p.dailyReceived", "==p.standaloneSent", "==p.standaloneReceived"):
+            self.assertIn(token,H)
+        self.assertIn("/finance/cutoff/history",U)
+        self.assertIn("确认时间",U)
+        self.assertNotIn("controller.",U)
