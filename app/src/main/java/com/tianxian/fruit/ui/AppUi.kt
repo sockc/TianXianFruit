@@ -14029,32 +14029,11 @@ private fun SettlementScreen(
         DirectFinanceModeUnavailable()
         return
     }
-    if (financeRoute == DirectFinanceRoute.DIRECT) {
-        key(currentBook.id, currentBook.cloudBookId) {
-            var fundView by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!fundView) Button(onClick = { fundView = false }, modifier = Modifier.weight(1f)) { Text("当日结算") }
-                    else OutlinedButton(onClick = { fundView = false }, modifier = Modifier.weight(1f)) { Text("当日结算") }
-                    if (fundView) Button(onClick = { fundView = true }, modifier = Modifier.weight(1f)) { Text("资金余额") }
-                    else OutlinedButton(onClick = { fundView = true }, modifier = Modifier.weight(1f)) { Text("资金余额") }
-                }
-                if (fundView) {
-                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged)
-                } else {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { onWorkDateChange(LocalDate.parse(workDate).minusDays(1).toString()) }) { Text("‹") }
-                        TextButton(onClick = { onWorkDateChange(BusinessDayClock.currentDay()) }) { Text(workDate) }
-                        TextButton(enabled = workDate < BusinessDayClock.currentDay(), onClick = { onWorkDateChange(LocalDate.parse(workDate).plusDays(1).toString()) }) { Text("›") }
-                    }
-                    DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,workDate,false,onChanged,db=db)
-                }
-            }
-        }
-        return
+    // Both modes use the established settlement navigation. Only data and
+    // write authority differ. A DIRECT route must never mount legacy writers.
+    var view by remember(currentBook.id, currentBook.cloudBookId, financeRoute) {
+        mutableStateOf(SettlementView.DAY)
     }
-    var view by remember { mutableStateOf(SettlementView.DAY) }
 
     // Avoid a full history scan on the daily settlement screen.
     // Fund balances load only when the balance tab is opened.
@@ -14089,7 +14068,12 @@ private fun SettlementScreen(
 
         when (view) {
             SettlementView.DAY ->
-                SettlementDayContent(
+                if (financeRoute == DirectFinanceRoute.DIRECT) {
+                    DirectBusinessV115FinancePanel(
+                        cloudSyncManager, currentBook, workDate, false, onChanged,
+                        db = db, onWorkDateChange = onWorkDateChange
+                    )
+                } else SettlementDayContent(
                     db = db,
                     dataVersion = dataVersion,
                     workDate = workDate,
@@ -14100,7 +14084,9 @@ private fun SettlementScreen(
                 )
 
             SettlementView.BATCH ->
-                SettlementBatchContent(
+                if (financeRoute == DirectFinanceRoute.DIRECT) {
+                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged)
+                } else SettlementBatchContent(
                     db = db,
                     dataVersion = dataVersion,
                     onChanged = onChanged
@@ -14111,10 +14097,32 @@ private fun SettlementScreen(
                     db = db,
                     dataVersion = dataVersion,
                     protectHistoricalAction = protectHistoricalAction,
-                    onChanged = onChanged
+                    onChanged = onChanged,
+                    allowLegacyUndo = financeRoute == DirectFinanceRoute.LEGACY
                 )
         }
     }
+}
+
+// Shared visual primitives from the original settlement page. They do not
+// read a ledger or provide any finance write authority.
+@Composable
+internal fun DirectSettlementPageHeader() {
+    PageHeader("当日结算", "先确认当日利润 / 亏损分担，再按资金中心执行实际转账")
+}
+
+@Composable
+internal fun DirectSettlementSummaryCards(revenue: String, purchase: String, profit: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MiniSummaryCard("营业额", revenue, Modifier.weight(1f), SoftGreen)
+        MiniSummaryCard("进货", purchase, Modifier.weight(1f), SoftPurple)
+        MiniSummaryCard("利润", profit, Modifier.weight(1f), SoftOrange)
+    }
+}
+
+@Composable
+internal fun DirectSettlementSummaryRow(label: String, value: String, bold: Boolean = false) {
+    SummaryRow(label, value, bold)
 }
 
 private fun buildDailySettlementShareLines(
@@ -16239,7 +16247,8 @@ private fun SettlementStatsContent(
     db: AppDatabase,
     dataVersion: Int,
     protectHistoricalAction: (String, String, () -> Unit) -> Unit,
-    onChanged: () -> Unit
+    onChanged: () -> Unit,
+    allowLegacyUndo: Boolean = true
 ) {
     var filter by remember {
         mutableStateOf(HistoryTimeFilter.THIS_MONTH)
@@ -16251,7 +16260,7 @@ private fun SettlementStatsContent(
     var customEnd by remember {
         mutableStateOf(today.toString())
     }
-    var undoCutoffKey by remember {
+    var undoCutoffKey by remember(db, allowLegacyUndo) {
         mutableStateOf<String?>(null)
     }
 
@@ -16302,7 +16311,8 @@ private fun SettlementStatsContent(
         item {
             PageHeader(
                 "结算记录",
-                "记录最少转账方案和“结清截至今日”的实际资金转账"
+                if (allowLegacyUndo) "记录最少转账方案和“结清截至今日”的实际资金转账"
+                else "本机已同步的结算记录 · 只读；新版结清撤销请到资金余额核对"
             )
         }
 
@@ -16544,6 +16554,7 @@ private fun SettlementStatsContent(
                     }
 
                     if (
+                        allowLegacyUndo &&
                         record.kind in setOf("CUTOFF", "CUTOFF_CENTER") &&
                         record.status != 3
                     ) {
@@ -16561,7 +16572,7 @@ private fun SettlementStatsContent(
         }
     }
 
-    undoCutoffKey?.let { batchKey ->
+    undoCutoffKey?.takeIf { allowLegacyUndo }?.let { batchKey ->
         ConfirmActionDialog(
             title = "撤销本次结清",
             text =
@@ -16575,7 +16586,7 @@ private fun SettlementStatsContent(
                 "",
                 "撤销结清已结算资金记录"
             ) {
-                val ok = db.undoCutoffSettlement(batchKey)
+                val ok = allowLegacyUndo && db.undoCutoffSettlement(batchKey)
                 undoCutoffKey = null
                 if (ok) {
                     onChanged()
