@@ -24,7 +24,7 @@ import java.time.temporal.ChronoUnit
 /** Read-only server snapshot. The native balance screen and its writers are
  * deliberately not mounted in DIRECT mode. */
 @Composable
-internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit) {
+internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit, historyOnly:Boolean=false) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -34,7 +34,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
     LaunchedEffect(identity,book.id) {
         while(true) { kotlinx.coroutines.delay(1000);today=BusinessDayClock.currentDay() }
     }
-    key(identity,book.id,book.cloudBookId,today) {
+    key(identity,book.id,book.cloudBookId,today,historyOnly) {
         val scope=remember { DirectBusinessV115.Scope(identity,book.cloudBookId,today,cloud.sharedBusinessResetDeviceId(session)) }
         var start by remember { mutableStateOf(LocalDate.parse(today).minusDays(6).toString()) }
         var end by remember { mutableStateOf(today) }
@@ -104,6 +104,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         }
         LaunchedEffect(scope,start,end,request,dataVersion) {
             result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;busy=true;issue=""
+            if(historyOnly) { busy=false;return@LaunchedEffect }
             try {
                 val a=LocalDate.parse(start);val b=LocalDate.parse(end)
                 require(a.toString()==start && b.toString()==end && end<=today &&
@@ -172,7 +173,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=6.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("资金余额",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+            Text(if(historyOnly)"结算记录" else "资金余额",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
             val period=if(custom) "自定义" else "近${periodDays}天"
             var periodMenu by remember { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
@@ -236,6 +237,21 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 } else if(!pendingUnknown)Text("请在原当日结算页面核对。",style=MaterialTheme.typography.labelSmall)
             }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
+            if(historyOnly) {
+                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
+                    !busy && !writing && !pendingUnknown && pendingKind==null,initiallyOpen=true) { checked ->
+                    perform {
+                        requireLocalReady()
+                        withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
+                    }
+                }
+                HorizontalDivider()
+                Text("已保存当日结算快照",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                Text("独立查询已保存的历史日结，不与累计结清记录重复加总。",style=MaterialTheme.typography.bodySmall)
+                key(scope,request,dataVersion) {
+                    DirectFinanceHistoryReportSection(cloud,session,book,scope)
+                }
+            }
             result?.let { r ->
                 fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
                 val latestNames=r.days.flatMap{it.people.orEmpty()}.associate{it.id to it.name}
