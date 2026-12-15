@@ -21,7 +21,7 @@ internal object DirectFundAsOfV115 {
     }
     fun endpoint(reference:DirectFundBalanceV115.Result)=Point(reference.through,reference.balances,reference.reason)
     fun sameSnapshot(reference:DirectFundBalanceV115.Result,date:String):Point? =
-        reference.displayHistory?.days?.get(date)?.let{Point(date,it,null)}
+        (reference.displayHistory?.days?.get(date) ?: reference.legacyDisplay?.days?.get(date)?.balances)?.let{Point(date,it,null)}
     /** Only the latest explicitly observed zero in the loaded dates. It is
      * NOT the latest checkpoint in the entire ledger. */
     fun observedZero(points:Collection<Point>,id:String):String? =
