@@ -14069,9 +14069,19 @@ private fun SettlementScreen(
         when (view) {
             SettlementView.DAY ->
                 if (financeRoute == DirectFinanceRoute.DIRECT) {
+                    // The shared workDate can be a natural-day purchase date.
+                    // Only clamp the DIRECT settlement view, never the purchase
+                    // date or an already selected historical day. Keep the
+                    // mounted day stable across 05:00 while a proof is open.
+                    var directWorkDate by remember(currentBook.id, workDate) {
+                        mutableStateOf(BusinessDayClock.settlementDate(workDate))
+                    }
                     DirectBusinessV115FinancePanel(
-                        cloudSyncManager, currentBook, workDate, false, onChanged,
-                        db = db, onWorkDateChange = onWorkDateChange, dataVersion = dataVersion
+                        cloudSyncManager, currentBook, directWorkDate, false, onChanged,
+                        db = db, onWorkDateChange = { selected ->
+                            directWorkDate = selected
+                            onWorkDateChange(selected)
+                        }, dataVersion = dataVersion
                     )
                 } else SettlementDayContent(
                     db = db,
