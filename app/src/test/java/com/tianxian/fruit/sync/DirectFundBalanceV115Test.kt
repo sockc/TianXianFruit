@@ -110,4 +110,21 @@ class DirectFundBalanceV115Test {
             DirectSettlementShareLines.fund(result.copy(balances=null),"2026-12-15",emptyMap(),null)
         }
     }
+    @Test fun optionalRawOperatingAmountsMustMatchExactPartnerEvidence() {
+        val raw=fixture()
+        val day=(raw["days"] as List<*>).single() as Map<*,*>
+        val person=(day["people"] as List<*>).single() as Map<*,*>
+        val fullPerson=person+mapOf("purchase_paid" to 2L,"expense_paid" to 0L,
+            "revenue_received" to 7L,"profit_share" to 10L,"should_keep" to 12L)
+        val full=day+mapOf("people" to listOf(fullPerson),"purchase" to 2L,"expense" to 0L,
+            "revenue" to 7L,"profit" to 10L,"opening" to 0L,"closing" to 5L,
+            "own_revenue" to 7L,"shared_revenue" to 0L)
+        val parsed=parse(raw+("days" to listOf(full)))
+        assertEquals(7L,parsed.days.single().operating?.revenue)
+        val invalid=parse(raw+("days" to listOf(full+("purchase" to 3L))))
+        assertNull(invalid.days.single().operating)
+        // Optional statistics must never replace or block verified balances.
+        assertEquals(parsed.balances,invalid.balances)
+        assertEquals(parsed.days.single().people,invalid.days.single().people)
+    }
 }
