@@ -36,10 +36,10 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
     }
     key(identity,book.id,book.cloudBookId,today,historyOnly) {
         val scope=remember { DirectBusinessV115.Scope(identity,book.cloudBookId,today,cloud.sharedBusinessResetDeviceId(session)) }
-        var start by remember { mutableStateOf(LocalDate.parse(today).minusDays(6).toString()) }
+        var start by remember { mutableStateOf(if(historyOnly)LocalDate.parse(today).withDayOfMonth(1).toString() else LocalDate.parse(today).minusDays(6).toString()) }
         var end by remember { mutableStateOf(today) }
         var custom by remember { mutableStateOf(false) }
-        var dateFilter by remember { mutableStateOf(DirectFundDateRange.Filter.LAST_7) }
+        var dateFilter by remember { mutableStateOf(if(historyOnly)DirectFundDateRange.Filter.THIS_MONTH else DirectFundDateRange.Filter.LAST_7) }
         var filterRange by remember { mutableStateOf(DirectFundDateRange.Range(start,end)) }
         var knownEffective by remember { mutableStateOf<String?>(null) }
         var knownFirstActivity by remember { mutableStateOf<String?>(null) }
@@ -278,7 +278,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             val currentPage=DirectFundDateRange.Range(start,end)
             if(filterRange.days>31) {
                 Text("筛选范围 ${filterRange.start} ～ ${filterRange.end}",style=MaterialTheme.typography.labelMedium)
-                Text("长周期每页最多31天。期间统计、日期明细及分享只对应当前页，累计余额截至当前页末。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                Text(if(historyOnly)"每页最多31天；结算记录小计与当前页一致。" else "长周期每页最多31天。期间统计、日期明细及分享只对应当前页，累计余额截至当前页末。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                 val prev=DirectFundDateRange.previous(filterRange,currentPage)
                 val next=DirectFundDateRange.next(filterRange,currentPage)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -319,18 +319,12 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             if(historyOnly) {
-                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
-                    !busy && !writing && !pendingUnknown && pendingKind==null,initiallyOpen=true) { checked ->
+                DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,
+                    !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it}) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
-                }
-                HorizontalDivider()
-                Text("已保存当日结算快照",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                Text("独立查询已保存的历史日结，不与累计结清记录重复加总。",style=MaterialTheme.typography.bodySmall)
-                key(scope,request,dataVersion) {
-                    DirectFinanceHistoryReportSection(cloud,session,book,scope)
                 }
             }
             result?.let { r ->

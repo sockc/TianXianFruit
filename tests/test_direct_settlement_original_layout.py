@@ -39,7 +39,7 @@ class OriginalFundBalanceLayoutContract(unittest.TestCase):
             self.assertIn(token,F)
 
     def test_direct_fund_date_and_partner_navigation(self):
-        for token in ("mutableStateOf(DirectFundDateRange.Filter.LAST_7)", "CompactDateNavigator(label=null,date=end", "date<=today", "in 0L..30L", "Text(\"总览\")", "if(selected?.let{it !in available}==true) selected=null",):
+        for token in ("mutableStateOf(if(historyOnly)DirectFundDateRange.Filter.THIS_MONTH else DirectFundDateRange.Filter.LAST_7)", "CompactDateNavigator(label=null,date=end", "date<=today", "in 0L..30L", "Text(\"总览\")", "if(selected?.let{it !in available}==true) selected=null",):
             self.assertIn(token,F)
 
     def test_direct_fund_missing_daily_evidence_is_not_zero(self):
@@ -60,7 +60,7 @@ class OriginalSettlementHistoryContract(unittest.TestCase):
         self.assertIn("本机结算记录",S)
         self.assertIn("allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY",S)
         self.assertIn("if(historyOnly) { busy=false;return@LaunchedEffect }",F)
-        self.assertIn("initiallyOpen=true",F)
+        self.assertIn("DirectSettlementRecordsSection(",F)
         self.assertIn("controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)",F)
     def test_cutoff_history_preserves_same_day_and_server_preflight(self):
         H=(B/"ui/DirectCutoffHistoryUi.kt").read_text()
@@ -260,3 +260,39 @@ class DirectFundOverviewRC2Contract(unittest.TestCase):
         self.assertIn('DirectFundPurple)',F)
         self.assertIn('DirectFundGreen)',F)
         self.assertIn('DirectFundOrange)',F)
+
+class DirectSettlementRecordsRC3Contract(unittest.TestCase):
+    def test_parent_uses_one_history_filter_and_effective_boundary(self):
+        self.assertIn('if(historyOnly)DirectFundDateRange.Filter.THIS_MONTH else DirectFundDateRange.Filter.LAST_7',F)
+        self.assertIn('DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,',F)
+        self.assertIn('onEffectiveDay={knownEffective=it}',F)
+        self.assertIn('enabled=option!=DirectFundDateRange.Filter.ALL || knownEffective!=null',F)
+        self.assertNotIn('DirectFinanceHistoryReportSection(cloud,session,book,scope)',F)
+
+    def test_both_verified_sources_reset_on_scope_date_refresh(self):
+        U=(B/"ui/DirectSettlementRecordsUi.kt").read_text()
+        for token in ('key(scope,start,end,request,dataVersion)', '/finance/unified-report','/finance/cutoff/history',
+                      'DirectUnifiedReportV115.parse(scope,start,end,raw)','DirectCutoffHistoryV115.parse(scope,start,end,raw)',
+                      'scope.body()+mapOf("start" to start,"end" to end)', '缺失证据不按零计入','非同一事务快照',
+                      '切换前','查看无实转日结单','查看日结明细','已核实日结快照'):
+            self.assertIn(token,U)
+        self.assertEqual(2,U.count('BusinessDayClock.currentDay()==scope.day'))
+        for name in ('db.','controller.','/payment/commit','/finance/cutoff/undo"'):
+            self.assertNotIn(name,U)
+
+    def test_record_totals_exclude_unpaid_and_undone_amounts(self):
+        M=(B/"sync/DirectSettlementRecordsV115.kt").read_text()
+        for token in ('it.status!=Status.UNPAID','if(e.undone)0L else e.amount','BigInteger.ZERO',
+                      'if(savedDays==null && !cutoffRead)null','sum(transfers.map{it.paid})==cash.paid',
+                      'report.days.map{it.date}==dates','cutoffs.all{it.date in start..end'):
+            self.assertIn(token,M)
+        self.assertIn('cashCount,cutover)',(B/"sync/DirectUnifiedReportV115.kt").read_text())
+
+    def test_history_undo_reuses_one_checked_path(self):
+        U=(B/"ui/DirectSettlementRecordsUi.kt").read_text()
+        H=(B/"ui/DirectCutoffHistoryUi.kt").read_text()
+        self.assertIn('DirectCutoffUndoDialog(cloud,session,book,scope,entry,allowCheck',U)
+        self.assertIn('!e.undone && e.date==scope.day',U)
+        self.assertIn('key(scope,entry,allowCheck)',H)
+        self.assertEqual(1,H.count('/finance/cutoff/undo-preflight'))
+        self.assertIn('cloud.session()?.let(::sharedBusinessSessionKey)==scope.sessionKey)onUndo(proof)',H)
