@@ -172,3 +172,16 @@ class DirectFundLegacyDisplayContract(unittest.TestCase):
         self.assertIn("已核实共享营业日",F)
         self.assertIn("本机及共享经营日（已核实）",F)
         self.assertIn("切换前原生日结",H)
+
+
+class DirectSettlementOperatingDayContract(unittest.TestCase):
+    def test_direct_only_clamps_natural_day_without_legacy_writer_change(self):
+        self.assertIn("mutableStateOf(BusinessDayClock.settlementDate(workDate))", S)
+        self.assertIn("cloudSyncManager, currentBook, directWorkDate, false, onChanged", S)
+        self.assertIn("directWorkDate = selected", S)
+        self.assertIn("workDate = workDate", S)
+    def test_future_day_is_not_misreported_as_disabled_mode(self):
+        self.assertLess(D.index("check(day<=operating)"), D.index("val liveScope=scope.copy(day=operating)"))
+        self.assertIn("不能选择未来营业日；当前营业日", D)
+        self.assertIn("if(p.mode==DirectBusinessV115.Mode.LEGACY)", D)
+        self.assertIn("scope.day == BusinessDayClock.currentDay()", D)
