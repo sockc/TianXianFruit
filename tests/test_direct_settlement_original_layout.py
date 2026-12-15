@@ -53,3 +53,20 @@ class OriginalFundBalanceLayoutContract(unittest.TestCase):
     def test_direct_fund_never_calls_legacy_finance_writers(self):
         for name in ("generateCashSettlement","confirmCashSettlement","undoCutoffSettlement","saveProfitDistribution","getDailySummary"):
             self.assertNotIn("db."+name+"(",F)
+
+class OriginalSettlementHistoryContract(unittest.TestCase):
+    def test_direct_history_routes_to_native_controller_and_read_only_local_history(self):
+        self.assertIn("historyOnly=true",S)
+        self.assertIn("本机结算记录",S)
+        self.assertIn("allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY",S)
+        self.assertIn("if(historyOnly) { busy=false;return@LaunchedEffect }",F)
+        self.assertIn("initiallyOpen=true",F)
+        self.assertIn("controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)",F)
+    def test_cutoff_history_preserves_same_day_and_server_preflight(self):
+        H=(B/"ui/DirectCutoffHistoryUi.kt").read_text()
+        for token in ("!e.undone && e.date==scope.day","/finance/cutoff/undo-preflight","DirectCutoffHistoryV115.undoCheck(scope,entry,raw)","allowCheck && !checkBusy && confirmed","onUndo(proof)"):
+            self.assertIn(token,H)
+    def test_saved_fund_detail_uses_only_verified_history(self):
+        self.assertIn("DirectFinanceHistoryReport.parse(scope,start,last,raw)",F)
+        self.assertIn("DirectFundBalanceV115.savedDetail(d,person,savedReport)",F)
+        self.assertIn("截至该日累计未结未单独核实",F)
