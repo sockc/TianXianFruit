@@ -113,3 +113,15 @@ class DirectFundPersonalPeriodContract(unittest.TestCase):
         for token in ("row.balance!=person.savedBalance", "sent!=person.dailySent", "received!=person.dailyReceived",
                       "day.personalOperating?.singleOrNull", "rows.takeIf{it.isNotEmpty()}", "balances.filterKeys{it!=center}"):
             self.assertIn(token,P)
+
+class DirectFundAsOfContract(unittest.TestCase):
+    def test_per_day_balance_is_an_independent_read(self):
+        P=(B/"sync/DirectFundAsOfV115.kt").read_text()
+        for token in ('scope.body()+mapOf("start" to date,"end" to date)',
+                      "DirectFundAsOfV115.point(reference,DirectFundBalanceV115.parse(scope,date,date,raw),date)",
+                      "截至当日累计未结","已核实日末归零","不等于完整历史最近归零日"):
+            self.assertIn(token,F)
+        for token in ("actual==expected","read.openingBasis==reference.openingBasis","read.balances.keys==reference.balances.keys"):
+            self.assertIn(token,P)
+        self.assertNotIn("daily_residual",P)
+        self.assertNotIn("controller.",P)
