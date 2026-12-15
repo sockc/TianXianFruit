@@ -24,7 +24,7 @@ internal object DirectFundPeriodV115 {
         if(day.state in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF")) {
             return day.personalOperating?.singleOrNull{it.id==id}
         }
-        if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || reported?.date!=day.date)return null
+        if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || reported==null || reported.date!=day.date)return null
         val cash=reported.cash ?: return null
         val row=cash.people.singleOrNull{it.id==id} ?: return null
         val sent=sum(cash.transfers.filter{it.from==id}.map{it.paid})
