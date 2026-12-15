@@ -14,8 +14,10 @@ internal object DirectFundBalanceV115 {
         val standaloneReceived: Long, val cleared: Boolean, val savedBalance: Long? = null)
     data class Operating(val purchase:Long,val expense:Long,val revenue:Long,val profit:Long,
         val opening:Long,val closing:Long,val ownRevenue:Long,val sharedRevenue:Long)
+    data class PersonalOperating(val id:String,val purchase:Long,val expense:Long,val revenue:Long,
+        val profit:Long,val balance:Long)
     data class Day(val date: String, val state: String, val people: List<Person>?,
-        val ratioSource: String?,val operating:Operating?=null)
+        val ratioSource: String?,val operating:Operating?=null,val personalOperating:List<PersonalOperating>?=null)
     data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
     data class TransferPlan(val transfers: List<Transfer>, val total: Long)
     data class Result(val through: String, val balances: Map<String, Long>?,
@@ -181,7 +183,16 @@ internal object DirectFundBalanceV115 {
             // Optional period display evidence is independent of the existing
             // verified fund snapshot. A malformed/old extension must never
             // block the original cumulative balance or its write preflight.
-            Day(d,state,people,ratio,runCatching{operating(r,state)}.getOrNull())
+            val op=runCatching{operating(r,state)}.getOrNull()
+            val details=if(op==null)null else runCatching {
+                arr(r["people"]).map { x->
+                    val q=obj(x)
+                    PersonalOperating(id(q["partner_id"]),nonneg(q["purchase_paid"]),nonneg(q["expense_paid"]),
+                        nonneg(q["revenue_received"]),num(q["profit_share"]),num(q["raw_balance"]))
+                }.also { details->require(details.map{it.id}.distinct().size==details.size &&
+                    details.map{it.id}.toSet()==people.orEmpty().map{it.id}.toSet()) }
+            }.getOrNull()
+            Day(d,state,people,ratio,op,details)
         }
         val snapshot=obj(raw["server_fund_snapshot"]);require(snapshot["through"]==end)
         val opening=obj(raw["legacy_opening"])
