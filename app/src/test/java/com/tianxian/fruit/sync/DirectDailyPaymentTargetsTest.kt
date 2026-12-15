@@ -47,6 +47,8 @@ class DirectDailyPaymentTargetsTest {
                     "needs_rebuild" to false,"historical" to false,"revenue" to 2000L,"profit" to 1000L,
                     "transfers" to listOf(row(idA,"1","2",900L,300L),row(idB,"3","2",125L,125L),row(idC,"2","4",500L,0L)))
                 "/payment/commit" -> {
+                    assertEquals("payment",journal.value?.kind)
+                    assertEquals(body,journal.value?.wireBody())
                     sent.add(body.toMap())
                     if(sent.size==1) error("simulated lost response")
                     mapOf("book_id" to scope.book,"date" to scope.day,"kind" to "payment","operation_id" to body["operation_id"],"status" to "already_committed")
@@ -56,6 +58,7 @@ class DirectDailyPaymentTargetsTest {
         })
         val proof=controller.readPayment(scope)
         assertTrue(runCatching{controller.recordAll(scope,proof,"2026-12-17")}.isFailure)
+        assertTrue(runCatching{controller.recordAll(scope.copy(book="22222222-2222-4222-8222-222222222222"),proof,scope.day)}.isFailure)
         assertTrue(sent.isEmpty())
         assertTrue(runCatching{controller.recordAll(scope,proof,scope.day)}.isFailure)
         assertTrue(controller.hasPending(scope))
