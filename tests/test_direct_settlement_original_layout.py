@@ -159,3 +159,16 @@ class DirectFundWholeRangeContract(unittest.TestCase):
             self.assertIn(token,U)
         self.assertNotIn("controller.",U)
         self.assertIn("DirectFundRangeSummarySection(",F)
+
+class DirectFundLegacyDisplayContract(unittest.TestCase):
+    def test_legacy_view_stays_separate_from_original_balance_and_authority(self):
+        P=(B/"sync/DirectFundBalanceV115.kt").read_text()
+        H=(B/"sync/DirectFundTransferHistoryV115.kt").read_text()
+        for token in ('raw["display_legacy_history"]','openingBasis=legacy?.basis','legacyDisplay=legacy',
+                      'flow("DAILY",true)==p.dailySent','flow("STANDALONE",false)==p.standaloneReceived',
+                      'if(d.state=="PRE_CUTOVER")r.legacyDisplay'):
+            self.assertIn(token,P)
+        self.assertIn("knownFirstActivity ?: knownEffective",F)
+        self.assertIn("已核实共享营业日",F)
+        self.assertIn("本机及共享经营日（已核实）",F)
+        self.assertIn("切换前原生日结",H)
