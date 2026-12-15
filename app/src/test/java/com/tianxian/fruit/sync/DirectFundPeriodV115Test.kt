@@ -72,4 +72,17 @@ class DirectFundPeriodV115Test {
         assertEquals(java.math.BigInteger.valueOf(70),center.payable)
         assertNull(DirectFundPeriodV115.centerPending(funds.copy(balances=null)))
     }
+    @Test fun savedPersonalRowRejectsCrossSnapshotTransferMismatch() {
+        val p=person("1",s=20).copy(savedBalance=-100L,residual=-80L)
+        val d=day("2026-12-15",listOf(p,person("2",r=20)))
+        val c=DirectUnifiedReportV115.Cash(200L,100L,0L,100L,100L,20L,
+            listOf(DirectUnifiedReportV115.Transfer("1","2",100L,20L)),
+            listOf(DirectUnifiedReportV115.CashPerson("1","A",50L,0L,200L,50L,-100L,-80L)))
+        val report=DirectUnifiedReportV115.Day(d.date,"COMMITTED_CASH",null,emptyList(),null,c)
+        assertEquals(50L,DirectFundPeriodV115.personalDay(d,"1",report)?.purchase)
+        assertNull(DirectFundPeriodV115.personalDay(d,"1",report.copy(date="2026-12-14")))
+        assertNull(DirectFundPeriodV115.personalDay(d,"1",report.copy(cash=c.copy(
+            transfers=listOf(DirectUnifiedReportV115.Transfer("1","2",100L,21L))))))
+        assertNull(DirectFundPeriodV115.personalDay(d,"1",null))
+    }
 }
