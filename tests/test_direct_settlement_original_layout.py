@@ -70,3 +70,18 @@ class OriginalSettlementHistoryContract(unittest.TestCase):
         self.assertIn("DirectFinanceHistoryReport.parse(scope,start,last,raw)",F)
         self.assertIn("DirectFundBalanceV115.savedDetail(d,person,savedReport)",F)
         self.assertIn("截至该日累计未结未单独核实",F)
+
+class DirectSettlementShareContract(unittest.TestCase):
+    def test_share_is_read_only_and_snapshot_bound(self):
+        E=(B/"ui/DirectSettlementShareUi.kt").read_text()
+        for token in ("DirectSettlementShareLines","require(p.kind==\"cash\" && p.value.unresolved.isEmpty())",
+                      "require(!p.value.stale)","requireNotNull(r.balances)","未保存结算单 · 不是实际转账凭证",
+                      "未核实的逐日累计余额未计算","ReportGenerator.createPng","ReportGenerator.shareText","checkScope()"):
+            self.assertIn(token,E)
+        for forbidden in ("controller.","db.","financeCommit(","paymentCommit(","cutoffCommit("):
+            self.assertNotIn(forbidden,E)
+    def test_share_and_ratio_controls_use_existing_proof_path(self):
+        for token in ("DirectSettlementShareLines.preview(p)","DirectSettlementShareLines.saved(pay",
+                      "validRatios!=null","取消调整","Form.ratios(partners,inputs)"):
+            self.assertIn(token,D)
+        self.assertIn("DirectSettlementShareLines.fund(r,start,names+latestNames,selected)",F)
