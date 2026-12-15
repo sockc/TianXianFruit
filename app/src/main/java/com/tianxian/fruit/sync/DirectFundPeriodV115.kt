@@ -21,7 +21,7 @@ internal object DirectFundPeriodV115 {
      * evidence, including the actual transfer directions and clearing status. */
     fun personalDay(day:DirectFundBalanceV115.Day,id:String,reported:DirectUnifiedReportV115.Day?):DirectFundBalanceV115.PersonalOperating? {
         val person=day.people?.singleOrNull{it.id==id} ?: return null
-        if(day.state in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF")) {
+        if(day.state in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF","LEGACY_DISPLAY")) {
             return day.personalOperating?.singleOrNull{it.id==id}
         }
         if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || reported==null || reported.date!=day.date)return null
@@ -36,7 +36,7 @@ internal object DirectFundPeriodV115 {
     fun personal(funds:DirectFundBalanceV115.Result,report:DirectUnifiedReportV115.Report?,id:String):PersonSummary {
         if(report!=null) require(report.days.map{it.date}==funds.days.map{it.date} && report.end==funds.through)
         val byDate=report?.days.orEmpty().associateBy{it.date}
-        val rows=funds.days.mapNotNull{d->personalDay(d,id,byDate[d.date])?.let{d to it}}
+        val rows=DirectFundBalanceV115.displayDays(funds).mapNotNull{d->personalDay(d,id,byDate[d.date])?.let{d to it}}
         fun operatingValue(f:(DirectFundBalanceV115.PersonalOperating)->Long)=
             rows.takeIf{it.isNotEmpty()}?.let{sum(it.map{(_,p)->f(p)})}
         val actual=transfers(funds).days.mapNotNull{d->d.people.singleOrNull{it.id==id}}
@@ -55,9 +55,9 @@ internal object DirectFundPeriodV115 {
         return CenterPending(other.filter{it<0}.fold(java.math.BigInteger.ZERO){s,v->s-java.math.BigInteger.valueOf(v)},
             other.filter{it>0}.fold(java.math.BigInteger.ZERO){s,v->s+java.math.BigInteger.valueOf(v)})
     }
-    private val verified=setOf("VERIFIED_SAVED","CURRENT_PREVIEW","CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF")
+    private val verified=setOf("VERIFIED_SAVED","CURRENT_PREVIEW","CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF","LEGACY_DISPLAY")
     fun transfers(funds:DirectFundBalanceV115.Result):TransferSummary {
-        val days=funds.days.mapNotNull { d ->
+        val days=DirectFundBalanceV115.displayDays(funds).mapNotNull { d ->
             val people=d.people ?: return@mapNotNull null
             if(d.state !in verified || people.isEmpty() || people.map{it.id}.distinct().size!=people.size ||
                 people.any{it.dailySent<0 || it.dailyReceived<0 || it.standaloneSent<0 || it.standaloneReceived<0})
@@ -79,7 +79,7 @@ internal object DirectFundPeriodV115 {
         val known=mutableListOf<Map<String,Long>>()
         var archiveDays=0
         for(day in funds.days) {
-            val totals=reported[day.date]?.totals
+            val totals=reported[day.date]?.totals ?: funds.legacyDisplay?.days?.get(day.date)?.totals
             if(totals!=null) {
                 // Never add two snapshots of the same day.
                 known.add(totals)
