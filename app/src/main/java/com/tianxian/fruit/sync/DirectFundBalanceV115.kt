@@ -11,15 +11,175 @@ import java.time.temporal.ChronoUnit
 internal object DirectFundBalanceV115 {
     data class Person(val id: String, val name: String, val residual: Long,
         val dailySent: Long, val dailyReceived: Long, val standaloneSent: Long,
-        val standaloneReceived: Long, val cleared: Boolean)
+        val standaloneReceived: Long, val cleared: Boolean, val savedBalance: Long? = null)
+    data class Operating(val purchase:Long,val expense:Long,val revenue:Long,val profit:Long,
+        val opening:Long,val closing:Long,val ownRevenue:Long,val sharedRevenue:Long)
+    data class PersonalOperating(val id:String,val purchase:Long,val expense:Long,val revenue:Long,
+        val profit:Long,val balance:Long)
     data class Day(val date: String, val state: String, val people: List<Person>?,
-        val ratioSource: String?)
+        val ratioSource: String?,val operating:Operating?=null,val personalOperating:List<PersonalOperating>?=null)
     data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
     data class TransferPlan(val transfers: List<Transfer>, val total: Long)
+    data class DisplayWindow(val rangeStart:String?,val businessDays:Long,val lastCheckpoint:String?,
+        val executedSinceCheckpoint:Long,val totalSent:Long,val totalReceived:Long,
+        val verifiedSharedDays:Long?=null,val verifiedCombinedDays:Long?=null)
+    data class DisplayHistory(val days:Map<String,Map<String,Long>>,val windows:Map<String,DisplayWindow>)
+    data class LegacyTransfer(val id:String,val kind:String,val from:String,val to:String,val amount:Long,val confirmedAt:Long?)
+    data class LegacyDay(val day:Day,val balances:Map<String,Long>,val totals:Map<String,Long>?,val transfers:List<LegacyTransfer> = emptyList())
+    data class LegacyDisplay(val firstActivity:String?,val basis:String,val days:Map<String,LegacyDay>)
     data class Result(val through: String, val balances: Map<String, Long>?,
         val center: String?, val blockedDay: String?, val reason: String?,
         val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int,
-        val transferPlan: TransferPlan? = null)
+        val transferPlan: TransferPlan? = null, val openingBasis:String?=null, val effectiveDay:String?=null,
+        val displayHistory:DisplayHistory?=null,val legacyDisplay:LegacyDisplay?=null)
+    /** Supplement display only: match saved snapshot to independently validated fund evidence.
+     * Never derive a cumulative balance or finance write proof here. */
+    fun savedDetail(day:Day,person:Person,report:DirectFinanceHistoryReport.Report?):DirectFinanceHistoryReport.Person? {
+        if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || report==null)return null
+        val row=report.days.singleOrNull{it.date==day.date && it.state=="SAVED"} ?: return null
+        val detail=row.people.singleOrNull{it.id==person.id} ?: return null
+        return detail.takeIf {
+            it.balance==person.savedBalance && it.sent==person.dailySent && it.received==person.dailyReceived &&
+                (if(row.status==1L) 0L else it.remaining)==person.residual
+        }
+    }
+    // Guarded archive/current raw evidence retains these fields. Older
+    // responses and ordinary saved/current-cash rows may not supply them.
+    private fun operating(row:Map<*,*>,state:String):Operating? {
+        if(state !in setOf("CURRENT_RAW_PREVIEW","GUARDED_HISTORY_AS_OF"))return null
+        val fields=listOf("purchase","expense","revenue","profit","opening","closing","own_revenue","shared_revenue")
+        if(fields.none{row.containsKey(it)})return null
+        require(fields.all{row.containsKey(it)})
+        val v=Operating(nonneg(row["purchase"]),nonneg(row["expense"]),nonneg(row["revenue"]),num(row["profit"]),
+            nonneg(row["opening"]),nonneg(row["closing"]),nonneg(row["own_revenue"]),nonneg(row["shared_revenue"]))
+        fun sum(values:Iterable<Long>)=values.fold(0L,Math::addExact)
+        require(sum(listOf(v.ownRevenue,v.sharedRevenue))==v.revenue &&
+            sum(listOf(v.revenue,v.closing,-v.opening,-v.purchase,-v.expense))==v.profit)
+        val people=arr(row["people"]).map(::obj)
+        require(people.isNotEmpty())
+        for(p in people) {
+            val buy=nonneg(p["purchase_paid"]);val expense=nonneg(p["expense_paid"])
+            val revenue=nonneg(p["revenue_received"]);val share=num(p["profit_share"])
+            require(sum(listOf(buy,expense,share))==num(p["should_keep"]) &&
+                Math.subtractExact(num(p["should_keep"]),revenue)==num(p["raw_balance"]))
+        }
+        for((field,total) in listOf("purchase_paid" to v.purchase,"expense_paid" to v.expense,
+            "revenue_received" to v.revenue,"profit_share" to v.profit))
+            require(sum(people.map{num(it[field])})==total)
+        require(sum(people.map{num(it["raw_balance"])})==Math.subtractExact(v.closing,v.opening))
+        return v
+    }
+    // Optional same-transaction display extension. Fail closed on malformed
+    // evidence without affecting the existing validated balance or preflight.
+    private fun displayHistory(value:Any?,start:String,end:String,effective:String,
+        basis:String,center:String,balances:Map<String,Long>):DisplayHistory? {
+        if(value==null)return null
+        val x=obj(value)
+        require(x["through"]==end && x["opening_basis"]==basis && x["center_partner_id"]==center &&
+            x["can_settle"]==false && x["count_policy"]=="NATIVE_BUSINESS_OR_FINANCIAL_ACTIVITY")
+        fun checkedBalances(v:Any?):Map<String,Long> {
+            val map=obj(v).entries.associate{id(it.key) to num(it.value)}
+            require(map.keys==balances.keys && map.values.fold(BigInteger.ZERO){s,n->s+BigInteger.valueOf(n)}==BigInteger.ZERO)
+            return map
+        }
+        val rows=arr(x["days"])
+        val dates=generateSequence(LocalDate.parse(maxOf(start,effective))){it.plusDays(1)}
+            .takeWhile{it.toString()<=end}.map{it.toString()}.toList()
+        require(rows.size==dates.size)
+        val daily=rows.mapIndexed{i,v->val d=obj(v);require(day(d["day"])==dates[i])
+            dates[i] to checkedBalances(d["balances"])}.toMap()
+        require(daily[end]==balances)
+        val windows=obj(x["windows"]).entries.associate{(key,value)->
+            val pid=id(key);val w=obj(value)
+            val first=w["range_start"]?.let(::day);val last=w["last_checkpoint"]?.let(::day)
+            val count=nonneg(w["business_days"])
+            require(first==null || first<=end);require(last==null || last<=end)
+            require(first==null || last==null || last<=first)
+            require(if(first==null)count==0L else count<=ChronoUnit.DAYS.between(LocalDate.parse(first),LocalDate.parse(end))+1)
+            val shared=w["verified_shared_business_days"]?.let(::nonneg)
+            val combined=w["verified_combined_business_days"]?.let(::nonneg)
+            require((shared==null)==(combined==null))
+            if(shared!=null && combined!=null)require(shared<=combined &&
+                (if(first==null)combined==0L else combined<=ChronoUnit.DAYS.between(LocalDate.parse(first),LocalDate.parse(end))+1))
+            pid to DisplayWindow(first,count,last,nonneg(w["executed_since_checkpoint"]),nonneg(w["total_sent"]),nonneg(w["total_received"]),shared,combined)
+        }
+        require(windows.keys==balances.keys)
+        val others=windows.filterKeys{it!=center}
+        require(others.all{(id,w)->(w.rangeStart!=null)==(balances.getValue(id)!=0L)})
+        val open=others.values.filter{it.rangeStart!=null}
+        val cw=windows.getValue(center)
+        require(cw.rangeStart==open.mapNotNull{it.rangeStart}.minOrNull())
+        require(cw.lastCheckpoint==(if(open.isEmpty())end else if(open.any{it.lastCheckpoint==null})null else open.mapNotNull{it.lastCheckpoint}.minOrNull()))
+        fun sum(values:Iterable<Long>)=values.fold(BigInteger.ZERO){s,n->s+BigInteger.valueOf(n)}
+        require(BigInteger.valueOf(cw.executedSinceCheckpoint)==sum(others.values.map{it.executedSinceCheckpoint}))
+        require(sum(windows.values.map{it.totalSent})==sum(windows.values.map{it.totalReceived}))
+        return DisplayHistory(daily,windows)
+    }
+    /** Legacy view is bound to the independently validated server opening.
+     * It can supplement old dates, never enable historical financial writes. */
+    private fun legacyDisplay(value:Any?,opening:Map<*,*>,start:String,end:String,effective:String):LegacyDisplay? {
+        if(value==null)return null
+        val x=obj(value);val through=LocalDate.parse(effective).minusDays(1).toString()
+        val basis=proof(opening["basis"]);val directory=obj(opening["balances"]).entries.associate{id(it.key) to num(it.value)}
+        val center=id(opening["center_partner_id"])
+        require(opening["state"]=="SERVER_SNAPSHOT_ONLY" && opening["through"]==through && center in directory &&
+            x["through"]==through && x["opening_basis"]==basis && x["center_partner_id"]==center &&
+            x["start"]==start && x["end"]==end && x["can_settle"]==false)
+        fun sum(values:Iterable<Long>)=values.fold(0L,Math::addExact)
+        fun balanced(values:Map<String,Long>)=values.values.fold(BigInteger.ZERO){s,n->s+BigInteger.valueOf(n)}==BigInteger.ZERO
+        require(balanced(directory))
+        val first=x["first_activity"]?.let(::day);require(first==null || first<=through)
+        val list=arr(x["days"]).map{v->
+            val q=obj(v);val date=day(q["day"])
+            require(first!=null && date>=first && date in start..end && date<=through)
+            val balances=obj(q["balances"]).entries.associate{id(it.key) to num(it.value)}
+            require(balances.keys==directory.keys && balanced(balances))
+            if(date==through)require(balances==directory)
+            val detail=mutableListOf<PersonalOperating>()
+            val people=arr(q["people"]).map{raw->
+                val t=obj(raw);val pid=id(t["partner_id"]);val saved=t["saved_balance"]?.let(::num)
+                t["operating"]?.let{v->
+                    val z=obj(v);val buy=nonneg(z["purchase_paid"]);val expense=nonneg(z["expense_paid"])
+                    val revenue=nonneg(z["revenue_received"]);val profit=num(z["profit_share"]);val balance=num(z["balance"])
+                    require(saved==balance && sum(listOf(buy,expense,profit,-revenue))==balance)
+                    detail.add(PersonalOperating(pid,buy,expense,revenue,profit,balance))
+                }
+                Person(pid,str(t["name"]),num(t["residual"]),nonneg(t["daily_sent"]),nonneg(t["daily_received"]),
+                    nonneg(t["standalone_sent"]),nonneg(t["standalone_received"]),bool(t["cleared"]),saved)
+            }
+            require(people.map{it.id}.distinct().size==people.size && people.map{it.id}.toSet()==directory.keys)
+            require(sum(people.map{it.dailySent})==sum(people.map{it.dailyReceived}) &&
+                sum(people.map{it.standaloneSent})==sum(people.map{it.standaloneReceived}))
+            val totals=q["operating"]?.let{v->
+                val z=obj(v);val m=mapOf("purchase" to nonneg(z["purchase"]),"expense" to nonneg(z["expense"]),
+                    "revenue" to nonneg(z["revenue"]),"profit" to num(z["profit"]))
+                require(detail.isNotEmpty() && sum(detail.map{it.purchase})==m["purchase"] &&
+                    sum(detail.map{it.expense})==m["expense"] && sum(detail.map{it.revenue})==m["revenue"] &&
+                    sum(detail.map{it.profit})==m["profit"])
+                m
+            }
+            require(totals!=null || detail.isEmpty())
+            val transfers=arr(q["transfers"]).map{raw->
+                val t=obj(raw);val kind=str(t["kind"]);val from=id(t["from_partner_id"]);val to=id(t["to_partner_id"])
+                require(kind in setOf("DAILY","STANDALONE") && from!=to && from in directory && to in directory)
+                val amount=nonneg(t["amount"]);require(amount>0)
+                val at=t["confirmed_at"]?.let(::nonneg);require(at==null || at>0)
+                LegacyTransfer(id(t["id"]),kind,from,to,amount,at)
+            }
+            require(transfers.map{it.id}.distinct().size==transfers.size)
+            for(p in people) {
+                fun flow(kind:String,out:Boolean)=sum(transfers.filter{it.kind==kind && (if(out)it.from==p.id else it.to==p.id)}.map{it.amount})
+                require(flow("DAILY",true)==p.dailySent && flow("DAILY",false)==p.dailyReceived &&
+                    flow("STANDALONE",true)==p.standaloneSent && flow("STANDALONE",false)==p.standaloneReceived)
+            }
+            LegacyDay(Day(date,"LEGACY_DISPLAY",people,null,personalOperating=detail.takeIf{it.isNotEmpty()}),balances,totals,transfers)
+        }
+        require(list.map{it.day.date}==list.map{it.day.date}.distinct().sorted())
+        return LegacyDisplay(first,basis,list.associateBy{it.day.date})
+    }
+    fun displayDays(r:Result):List<Day> = r.days.map{d->
+        if(d.state=="PRE_CUTOVER")r.legacyDisplay?.days?.get(d.date)?.day ?: d else d
+    }
     private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
     private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
     private fun str(v: Any?) = (v as? String)?.takeIf { it.isNotBlank() } ?: error("FUND_TEXT")
@@ -137,19 +297,32 @@ internal object DirectFundBalanceV115 {
                 }
                 require(residual==if(full) 0L else Math.subtractExact(Math.addExact(base,sent),received))
                 require(clear==(saved!=null && saved!=0L && (full || ((sent>0L || received>0L) && residual==0L))))
-                Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff)
+                Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff,saved)
             }.also { require(it.map { p->p.id }.distinct().size==it.size) }
-            Day(d,state,people,ratio)
+            // Optional period display evidence is independent of the existing
+            // verified fund snapshot. A malformed/old extension must never
+            // block the original cumulative balance or its write preflight.
+            val op=runCatching{operating(r,state)}.getOrNull()
+            val details=if(op==null)null else runCatching {
+                arr(r["people"]).map { x->
+                    val q=obj(x)
+                    PersonalOperating(id(q["partner_id"]),nonneg(q["purchase_paid"]),nonneg(q["expense_paid"]),
+                        nonneg(q["revenue_received"]),num(q["profit_share"]),num(q["raw_balance"]))
+                }.also { details->require(details.map{it.id}.distinct().size==details.size &&
+                    details.map{it.id}.toSet()==people.orEmpty().map{it.id}.toSet()) }
+            }.getOrNull()
+            Day(d,state,people,ratio,op,details)
         }
         val snapshot=obj(raw["server_fund_snapshot"]);require(snapshot["through"]==end)
         val opening=obj(raw["legacy_opening"])
+        val legacy=runCatching{legacyDisplay(raw["display_legacy_history"],opening,start,end,effective)}.getOrNull()
         val defaultRules=opening["unsaved_days"]?.let { arr(it).count { v->obj(v)["source"]=="CURRENT_DEFAULT_RULES" } } ?: 0
         if(snapshot["state"]=="BLOCKED") {
             require(snapshot["balances"]==null && snapshot["center_partner_id"]==null)
             require(snapshot["can_settle"]==null || snapshot["can_settle"]==false)
             val blocked=snapshot["blocked_day"]?.let(::day);require(blocked==null || blocked<=end)
             return Result(end,null,null,blocked,str(snapshot["reason"]),days,0,defaultRules,
-                plan(raw["fund_transfer_plan"],end,scope.day,null,null))
+                plan(raw["fund_transfer_plan"],end,scope.day,null,null),openingBasis=legacy?.basis,effectiveDay=effective,legacyDisplay=legacy)
         }
         require(snapshot["state"]=="SERVER_SNAPSHOT_ONLY" && snapshot["can_settle"]==false &&
             snapshot["reason"]==null && snapshot["blocked_day"]==null && end>=effective)
@@ -169,6 +342,7 @@ internal object DirectFundBalanceV115 {
         require(guarded.distinct().size==guarded.size &&
             guarded.filter{it>=start}.toSet()==days.filter{it.state=="GUARDED_HISTORY_AS_OF"}.map{it.date}.toSet())
         return Result(end,balances,center,null,null,days,guarded.size,defaultRules,
-            plan(raw["fund_transfer_plan"],end,scope.day,balances,center))
+            plan(raw["fund_transfer_plan"],end,scope.day,balances,center),proof(snapshot["opening_basis"]),effective,
+            runCatching{displayHistory(raw["display_fund_history"],start,end,effective,proof(snapshot["opening_basis"]),center,balances)}.getOrNull(),legacy)
     }
 }

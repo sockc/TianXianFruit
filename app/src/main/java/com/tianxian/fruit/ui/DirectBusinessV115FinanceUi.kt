@@ -6,6 +6,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tianxian.fruit.data.AppDatabase
 import com.tianxian.fruit.data.CashSettlementBundle
@@ -31,7 +34,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBook,day:String,
     profitOnly:Boolean,onChanged:()->Unit,allowEdit:Boolean=true,db:AppDatabase?=null,
-    protectRules: (String, String, () -> Unit) -> Unit = { _,_,_ -> }) {
+    protectRules: (String, String, () -> Unit) -> Unit = { _,_,_ -> },
+    onWorkDateChange: ((String) -> Unit)? = null, dataVersion:Int?=null) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -39,6 +43,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
         return
     }
     key(identity,book.id,book.cloudBookId,day,profitOnly) {
+        val originalDayLayout = !profitOnly && onWorkDateChange != null
         val scope=remember(identity,book.cloudBookId,day) {
             runCatching { DirectBusinessV115.Scope(identity,book.cloudBookId,day,cloud.sharedBusinessResetDeviceId(session)) }.getOrNull()
         }
@@ -53,11 +58,15 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             var error by remember { mutableStateOf("") }
             var modeReady by remember { mutableStateOf(false) }
             var historicalSnapshot by remember { mutableStateOf<DirectLegacyFinanceSnapshot?>(null) }
+            var savedSnapshot by remember { mutableStateOf<DirectLegacyFinanceSnapshot?>(null) }
             var preview by remember { mutableStateOf<DirectBusinessV115Finance.Preview?>(null) }
             var payment by remember { mutableStateOf<DirectBusinessV115Finance.Payment?>(null) }
             var partners by remember { mutableStateOf(emptyList<DirectBusinessV115Finance.Partner>()) }
             var inputs by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
             var editing by remember { mutableStateOf(false) }
+            var ratioEditorOpen by remember { mutableStateOf(false) }
+            var observedDataVersion by remember { mutableStateOf(dataVersion) }
+            val dataChanged=dataVersion!=null && dataVersion!=observedDataVersion
             var confirmed by remember { mutableStateOf(false) }
             var currentDay by remember { mutableStateOf(BusinessDayClock.currentDay()) }
             var target by remember { mutableStateOf<DirectBusinessV115Finance.Transfer?>(null) }
@@ -87,9 +96,10 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 return route
             }
             suspend fun loadProfit(ratios:List<DirectBusinessV115.Ratio>?=null,kind:String="profit") {
+                observedDataVersion=dataVersion
                 val p=withContext(Dispatchers.IO){controller.readPreview(scope,kind,ratios)}
                 check(p.partners.isNotEmpty()) { "合伙人资料未完整返回" }
-                preview=p;payment=null;partners=p.partners
+                preview=p;payment=null;savedSnapshot=null;partners=p.partners
                 val nativeCenter = withContext(Dispatchers.IO) { db?.getSettlementCenter()?.id?.toString() }
                 if (!editing || ruleCenter !in partners.map { it.id })
                     ruleCenter = partners.singleOrNull { it.nativeId == nativeCenter }?.id.orEmpty()
@@ -101,10 +111,23 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     if(e.statusCode==409 && e.message=="SETTLEMENT_NOT_FOUND_OR_AMBIGUOUS") return false
                     throw e
                 }
-                payment=p;preview=null;return true
+                payment=p;preview=null
+                // Display only: never infer a saved settlement from current
+                // local operating totals. The server payment proof stays the
+                // sole authority for all buttons and transfer writes.
+                savedSnapshot=withContext(Dispatchers.IO) {
+                    val local=db
+                    if(!originalDayLayout || local==null || local.ledgerId!=book.id) null
+                    else runCatching {
+                        if(local.getPendingSyncChangeCount()!=0 || local.getManualSyncConflictCount()!=0) null
+                        else verifiedLocalDailyDisplay(p,local.getCashSettlement(day),local.getProfitDistribution(day))
+                    }.getOrNull()
+                }
+                return true
             }
             suspend fun refresh() {
-                preview=null;payment=null;historicalSnapshot=null;modeReady=false;confirmed=false
+                observedDataVersion=dataVersion
+                preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;modeReady=false;confirmed=false
                 val route=verifyMode()
                 suspend fun readHistoricalCache() {
                     val local=requireNotNull(db) { "本机历史记录不可用" }
@@ -123,7 +146,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 coroutine.launch {
                     try { action() }
                     catch(e:CancellationException){throw e}
-                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;target=null;confirmSave=false;error=e.message ?: "财务操作未确认，请联网核对" }
+                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;target=null;confirmSave=false;error=e.message ?: "财务操作未确认，请联网核对" }
                     finally {
                         try { pending=withContext(Dispatchers.IO){controller.hasPending(scope.copy(day=BusinessDayClock.currentDay()))} }
                         catch(e:CancellationException){throw e}
@@ -155,18 +178,33 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             }
             // Read-only refresh of the current data while idle; do not replace a user
             // edited percentage/amount or an explicit write preview during confirmation.
-            LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed) {
+            LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed,dataVersion,current) {
                 if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed) {
-                    delay(15000);run { refresh() }
+                    // A local sync generation is a refresh hint, not finance authority.
+                    // Keep the existing 15s polling for remote-only updates.
+                    delay(if(current && dataChanged) 500L else 15000L)
+                    run { refresh() }
                 }
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=14.dp,vertical=4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(originalDayLayout) {
+                    DirectSettlementPageHeader()
+                    CompactDateNavigator(label=null,date=day,modifier=Modifier.fillMaxWidth(),
+                        chineseDisplay=true,showWeekday=true) { selected ->
+                        if(selected>BusinessDayClock.currentDay()) error="不能选择未来营业日"
+                        else if(!busy && !confirmSave && target==null) onWorkDateChange?.invoke(selected)
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                        TextButton(enabled=!busy,onClick={editing=false;ratioEditorOpen=false;run{refresh()}}){Text("刷新")}
+                    }
+                } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text(if(profitOnly) "利润分配 · $day" else "当日结算 · $day",style=MaterialTheme.typography.titleMedium)
                     TextButton(enabled=!busy,onClick={editing=false;run{refresh()}}){Text("刷新")}
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+                if(dataChanged && current && !busy && (editing || confirmed || preview?.kind=="cash"))
+                    Text("账本数据已更新，请重新核对当前预览。正在编辑的比例不会被覆盖。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                 if(ruleNotice.isNotBlank()) Text(ruleNotice,style=MaterialTheme.typography.bodySmall)
                 if(pending) {
                     Text("有待核对的财务操作，先查询原操作结果。累计结清重试请使用资金余额页面。")
@@ -181,17 +219,50 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         }}){Text("重试原请求")}
                     }
                 }
-                if(!profitOnly && current && modeReady) DirectFinanceHistoryReportSection(cloud,session,book,scope)
                 historicalSnapshot?.let { snapshot -> DirectLegacyFinanceContent(snapshot,profitOnly) }
                 val p=preview
                 if(p!=null) {
                     val v=p.value
-                    Text("营业额 ${Form.amount(v.revenue)}　采购 ${Form.amount(v.purchase)}")
-                    Text("开销 ${Form.amount(v.expense)}　利润 ${Form.amount(v.profit)}",style=MaterialTheme.typography.titleMedium)
+                    if(originalDayLayout) {
+                        DirectSettlementSummaryCards(dailyMoney(v.revenue),dailyMoney(v.purchase),dailyMoney(v.profit))
+                        DirectSettlementSummaryRow("经营费用",dailyMoney(v.expense))
+                    } else {
+                        Text("营业额 ${Form.amount(v.revenue)}　采购 ${Form.amount(v.purchase)}")
+                        Text("开销 ${Form.amount(v.expense)}　利润 ${Form.amount(v.profit)}",style=MaterialTheme.typography.titleMedium)
+                    }
                     if(v.unresolved.isNotEmpty()) Text("存在未明确收款归属，不能生成资金结算。",color=MaterialTheme.colorScheme.error)
                     if(p.kind=="profit") {
+                        val showRatioEditor=ratioEditorOpen || inputs.values.any { it.isBlank() }
+                        if(originalDayLayout) {
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text(if(v.profit<0) "当日亏损分担" else "当日利润分担",
+                                    style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                                if(!showRatioEditor) TextButton(enabled=canEdit,onClick={ratioEditorOpen=true;editing=true;confirmed=false}) {
+                                    Text("调整比例")
+                                }
+                            }
+                            Text("金额按服务器当前预览显示，未确认保存不会改变已保存分配。",
+                                style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                        }
                         partners.forEach { partner ->
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            if(originalDayLayout) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically,
+                                        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(partner.name,fontWeight=FontWeight.Bold)
+                                            if(!showRatioEditor) Text(inputs[partner.id].orEmpty()+"%",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                                        }
+                                        if(showRatioEditor) OutlinedTextField(value=inputs[partner.id].orEmpty(),onValueChange={if(canEdit){inputs=inputs+(partner.id to it);editing=true;confirmed=false}},
+                                            label={Text("比例 %")},singleLine=true,enabled=canEdit,modifier=Modifier.weight(0.8f))
+                                        else {
+                                            val share=v.shares[partner.id]?.takeIf { !editing }
+                                            Text(share?.let(::dailySigned) ?: "待预览",fontWeight=FontWeight.Bold,
+                                                color=if(share==null) Color.Gray else if(share<0) MaterialTheme.colorScheme.error else DirectSettlementGreen)
+                                        }
+                                    }
+                                }
+                            } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text(partner.name)
                                     v.shares[partner.id]?.let { Text(if(editing) "待重新预览" else "分配 ${Form.amount(it)}") }
@@ -226,26 +297,112 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                 }
                             },modifier=Modifier.fillMaxWidth()){Text("保存百分比规则")}
                         }
-                        Button(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
+                        val validRatios=runCatching { Form.ratios(partners,inputs) }.getOrNull()
+                        if(originalDayLayout && showRatioEditor) {
+                            val total=runCatching { inputs.values.fold(0L){sum,raw->Math.addExact(sum,Form.parsePercent(raw))} }.getOrNull()
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text("比例合计 "+(total?.let{Form.percent(it)+"%"} ?: "—"),
+                                    modifier=Modifier.weight(1f),color=if(validRatios!=null)DirectSettlementGreen else MaterialTheme.colorScheme.error)
+                                TextButton(enabled=canEdit,onClick={
+                                    inputs=Form.defaults(p.partners,p.value.ratios.ifEmpty{p.suggested})
+                                    editing=false;ratioEditorOpen=false;confirmed=false
+                                }){Text("取消调整")}
+                            }
+                        }
+                        Button(enabled=canEdit && validRatios!=null,onClick={run{loadProfit(Form.ratios(partners,inputs));editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览利润分配")}
                         Button(enabled=canEdit && !editing && confirmed && v.ratios.isNotEmpty() && v.profit!=0L,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text("保存当日分配")}
-                        if(!profitOnly) OutlinedButton(enabled=canEdit,onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){Text("预览资金结算")}
+                        if(!profitOnly) {
+                            if(originalDayLayout) {
+                                HorizontalDivider()
+                                DirectSettlementCashHeading()
+                                DirectSettlementCheckCard(v.purchase,v.revenue,v.expense,v.shares.values.fold(0L,Math::addExact),
+                                    "预览利润/亏损分担")
+                            }
+                            Button(enabled=canEdit && validRatios!=null && v.unresolved.isEmpty(),onClick={run{loadProfit(Form.ratios(partners,inputs),"cash");editing=false;ratioEditorOpen=false;confirmed=true}},modifier=Modifier.fillMaxWidth()){
+                                Text(if(originalDayLayout) "生成当日资金轧差方案" else "预览资金结算")
+                            }
+                        }
                     } else {
-                        p.transfers.forEach { t->Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}") }
-                        Button(enabled=canEdit && confirmed,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text("生成结算单")}
+                        if(originalDayLayout) {
+                            DirectSettlementCashHeading()
+                            DirectSettlementCheckCard(v.purchase,v.revenue,v.expense,v.shares.values.fold(0L,Math::addExact),
+                                "预览利润/亏损分担")
+                            Text("每人最终余额",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            if(p.cashRows.isEmpty()) Text("个人轧差明细未返回，不按零处理。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                            p.cashRows.forEach { row ->
+                                DirectSettlementPartnerAmountsCard(row.name,row.purchasePaid,row.expensePaid,
+                                    row.revenueReceived,row.profitShare,row.balance,null)
+                            }
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text("最少转账方案",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                                p.cashCenterName?.let { Text("资金中心 · "+it,style=MaterialTheme.typography.bodySmall,color=DirectSettlementGreen) }
+                            }
+                            Text("服务器预览 · 尚未保存结算单",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                            if(p.transfers.isEmpty()) Text("本次预览无需转账",color=DirectSettlementGreen)
+                            p.transfers.forEach { t->DirectSettlementTransferCard(t, false, false, {}) }
+                            DirectSettlementShareButtons(scope,cloud,!busy && !pending && !dataChanged && confirmed && v.unresolved.isEmpty(),
+                                "天鲜果业_当日结算预览_$day"){DirectSettlementShareLines.preview(p)}
+                        } else p.transfers.forEach { t->Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}") }
+                        Button(enabled=canEdit && confirmed,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text(if(originalDayLayout) "确认生成资金轧差方案" else "生成结算单")}
                         TextButton(enabled=!busy,onClick={run{refresh()}}){Text("返回")}
                     }
                 }
                 val pay=payment
                 if(pay!=null) {
-                    Text("结算营业额 ${Form.amount(pay.revenue)}　利润 ${Form.amount(pay.profit)}")
+                    val localDisplay=savedSnapshot
+                    if(originalDayLayout) {
+                        val local=localDisplay?.bundle
+                        DirectSettlementSummaryCards(dailyMoney(pay.revenue),local?.let { localMoney(it.settlement.purchaseCost) } ?: "—",dailyMoney(pay.profit))
+                        Text("已保存结算依据",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                        if(localDisplay==null || local==null) Text("进货及个人明细待本机同步核对，未按零计入。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                        else {
+                            Text("进货及个人明细为本机已同步记录；转账金额以服务器核验结果为准。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                            DirectSettlementStoredAllocations(localDisplay.allocations,local.settlement.profit)
+                            DirectSettlementCashHeading()
+                            DirectSettlementCheckCard(localFen(local.settlement.purchaseCost),pay.revenue,localFen(local.settlement.expense),
+                                local.partners.fold(0L){n,row->Math.addExact(n,localFen(row.profitShare))},"已保存利润/亏损分担")
+                            Text("每人最终余额",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            local.partners.forEach { row ->
+                                val balance=localFen(row.balance)
+                                val related=pay.transfers.filter {
+                                    if(balance>=0) it.to==row.partnerId.toString() else it.from==row.partnerId.toString()
+                                }
+                                val paid=related.fold(0L){n,t->Math.addExact(n,t.paid)}
+                                DirectSettlementPartnerAmountsCard(row.partnerName,localFen(row.purchasePaid),localFen(row.expensePaid),
+                                    localFen(row.revenueReceived),localFen(row.profitShare),balance,paid,
+                                    if(pay.value.cutoffActive) "原轧差余额；累计结清覆盖后的余额请查看资金余额。" else null)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Text("最少转账方案",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                            Text(when(pay.value.status){1L->"已结清";2L->"部分结算";else->"未结算"},style=MaterialTheme.typography.bodySmall)
+                        }
+                    } else Text("结算营业额 ${Form.amount(pay.revenue)}　利润 ${Form.amount(pay.profit)}")
                     Text(if(pay.value.cutoffActive) "当日存在累计结清，原结算单只读；请在资金余额核对" else if(pay.value.frozen) "已记录实际转账，结算依据已固定" else if(pay.value.stale) "营业数据已变化，请重新生成结算" else "结算单已保存")
                     if(!profitOnly) pay.transfers.forEach { t->
-                        Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}")
-                        Text("已记录 ${Form.amount(t.paid)}")
-                        TextButton(enabled=canEdit && pay.value.mayPay(true),onClick={target=t;paymentInput=Form.amount(t.paid)}){Text("确认 / 撤销转账")}
+                        if(originalDayLayout) DirectSettlementTransferCard(t,true,canEdit && pay.value.mayPay(true)) {
+                            target=t;paymentInput=Form.amount(t.paid)
+                        } else {
+                            Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}")
+                            Text("已记录 ${Form.amount(t.paid)}")
+                            TextButton(enabled=canEdit && pay.value.mayPay(true),onClick={target=t;paymentInput=Form.amount(t.paid)}){Text("确认 / 撤销转账")}
+                        }
                     }
-                    if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}}){Text("调整利润 / 重新生成")}
+                    if(originalDayLayout && pay.transfers.isEmpty()) Text("原结算单无需转账",color=DirectSettlementGreen)
+                    if(originalDayLayout) DirectSettlementShareButtons(scope,cloud,!busy && !pending && !dataChanged && !pay.value.stale,
+                        "天鲜果业_当日结算_$day") {
+                        val local=localDisplay?.bundle
+                        val rows=local?.partners?.map { row ->
+                            DirectBusinessV115Finance.CashRow(row.partnerId.toString(),row.partnerName,localFen(row.purchasePaid),
+                                localFen(row.expensePaid),localFen(row.revenueReceived),localFen(row.profitShare),
+                                localFen(row.shouldKeep),localFen(row.balance))
+                        }.orEmpty()
+                        DirectSettlementShareLines.saved(pay,local?.let{localFen(it.settlement.purchaseCost)},
+                            local?.let{localFen(it.settlement.expense)},rows)
+                    }
+                    if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}},modifier=Modifier.fillMaxWidth()){Text("调整利润 / 重新生成")}
                 }
+                if(!profitOnly && current && modeReady) DirectFinanceHistoryReportSection(cloud,session,book,scope)
             }
             if(confirmSave && preview!=null) AlertDialog(onDismissRequest={confirmSave=false},title={Text("确认保存")},text={Text("按当前预览保存财务记录；不会执行真实银行转账。")},
                 confirmButton={TextButton(enabled=canEdit,onClick={val proof=preview!!;confirmSave=false;run{
@@ -267,6 +424,144 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
 /** Only previously saved native history. No getDailySummary, no local mutation,
  * no reconstruction from currently visible source sales. */
 private data class DirectLegacyFinanceSnapshot(val bundle:CashSettlementBundle?,val allocations:List<ProfitDistributionRecord>)
+
+private val DirectSettlementGreen=Color(0xFF13A868)
+private val DirectSettlementSoftGreen=Color(0xFFE9F8F0)
+private fun dailyMoney(fen:Long):String {
+    val value=java.math.BigDecimal.valueOf(fen,2)
+    return "¥"+(if(fen%100L==0L)value.stripTrailingZeros() else value).toPlainString()
+}
+private fun dailySigned(fen:Long):String = when {
+    fen>0 -> "+"+dailyMoney(fen)
+    fen<0 -> "-"+dailyMoney(Math.negateExact(fen))
+    else -> dailyMoney(0)
+}
+private fun localFen(value:Double):Long = java.math.BigDecimal.valueOf(value).movePointRight(2).longValueExact()
+private fun localMoney(value:Double):String = dailyMoney(localFen(value))
+
+/** Strict display admission for saved native details. This is not a proof
+ * for a financial write. No local daily-summary calculation or fallback. */
+private fun verifiedLocalDailyDisplay(payment:DirectBusinessV115Finance.Payment,
+    bundle:CashSettlementBundle?,allocations:List<ProfitDistributionRecord>):DirectLegacyFinanceSnapshot? {
+    val b=bundle ?: return null
+    val day=payment.scope.day
+    if(b.settlement.date!=day || localFen(b.settlement.revenue)!=payment.revenue ||
+        localFen(b.settlement.profit)!=payment.profit || b.settlement.status.toLong()!=payment.value.status) return null
+    data class TransferKey(val from:String,val to:String,val amount:Long,val paid:Long,val fromName:String,val toName:String)
+    val local=b.transfers.map {
+        if(it.date!=day || it.settlementId!=b.settlement.id || it.settlementKind!="DAILY") return null
+        TransferKey(it.fromPartnerId.toString(),it.toPartnerId.toString(),localFen(it.amount),localFen(it.settledAmount),it.fromPartnerName,it.toPartnerName)
+    }
+    val remote=payment.transfers.map { TransferKey(it.from,it.to,it.amount,it.paid,it.fromName,it.toName) }
+    if(local.size!=remote.size || local.toSet().size!=local.size || local.toSet()!=remote.toSet()) return null
+    val people=b.partners
+    if(people.isEmpty() || people.map{it.partnerId}.distinct().size!=people.size ||
+        people.any{it.date!=day || it.settlementId!=b.settlement.id}) return null
+    val ids=people.map{it.partnerId.toString()}.toSet()
+    if(remote.any{it.from !in ids || it.to !in ids}) return null
+    fun sum(values:List<Long>)=values.fold(0L,Math::addExact)
+    if(people.any {
+        val paid=localFen(it.purchasePaid);val expense=localFen(it.expensePaid);val received=localFen(it.revenueReceived)
+        val kept=localFen(it.shouldKeep)
+        paid<0 || expense<0 || received<0 || sum(listOf(paid,expense,localFen(it.profitShare)))!=kept ||
+            Math.subtractExact(kept,received)!=localFen(it.balance)
+    }) return null
+    if(sum(people.map{localFen(it.purchasePaid)})!=localFen(b.settlement.purchaseCost) ||
+        sum(people.map{localFen(it.expensePaid)})!=localFen(b.settlement.expense) ||
+        sum(people.map{localFen(it.revenueReceived)})!=payment.revenue ||
+        sum(people.map{localFen(it.profitShare)})!=payment.profit ||
+        sum(people.map{localFen(it.balance)})!=0L) return null
+    val byId=people.associateBy{it.partnerId}
+    if(allocations.map{it.partnerId}.distinct().size!=allocations.size ||
+        allocations.any{it.date!=day || it.partnerId !in byId || !it.ratio.isFinite() || it.ratio !in 0.0..1.000001 ||
+            localFen(it.allocatedProfit)!=localFen(byId.getValue(it.partnerId).profitShare)} ||
+        sum(allocations.map{localFen(it.allocatedProfit)})!=payment.profit) return null
+    return DirectLegacyFinanceSnapshot(b,allocations)
+}
+
+@Composable
+private fun DirectSettlementCashHeading() {
+    Text("资金轧差方案",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+    Text("当天未结清的金额会继续进入资金余额。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+}
+
+@Composable
+private fun DirectSettlementCheckCard(purchase:Long,revenue:Long,expense:Long,shares:Long,shareLabel:String) {
+    Card(colors=CardDefaults.cardColors(containerColor=Color(0xFFF8FAFC))) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text("结算前核对",fontWeight=FontWeight.Bold)
+            DirectSettlementSummaryRow("进货垫付合计",dailyMoney(purchase))
+            DirectSettlementSummaryRow("实际收款合计",dailyMoney(revenue))
+            DirectSettlementSummaryRow("费用垫付合计",dailyMoney(expense))
+            DirectSettlementSummaryRow(shareLabel,dailyMoney(shares))
+        }
+    }
+}
+
+@Composable
+private fun DirectSettlementStoredAllocations(rows:List<ProfitDistributionRecord>,profit:Double) {
+    Text(if(profit<0) "当日亏损分担" else "当日利润分担",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+    rows.filter { kotlin.math.abs(it.allocatedProfit)>0.005 || kotlin.math.abs(it.ratio)>0.000001 }.forEach { row ->
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(row.partnerName,fontWeight=FontWeight.Bold)
+                    Text(java.math.BigDecimal.valueOf(row.ratio).movePointRight(2).stripTrailingZeros().toPlainString()+"%",
+                        style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                }
+                val value=localFen(row.allocatedProfit)
+                Text(dailySigned(value),fontWeight=FontWeight.Bold,color=if(value<0)MaterialTheme.colorScheme.error else DirectSettlementGreen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectSettlementPartnerAmountsCard(name:String,purchase:Long,expense:Long,revenue:Long,
+    share:Long,balance:Long,paid:Long?,statusNote:String?=null) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(11.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Row {
+                Text(name,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                Text(when {balance>0->"应收 "+dailyMoney(balance);balance<0->"应补 "+dailyMoney(Math.negateExact(balance));else->"已平"},
+                    fontWeight=FontWeight.Bold,color=if(balance>0)DirectSettlementGreen else if(balance<0)MaterialTheme.colorScheme.error else Color.Gray)
+            }
+            Text("采购垫付 +${dailyMoney(purchase)} · 费用 +${dailyMoney(expense)} · "+
+                (if(share<0) "亏损 -${dailyMoney(Math.negateExact(share))}" else "利润 +${dailyMoney(share)}")+
+                " · 已收 -${dailyMoney(revenue)}",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+            if(statusNote!=null) Text(statusNote,style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            else if(paid==null) Text("服务器预览，尚未生成结算单。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            else if(balance!=0L) {
+                val need=if(balance<0)Math.negateExact(balance) else balance
+                val remaining=(need-paid).coerceAtLeast(0L)
+                Text(when {
+                    paid==0L -> "当日资金：未结算 · 结转 "+dailyMoney(need)
+                    remaining==0L -> "当日资金：已结清 "+dailyMoney(paid)
+                    else -> "当日资金：已结 "+dailyMoney(paid)+" · 结转 "+dailyMoney(remaining)
+                },style=MaterialTheme.typography.bodySmall,fontWeight=FontWeight.SemiBold,
+                    color=if(remaining==0L)DirectSettlementGreen else Color.DarkGray)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectSettlementTransferCard(t:DirectBusinessV115Finance.Transfer,saved:Boolean,canHandle:Boolean,onHandle:()->Unit) {
+    Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=DirectSettlementSoftGreen)) {
+        Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("${t.fromName}  →  ${t.toName}",fontWeight=FontWeight.Bold)
+                    Text(dailyMoney(t.amount),fontWeight=FontWeight.Bold,color=DirectSettlementGreen)
+                }
+                Text(if(!saved) "待生成结算单" else if(t.paid==t.amount) "已结清" else if(t.paid>0)
+                    "已结 ${dailyMoney(t.paid)} · 剩 ${dailyMoney(t.amount-t.paid)}" else "未结算",
+                    style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+            }
+            if(saved) TextButton(enabled=canHandle,onClick=onHandle){Text("处理")}
+        }
+    }
+}
 @Composable
 private fun DirectLegacyFinanceContent(snapshot:DirectLegacyFinanceSnapshot,profitOnly:Boolean) {
     fun fmt(v:Double)=java.math.BigDecimal.valueOf(v).setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()
@@ -274,11 +569,21 @@ private fun DirectLegacyFinanceContent(snapshot:DirectLegacyFinanceSnapshot,prof
     Text("不重新计算历史营业额；本机记录可能尚未同步完整。",style=MaterialTheme.typography.bodySmall)
     val b=snapshot.bundle
     if(b!=null) {
-        Text("营业额 ${fmt(b.settlement.revenue)}　采购 ${fmt(b.settlement.purchaseCost)}")
-        Text("开销 ${fmt(b.settlement.expense)}　利润 ${fmt(b.settlement.profit)}")
-        if(!profitOnly) b.transfers.forEach { t ->
-            Text("${t.fromPartnerName} → ${t.toPartnerName}　${fmt(t.amount)}")
-            Text("已记录 ${fmt(t.settledAmount)}",style=MaterialTheme.typography.bodySmall)
+        if(!profitOnly) {
+            DirectSettlementSummaryCards("¥"+fmt(b.settlement.revenue),"¥"+fmt(b.settlement.purchaseCost),"¥"+fmt(b.settlement.profit))
+            DirectSettlementSummaryRow("经营费用","¥"+fmt(b.settlement.expense))
+            Text("最少转账方案",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+            b.transfers.forEach { t ->
+                Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=DirectSettlementSoftGreen)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("${t.fromPartnerName} → ${t.toPartnerName}　${fmt(t.amount)}",fontWeight=FontWeight.Bold)
+                        Text("已记录 ${fmt(t.settledAmount)}",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        } else {
+            Text("营业额 ${fmt(b.settlement.revenue)}　采购 ${fmt(b.settlement.purchaseCost)}")
+            Text("开销 ${fmt(b.settlement.expense)}　利润 ${fmt(b.settlement.profit)}")
         }
     }
     snapshot.allocations.forEach { a -> Text("${a.partnerName}　${fmt(a.ratio*100)}%　${fmt(a.allocatedProfit)}") }

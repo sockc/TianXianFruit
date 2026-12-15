@@ -12,10 +12,14 @@ internal class DirectBusinessV115Finance(
     private val operations = DirectBusinessV115Operations(journal, transport)
     data class Transfer(val id:String?, val from:String, val to:String, val amount:Long, val paid:Long, val fromName:String=from, val toName:String=to)
     data class Partner(val id:String,val nativeId:String,val name:String)
+    /** Presentation of the exact native cash preview, never a client calculation. */
+    data class CashRow(val partner:String,val name:String,val purchasePaid:Long,val expensePaid:Long,
+        val revenueReceived:Long,val profitShare:Long,val shouldKeep:Long,val balance:Long)
     data class Preview(val scope:DirectBusinessV115.Scope, val kind:String,
         val requested:List<DirectBusinessV115.Ratio>?, val value:DirectBusinessV115.FinancePreview,
         val transfers:List<Transfer>, val partners:List<Partner> = emptyList(),
-        val suggested:List<DirectBusinessV115.Ratio> = emptyList())
+        val suggested:List<DirectBusinessV115.Ratio> = emptyList(),
+        val cashRows:List<CashRow> = emptyList(),val cashCenterName:String? = null)
     data class Payment(val scope:DirectBusinessV115.Scope, val value:DirectBusinessV115.Payment,
         val revenue:Long, val profit:Long, val transfers:List<Transfer>)
     private var preview:Preview?=null
@@ -47,6 +51,8 @@ internal class DirectBusinessV115Finance(
             require(entries.map{it.id}.distinct().size==entries.size && entries.map{it.nativeId}.distinct().size==entries.size)
             require(entries.map{it.id}.containsAll(parsed.ratios.map{it.partner}))
         } } ?: emptyList()
+        var cashRows=emptyList<CashRow>()
+        var cashCenterName:String?=null
         val transfers=if(kind=="cash") {
             val details=obj(r["details"])
             require(decimalFen(details["revenue"])==parsed.revenue && decimalFen(details["purchase"])==parsed.purchase &&
@@ -55,6 +61,10 @@ internal class DirectBusinessV115Finance(
             val rows=arr(details["rows"]).map(::obj)
             val ids=rows.map { str(it["partner_id"]) }
             require(ids.distinct().size==ids.size && center in ids)
+            // Earlier minimal fixtures omitted all row amounts. Never turn
+            // unavailable detail into zero; partial detail must fail closed.
+            cashRows=parseCashRows(rows,parsed)
+            cashCenterName=rows.single { it["partner_id"]==center }["partner_name"]?.let(::str)
             arr(details["transfers"]).map { raw ->
                 val t=obj(raw);val from=str(t["from_partner_id"]);val to=str(t["to_partner_id"]);val amount=decimalFen(t["amount"])
                 require(from!=to && from in ids && to in ids && amount>0 && (from==center || to==center))
@@ -67,7 +77,27 @@ internal class DirectBusinessV115Finance(
             require(entries.isEmpty() || (entries.size<=100 && entries.map{it.partner}.distinct().size==entries.size &&
                 partners.map{it.id}.containsAll(entries.map{it.partner}) && entries.sumOf{it.milliPercent}==100000L))
         } } ?: emptyList()
-        return Preview(scope,kind,requested,parsed,transfers,partners,suggested).also { preview=it }
+        return Preview(scope,kind,requested,parsed,transfers,partners,suggested,cashRows,cashCenterName).also { preview=it }
+    }
+    private fun parseCashRows(rows:List<Map<*,*>>,value:DirectBusinessV115.FinancePreview):List<CashRow> {
+        val fields=listOf("purchase_paid","expense_paid","revenue_received","profit_share","should_keep","balance")
+        if(rows.none { row->fields.any { row.containsKey(it) } }) return emptyList()
+        val result=rows.map { row ->
+            require(fields.all { row.containsKey(it) }) { "DIRECT_CASH_DETAIL_INCOMPLETE" }
+            CashRow(str(row["partner_id"]),str(row["partner_name"]),
+                decimalFen(row["purchase_paid"]),decimalFen(row["expense_paid"]),decimalFen(row["revenue_received"]),
+                decimalFen(row["profit_share"]),decimalFen(row["should_keep"]),decimalFen(row["balance"])).also {
+                require(it.purchasePaid>=0 && it.expensePaid>=0 && it.revenueReceived>=0 &&
+                    Math.addExact(Math.addExact(it.purchasePaid,it.expensePaid),it.profitShare)==it.shouldKeep &&
+                    Math.subtractExact(it.shouldKeep,it.revenueReceived)==it.balance) { "DIRECT_CASH_DETAIL_BALANCE" }
+            }
+        }
+        fun sum(values:List<Long>)=values.fold(0L,Math::addExact)
+        require(sum(result.map{it.purchasePaid})==value.purchase && sum(result.map{it.expensePaid})==value.expense &&
+            sum(result.map{it.revenueReceived})==value.revenue && sum(result.map{it.profitShare})==value.profit) {
+            "DIRECT_CASH_DETAIL_TOTAL"
+        }
+        return result
     }
     @Synchronized fun save(current:DirectBusinessV115.Scope,proof:Preview,operatingDay:String):Map<String,Any?> {
         check(current.day==operatingDay && current==proof.scope && preview===proof && !hasPending(current)) { "DIRECT_PREVIEW_REFRESH_REQUIRED" }
