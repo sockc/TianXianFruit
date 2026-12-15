@@ -14071,7 +14071,7 @@ private fun SettlementScreen(
                 if (financeRoute == DirectFinanceRoute.DIRECT) {
                     DirectBusinessV115FinancePanel(
                         cloudSyncManager, currentBook, workDate, false, onChanged,
-                        db = db, onWorkDateChange = onWorkDateChange
+                        db = db, onWorkDateChange = onWorkDateChange, dataVersion = dataVersion
                     )
                 } else SettlementDayContent(
                     db = db,
