@@ -86,12 +86,16 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             LaunchedEffect(scope) { while(true) { currentDay=BusinessDayClock.currentDay();delay(1000) } }
             suspend fun verifyMode():DirectBusinessV115History.Route {
                 val operating=BusinessDayClock.currentDay()
+                check(day<=operating) { "不能选择未来营业日；当前营业日 $operating（凌晨05:00切换）" }
                 val liveScope=scope.copy(day=operating)
                 val p=withContext(Dispatchers.IO) {
                     DirectBusinessV115.preferences(liveScope,cloud.directBusinessV115Call(session,book,liveScope,"/preferences",liveScope.body()))
                 }
                 val route=DirectBusinessV115History.route(p,day,operating)
-                check(route!=DirectBusinessV115History.Route.BLOCK) { "请先在共享管理启用新版结算" }
+                check(route!=DirectBusinessV115History.Route.BLOCK) {
+                    if(p.mode==DirectBusinessV115.Mode.LEGACY) "当前账本服务端尚未启用新版结算，请刷新共享管理"
+                    else "新版结算模式未核实，请同步后刷新"
+                }
                 modeReady=route==DirectBusinessV115History.Route.CURRENT_DIRECT
                 return route
             }
