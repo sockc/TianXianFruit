@@ -284,6 +284,10 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     OutlinedButton(enabled=!busy && !writing && next!=null,onClick={next?.let{query(it.start,it.end)}},modifier=Modifier.weight(1f)){Text("较新日期")}
                 }
             }
+            if(!historyOnly && filterRange.days>31) {
+                DirectFundRangeSummarySection(cloud,session,book,scope,filterRange,dataVersion,request,
+                    selected,!busy && !writing && cutoffFocus==null)
+            }
             if(dateFilter==DirectFundDateRange.Filter.ALL) Text("全部时间从 V115 生效日开始；切换前日期可自定义查询，缺失证据不按零。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                 Text("$start ～ $end",style=MaterialTheme.typography.labelMedium)
