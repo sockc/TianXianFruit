@@ -147,6 +147,33 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             catch(_:Exception){periodIssue=true}
             finally{periodBusy=false}
         }
+        // Each as-of request verifies the complete server prefix for ONE
+        // expanded date. No automatic 31-day scan or daily-residual accumulation.
+        var asOfPoints by remember(scope,start,end,request,dataVersion,result) {
+            mutableStateOf<Map<String,DirectFundAsOfV115.Point>>(emptyMap())
+        }
+        var asOfRequest by remember(scope,start,end,request,dataVersion,result) { mutableStateOf<String?>(null) }
+        var asOfBusy by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
+        var asOfIssue by remember(scope,start,end,request,dataVersion,result) { mutableStateOf<String?>(null) }
+        LaunchedEffect(scope,start,end,request,dataVersion,result,asOfRequest,writing,cutoffFocus) {
+            val reference=result ?: return@LaunchedEffect
+            val date=asOfRequest ?: return@LaunchedEffect
+            if(historyOnly || writing || cutoffFocus!=null || date>=end)return@LaunchedEffect
+            asOfBusy=true;asOfIssue=null
+            try {
+                val point=withContext(Dispatchers.IO) {
+                    check(db.ledgerId==book.id)
+                    val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/fund-evidence",
+                        scope.body()+mapOf("start" to date,"end" to date))
+                    DirectFundAsOfV115.point(reference,DirectFundBalanceV115.parse(scope,date,date,raw),date)
+                }
+                check(db.ledgerId==book.id && BusinessDayClock.currentDay()==today &&
+                    cloud.session()?.let(::sharedBusinessSessionKey)==identity)
+                asOfPoints=asOfPoints+(date to point)
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){asOfIssue=date}
+            finally{asOfBusy=false;asOfRequest=null}
+        }
         val selectedPerson=selected
         var savedReport by remember(scope,start,end,request,dataVersion,selectedPerson,result) {
             mutableStateOf<DirectFinanceHistoryReport.Report?>(null)
@@ -352,6 +379,11 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 DirectSettlementSummaryRow("期间代付（全部转出）",periodAmount(personal?.sent))
                                 Text("代收代付仅为所选期间核实的资金中心转入、转出；全部历史累计待补证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                             }
+                            val points=asOfPoints.values+DirectFundAsOfV115.endpoint(r)
+                            val zero=DirectFundAsOfV115.observedZero(points,focusId)
+                            HorizontalDivider()
+                            DirectSettlementSummaryRow("已核实日末归零",zero ?: "—")
+                            Text("仅显示已读取日期中最近的日末零余额，不等于完整历史最近归零日。未结起始日及涉及营业日待完整窗口证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                             Text("经营资金差非累计待结余额；缺失日期不按零处理。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                         }
                     }
@@ -500,6 +532,17 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 }
                                 Text(label,style=MaterialTheme.typography.labelSmall)
                                 if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
+                                val point=if(d.date==r.through)DirectFundAsOfV115.endpoint(r) else asOfPoints[d.date]
+                                val asOfBalance=point?.balances?.get(selected)
+                                DirectSettlementSummaryRow("截至当日累计未结",asOfBalance?.let(::directFundBalanceText) ?: "—")
+                                if(d.date<r.through && point==null) {
+                                    TextButton(enabled=!busy && !writing && !asOfBusy && cutoffFocus==null && d.state!="PRE_CUTOVER",
+                                        onClick={asOfRequest=d.date},contentPadding=PaddingValues(0.dp)) {
+                                        Text(if(asOfBusy && asOfRequest==d.date)"正在核对" else if(asOfIssue==d.date)"核对失败 · 重试" else "核对截至该日余额")
+                                    }
+                                } else if(point!=null && asOfBalance==null) {
+                                    Text("该日累计余额待核实",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                }
                                 if(person==null) Text("该日个人资金明细未核实，不按零处理。",style=MaterialTheme.typography.bodySmall)
                                 else {
                                     DirectSettlementSummaryRow("当日剩余差额",directFundBalanceText(person.residual))
@@ -527,7 +570,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                         } else Text(if(savedReportBusy && d.state=="VERIFIED_SAVED" && d.date<today)
                                             "正在核对已保存结算明细" else "个人采购、费用、收款、利润分项当前证据未提供；不使用旧核算金额代替。",
                                             style=MaterialTheme.typography.labelSmall,color=Color.Gray)
-                                        Text("截至该日累计未结未单独核实。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        Text(if(asOfBalance==null)"截至该日累计未结未单独核实。" else "截至日服务端独立快照 · 不累加当日剩余差额",
+                                            style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                                     }
                                 }
                             }
