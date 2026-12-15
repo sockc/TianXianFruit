@@ -147,3 +147,15 @@ class DirectFundRangeAndTransfersContract(unittest.TestCase):
         self.assertIn("/finance/cutoff/history",U)
         self.assertIn("确认时间",U)
         self.assertNotIn("controller.",U)
+
+
+class DirectFundWholeRangeContract(unittest.TestCase):
+    def test_explicit_bounded_whole_range_reads(self):
+        R=(B/"sync/DirectFundRangeSummaryV115.kt").read_text()
+        U=(B/"ui/DirectFundRangeSummaryUi.kt").read_text()
+        for token in ("range.days in 1L..3660L","DirectFundDateRange.previous(range,it)","pages.map{it.range}.distinct()","ready.map{it.openingBasis}.distinct()"):
+            self.assertIn(token,R)
+        for token in ("核对完整筛选范围","分段读取，非同一事务快照","不参与累计余额、结清或当前页分享","/finance/fund-evidence","/finance/unified-report"):
+            self.assertIn(token,U)
+        self.assertNotIn("controller.",U)
+        self.assertIn("DirectFundRangeSummarySection(",F)
