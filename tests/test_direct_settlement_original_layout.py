@@ -125,3 +125,8 @@ class DirectFundAsOfContract(unittest.TestCase):
             self.assertIn(token,P)
         self.assertNotIn("daily_residual",P)
         self.assertNotIn("controller.",P)
+    def test_optional_same_snapshot_trace_keeps_fallback(self):
+        self.assertIn('raw["display_fund_history"]', (B/"sync/DirectFundBalanceV115.kt").read_text())
+        for token in ("DirectFundAsOfV115.sameSnapshot(r,d.date)","未结时间范围","涉及营业日","最近归零/核对断点",
+                      "累计已执行转账","累计代收合伙人","累计代付合伙人"):
+            self.assertIn(token,F)
