@@ -11,7 +11,7 @@ import java.time.temporal.ChronoUnit
 internal object DirectFundBalanceV115 {
     data class Person(val id: String, val name: String, val residual: Long,
         val dailySent: Long, val dailyReceived: Long, val standaloneSent: Long,
-        val standaloneReceived: Long, val cleared: Boolean)
+        val standaloneReceived: Long, val cleared: Boolean, val savedBalance: Long? = null)
     data class Day(val date: String, val state: String, val people: List<Person>?,
         val ratioSource: String?)
     data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
@@ -20,6 +20,17 @@ internal object DirectFundBalanceV115 {
         val center: String?, val blockedDay: String?, val reason: String?,
         val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int,
         val transferPlan: TransferPlan? = null)
+    /** Supplement display only: match saved snapshot to independently validated fund evidence.
+     * Never derive a cumulative balance or finance write proof here. */
+    fun savedDetail(day:Day,person:Person,report:DirectFinanceHistoryReport.Report?):DirectFinanceHistoryReport.Person? {
+        if(day.state!="VERIFIED_SAVED" || person.savedBalance==null || report==null)return null
+        val row=report.days.singleOrNull{it.date==day.date && it.state=="SAVED"} ?: return null
+        val detail=row.people.singleOrNull{it.id==person.id} ?: return null
+        return detail.takeIf {
+            it.balance==person.savedBalance && it.sent==person.dailySent && it.received==person.dailyReceived &&
+                (if(row.status==1L) 0L else it.remaining)==person.residual
+        }
+    }
     private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
     private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
     private fun str(v: Any?) = (v as? String)?.takeIf { it.isNotBlank() } ?: error("FUND_TEXT")
@@ -137,7 +148,7 @@ internal object DirectFundBalanceV115 {
                 }
                 require(residual==if(full) 0L else Math.subtractExact(Math.addExact(base,sent),received))
                 require(clear==(saved!=null && saved!=0L && (full || ((sent>0L || received>0L) && residual==0L))))
-                Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff)
+                Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff,saved)
             }.also { require(it.map { p->p.id }.distinct().size==it.size) }
             Day(d,state,people,ratio)
         }
