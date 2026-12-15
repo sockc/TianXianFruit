@@ -20,10 +20,14 @@ internal object DirectFundBalanceV115 {
         val ratioSource: String?,val operating:Operating?=null,val personalOperating:List<PersonalOperating>?=null)
     data class Transfer(val focus: String, val from: String, val to: String, val amount: Long)
     data class TransferPlan(val transfers: List<Transfer>, val total: Long)
+    data class DisplayWindow(val rangeStart:String?,val businessDays:Long,val lastCheckpoint:String?,
+        val executedSinceCheckpoint:Long,val totalSent:Long,val totalReceived:Long)
+    data class DisplayHistory(val days:Map<String,Map<String,Long>>,val windows:Map<String,DisplayWindow>)
     data class Result(val through: String, val balances: Map<String, Long>?,
         val center: String?, val blockedDay: String?, val reason: String?,
         val days: List<Day>, val guardedCount: Int, val openingDefaultRuleCount: Int,
-        val transferPlan: TransferPlan? = null, val openingBasis:String?=null, val effectiveDay:String?=null)
+        val transferPlan: TransferPlan? = null, val openingBasis:String?=null, val effectiveDay:String?=null,
+        val displayHistory:DisplayHistory?=null)
     /** Supplement display only: match saved snapshot to independently validated fund evidence.
      * Never derive a cumulative balance or finance write proof here. */
     fun savedDetail(day:Day,person:Person,report:DirectFinanceHistoryReport.Report?):DirectFinanceHistoryReport.Person? {
@@ -60,6 +64,47 @@ internal object DirectFundBalanceV115 {
             require(sum(people.map{num(it[field])})==total)
         require(sum(people.map{num(it["raw_balance"])})==Math.subtractExact(v.closing,v.opening))
         return v
+    }
+    // Optional same-transaction display extension. Fail closed on malformed
+    // evidence without affecting the existing validated balance or preflight.
+    private fun displayHistory(value:Any?,start:String,end:String,effective:String,
+        basis:String,center:String,balances:Map<String,Long>):DisplayHistory? {
+        if(value==null)return null
+        val x=obj(value)
+        require(x["through"]==end && x["opening_basis"]==basis && x["center_partner_id"]==center &&
+            x["can_settle"]==false && x["count_policy"]=="NATIVE_BUSINESS_OR_FINANCIAL_ACTIVITY")
+        fun checkedBalances(v:Any?):Map<String,Long> {
+            val map=obj(v).entries.associate{id(it.key) to num(it.value)}
+            require(map.keys==balances.keys && map.values.fold(BigInteger.ZERO){s,n->s+BigInteger.valueOf(n)}==BigInteger.ZERO)
+            return map
+        }
+        val rows=arr(x["days"])
+        val dates=generateSequence(LocalDate.parse(maxOf(start,effective))){it.plusDays(1)}
+            .takeWhile{it.toString()<=end}.map{it.toString()}.toList()
+        require(rows.size==dates.size)
+        val daily=rows.mapIndexed{i,v->val d=obj(v);require(day(d["day"])==dates[i])
+            dates[i] to checkedBalances(d["balances"])}.toMap()
+        require(daily[end]==balances)
+        val windows=obj(x["windows"]).entries.associate{(key,value)->
+            val pid=id(key);val w=obj(value)
+            val first=w["range_start"]?.let(::day);val last=w["last_checkpoint"]?.let(::day)
+            val count=nonneg(w["business_days"])
+            require(first==null || first<=end);require(last==null || last<=end)
+            require(first==null || last==null || last<=first)
+            require(if(first==null)count==0L else count<=ChronoUnit.DAYS.between(LocalDate.parse(first),LocalDate.parse(end))+1)
+            pid to DisplayWindow(first,count,last,nonneg(w["executed_since_checkpoint"]),nonneg(w["total_sent"]),nonneg(w["total_received"]))
+        }
+        require(windows.keys==balances.keys)
+        val others=windows.filterKeys{it!=center}
+        require(others.all{(id,w)->(w.rangeStart!=null)==(balances.getValue(id)!=0L)})
+        val open=others.values.filter{it.rangeStart!=null}
+        val cw=windows.getValue(center)
+        require(cw.rangeStart==open.mapNotNull{it.rangeStart}.minOrNull())
+        require(cw.lastCheckpoint==(if(open.isEmpty())end else if(open.any{it.lastCheckpoint==null})null else open.mapNotNull{it.lastCheckpoint}.minOrNull()))
+        fun sum(values:Iterable<Long>)=values.fold(BigInteger.ZERO){s,n->s+BigInteger.valueOf(n)}
+        require(BigInteger.valueOf(cw.executedSinceCheckpoint)==sum(others.values.map{it.executedSinceCheckpoint}))
+        require(sum(windows.values.map{it.totalSent})==sum(windows.values.map{it.totalReceived}))
+        return DisplayHistory(daily,windows)
     }
     private fun obj(v: Any?) = v as? Map<*, *> ?: error("FUND_OBJECT")
     private fun arr(v: Any?) = v as? List<*> ?: error("FUND_ARRAY")
@@ -222,6 +267,7 @@ internal object DirectFundBalanceV115 {
         require(guarded.distinct().size==guarded.size &&
             guarded.filter{it>=start}.toSet()==days.filter{it.state=="GUARDED_HISTORY_AS_OF"}.map{it.date}.toSet())
         return Result(end,balances,center,null,null,days,guarded.size,defaultRules,
-            plan(raw["fund_transfer_plan"],end,scope.day,balances,center),proof(snapshot["opening_basis"]),effective)
+            plan(raw["fund_transfer_plan"],end,scope.day,balances,center),proof(snapshot["opening_basis"]),effective,
+            runCatching{displayHistory(raw["display_fund_history"],start,end,effective,proof(snapshot["opening_basis"]),center,balances)}.getOrNull())
     }
 }
