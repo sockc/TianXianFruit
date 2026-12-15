@@ -35,7 +35,7 @@ import kotlinx.coroutines.withContext
 internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBook,day:String,
     profitOnly:Boolean,onChanged:()->Unit,allowEdit:Boolean=true,db:AppDatabase?=null,
     protectRules: (String, String, () -> Unit) -> Unit = { _,_,_ -> },
-    onWorkDateChange: ((String) -> Unit)? = null) {
+    onWorkDateChange: ((String) -> Unit)? = null, dataVersion:Int?=null) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -65,6 +65,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             var inputs by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
             var editing by remember { mutableStateOf(false) }
             var ratioEditorOpen by remember { mutableStateOf(false) }
+            var observedDataVersion by remember { mutableStateOf(dataVersion) }
+            val dataChanged=dataVersion!=null && dataVersion!=observedDataVersion
             var confirmed by remember { mutableStateOf(false) }
             var currentDay by remember { mutableStateOf(BusinessDayClock.currentDay()) }
             var target by remember { mutableStateOf<DirectBusinessV115Finance.Transfer?>(null) }
@@ -94,6 +96,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 return route
             }
             suspend fun loadProfit(ratios:List<DirectBusinessV115.Ratio>?=null,kind:String="profit") {
+                observedDataVersion=dataVersion
                 val p=withContext(Dispatchers.IO){controller.readPreview(scope,kind,ratios)}
                 check(p.partners.isNotEmpty()) { "合伙人资料未完整返回" }
                 preview=p;payment=null;savedSnapshot=null;partners=p.partners
@@ -123,6 +126,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 return true
             }
             suspend fun refresh() {
+                observedDataVersion=dataVersion
                 preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;modeReady=false;confirmed=false
                 val route=verifyMode()
                 suspend fun readHistoricalCache() {
@@ -174,9 +178,12 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             }
             // Read-only refresh of the current data while idle; do not replace a user
             // edited percentage/amount or an explicit write preview during confirmation.
-            LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed) {
+            LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed,dataVersion,current) {
                 if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed) {
-                    delay(15000);run { refresh() }
+                    // A local sync generation is a refresh hint, not finance authority.
+                    // Keep the existing 15s polling for remote-only updates.
+                    delay(if(current && dataChanged) 500L else 15000L)
+                    run { refresh() }
                 }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=14.dp,vertical=4.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -196,6 +203,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+                if(dataChanged && current && !busy && (editing || confirmed || preview?.kind=="cash"))
+                    Text("账本数据已更新，请重新核对当前预览。正在编辑的比例不会被覆盖。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                 if(ruleNotice.isNotBlank()) Text(ruleNotice,style=MaterialTheme.typography.bodySmall)
                 if(pending) {
                     Text("有待核对的财务操作，先查询原操作结果。累计结清重试请使用资金余额页面。")
@@ -331,7 +340,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                             Text("服务器预览 · 尚未保存结算单",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                             if(p.transfers.isEmpty()) Text("本次预览无需转账",color=DirectSettlementGreen)
                             p.transfers.forEach { t->DirectSettlementTransferCard(t, false, false, {}) }
-                            DirectSettlementShareButtons(scope,cloud,!busy && !pending && confirmed && v.unresolved.isEmpty(),
+                            DirectSettlementShareButtons(scope,cloud,!busy && !pending && !dataChanged && confirmed && v.unresolved.isEmpty(),
                                 "天鲜果业_当日结算预览_$day"){DirectSettlementShareLines.preview(p)}
                         } else p.transfers.forEach { t->Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}") }
                         Button(enabled=canEdit && confirmed,onClick={confirmSave=true},modifier=Modifier.fillMaxWidth()){Text(if(originalDayLayout) "确认生成资金轧差方案" else "生成结算单")}
@@ -380,7 +389,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         }
                     }
                     if(originalDayLayout && pay.transfers.isEmpty()) Text("原结算单无需转账",color=DirectSettlementGreen)
-                    if(originalDayLayout) DirectSettlementShareButtons(scope,cloud,!busy && !pending && !pay.value.stale,
+                    if(originalDayLayout) DirectSettlementShareButtons(scope,cloud,!busy && !pending && !dataChanged && !pay.value.stale,
                         "天鲜果业_当日结算_$day") {
                         val local=localDisplay?.bundle
                         val rows=local?.partners?.map { row ->
