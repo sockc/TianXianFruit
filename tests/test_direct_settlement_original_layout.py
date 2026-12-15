@@ -85,3 +85,9 @@ class DirectSettlementShareContract(unittest.TestCase):
                       "validRatios!=null","取消调整","Form.ratios(partners,inputs)"):
             self.assertIn(token,D)
         self.assertIn("DirectSettlementShareLines.fund(r,start,names+latestNames,selected)",F)
+    def test_sync_hint_preserves_active_edit_and_confirmation(self):
+        self.assertIn("dataVersion = dataVersion",S)
+        self.assertIn("dataVersion!=null && dataVersion!=observedDataVersion",D)
+        self.assertIn('if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
+        self.assertIn("delay(if(current && dataChanged) 500L else 15000L)",D)
+        self.assertIn("!pending && !dataChanged && confirmed",D)
