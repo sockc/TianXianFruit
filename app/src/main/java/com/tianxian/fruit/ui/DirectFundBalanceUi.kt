@@ -377,13 +377,25 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 DirectSettlementSummaryRow("当前待付合伙人",total(center.payable))
                                 DirectSettlementSummaryRow("期间代收（全部转入）",periodAmount(personal?.received))
                                 DirectSettlementSummaryRow("期间代付（全部转出）",periodAmount(personal?.sent))
-                                Text("代收代付仅为所选期间核实的资金中心转入、转出；全部历史累计待补证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                val history=r.displayHistory?.windows?.get(focusId)
+                                DirectSettlementSummaryRow("累计代收合伙人",periodAmount(history?.totalReceived))
+                                DirectSettlementSummaryRow("累计代付合伙人",periodAmount(history?.totalSent))
+                                if(history==null) Text("代收代付仅为所选期间核实的资金中心转入、转出；全部历史累计待补证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                             }
                             val points=asOfPoints.values+DirectFundAsOfV115.endpoint(r)
                             val zero=DirectFundAsOfV115.observedZero(points,focusId)
+                            val window=r.displayHistory?.windows?.get(focusId)
                             HorizontalDivider()
-                            DirectSettlementSummaryRow("已核实日末归零",zero ?: "—")
-                            Text("仅显示已读取日期中最近的日末零余额，不等于完整历史最近归零日。未结起始日及涉及营业日待完整窗口证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            if(window!=null) {
+                                DirectSettlementSummaryRow("未结时间范围",window.rangeStart?.let{"$it ～ ${r.through}"} ?: "无未结范围")
+                                DirectSettlementSummaryRow("涉及营业日","${window.businessDays}天")
+                                DirectSettlementSummaryRow("最近归零/核对断点",window.lastCheckpoint ?: "—")
+                                DirectSettlementSummaryRow("累计已执行转账",amount(window.executedSinceCheckpoint))
+                                Text("同一服务端快照 · 营业日按原生经营日期统计，无经营时按财务活动日期。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            } else {
+                                DirectSettlementSummaryRow("已核实日末归零",zero ?: "—")
+                                Text("仅显示已读取日期中最近的日末零余额，不等于完整历史最近归零日。未结起始日及涉及营业日待完整窗口证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            }
                             Text("经营资金差非累计待结余额；缺失日期不按零处理。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                         }
                     }
@@ -532,7 +544,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 }
                                 Text(label,style=MaterialTheme.typography.labelSmall)
                                 if(d.ratioSource=="CURRENT_DEFAULT_RULES") Text("按当前默认利润规则计算",style=MaterialTheme.typography.labelSmall)
-                                val point=if(d.date==r.through)DirectFundAsOfV115.endpoint(r) else asOfPoints[d.date]
+                                val point=if(d.date==r.through)DirectFundAsOfV115.endpoint(r)
+                                    else DirectFundAsOfV115.sameSnapshot(r,d.date) ?: asOfPoints[d.date]
                                 val asOfBalance=selected?.let{point?.balances?.get(it)}
                                 DirectSettlementSummaryRow("截至当日累计未结",asOfBalance?.let(::directFundBalanceText) ?: "—")
                                 if(d.date<r.through && point==null) {
