@@ -91,3 +91,15 @@ class DirectSettlementShareContract(unittest.TestCase):
         self.assertIn('if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
         self.assertIn("delay(if(current && dataChanged) 500L else 15000L)",D)
         self.assertIn("!pending && !dataChanged && confirmed",D)
+
+class DirectFundPeriodContract(unittest.TestCase):
+    def test_period_report_has_independent_read_and_coverage(self):
+        P=(B/"sync/DirectFundPeriodV115.kt").read_text()
+        for token in ("/finance/unified-report","DirectUnifiedReportV115.parse(scope,start,end,raw)",
+                      "if(historyOnly || result==null)return@LaunchedEffect","仅核实小计","缺失日期不按零计入",
+                      "DirectFundPeriodV115.transfers(r)"):
+            self.assertIn(token,F)
+        self.assertIn("Math.addExact(dailyOut,standaloneOut)",P)
+        self.assertIn("dailyOut!=dailyIn || standaloneOut!=standaloneIn",P)
+        for token in ("db.","controller.","getDailySummary(","getFundPeriodSummary("):
+            self.assertNotIn(token,P)
