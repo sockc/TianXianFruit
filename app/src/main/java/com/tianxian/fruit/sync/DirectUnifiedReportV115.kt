@@ -14,7 +14,7 @@ internal object DirectUnifiedReportV115 {
     data class Allocation(val id:String,val name:String,val amount:Long,val days:Long,val ratio:Long?=null)
     data class CashPerson(val id:String,val name:String,val purchase:Long,val expense:Long,val revenue:Long,val share:Long,val balance:Long,val remaining:Long)
     data class Cash(val revenue:Long,val purchase:Long,val expense:Long,val profit:Long,val planned:Long,val paid:Long,val transfers:List<Transfer>,val people:List<CashPerson>)
-    data class Transfer(val from:String,val to:String,val amount:Long,val paid:Long)
+    data class Transfer(val from:String,val to:String,val amount:Long,val paid:Long,val confirmedAt:Long?=null)
     data class Day(val date:String,val state:String,val totals:Map<String,Long>?,val locations:List<Location>,
         val allocations:List<Allocation>?,val cash:Cash?)
     data class Report(val start:String,val end:String,val days:List<Day>,val totals:Map<String,Long>,
@@ -52,7 +52,9 @@ internal object DirectUnifiedReportV115 {
         require(ids.isNotEmpty() && ids.distinct().size==ids.size)
         val transfers=arr(x["transfers"]).map{v->val t=obj(v);val a=pos(t["amount"]);val p=pos(t["paid"])
             val f=id(t["from_partner_id"]);val to=id(t["to_partner_id"])
-            require(f!=to && f in ids && to in ids && a>0 && p<=a);Transfer(f,to,a,p)}
+            require(f!=to && f in ids && to in ids && a>0 && p<=a)
+            val at=t["confirmed_at"]?.let{runCatching{num(it).takeIf{n->n>0 && p>0}}.getOrNull()}
+            Transfer(f,to,a,p,at)}
         val planned=pos(x["planned"]);val paid=pos(x["paid"])
         require(sum(transfers.map{it.amount})==planned && sum(transfers.map{it.paid})==paid)
         val revenue=pos(x["revenue"]);val purchase=pos(x["purchase"]);val expense=pos(x["expense"]);val profit=num(x["profit"])
