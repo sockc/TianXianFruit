@@ -314,6 +314,48 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     }
                     Text("期间经营和结算分别读取；缺失日期不按零计入。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                 }
+                val focusId=selected
+                if(focusId!=null) {
+                    val personal=remember(r,periodReport,focusId){runCatching{DirectFundPeriodV115.personal(r,periodReport,focusId)}.getOrNull()}
+                    val center=remember(r){runCatching{DirectFundPeriodV115.centerPending(r)}.getOrNull()}
+                    fun periodAmount(v:Long?)=v?.let(::amount) ?: "—"
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                            Text(name(focusId)+" · 期间资金统计",fontWeight=FontWeight.Bold)
+                            Text("$start ～ $end",style=MaterialTheme.typography.labelSmall)
+                            if(periodBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                            DirectSettlementSummaryRow("期间个人采购",periodAmount(personal?.purchase))
+                            DirectSettlementSummaryRow("期间费用垫付",periodAmount(personal?.expense))
+                            DirectSettlementSummaryRow("期间营业收款",periodAmount(personal?.revenue))
+                            DirectSettlementSummaryRow(if((personal?.profit ?: 0)<0)"期间个人亏损" else "期间个人利润",periodAmount(personal?.profit))
+                            DirectSettlementSummaryRow("期间个人经营资金差",personal?.operatingBalance?.let(::directFundBalanceText) ?: "—")
+                            if(personal!=null) {
+                                Text("个人经营证据 ${personal.operatingDays}/${personal.requested} 天"+
+                                    if(personal.operatingDays<personal.requested)" · 仅核实小计" else "",
+                                    style=MaterialTheme.typography.labelSmall,color=if(personal.operatingDays<personal.requested)MaterialTheme.colorScheme.error else Color.Gray)
+                                if(personal.defaultRuleDays>0)Text("其中 ${personal.defaultRuleDays} 天按当前默认利润规则，非已保存分配。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            }
+                            HorizontalDivider()
+                            DirectSettlementSummaryRow("期间实际转出",periodAmount(personal?.sent))
+                            DirectSettlementSummaryRow("期间实际转入",periodAmount(personal?.received))
+                            DirectSettlementSummaryRow("期间已执行转账",periodAmount(personal?.executed))
+                            if(personal!=null)Text("个人实转证据 ${personal.transferDays}/${personal.requested} 天"+
+                                if(personal.transferDays<personal.requested)" · 仅核实小计" else "",
+                                style=MaterialTheme.typography.labelSmall,color=if(personal.transferDays<personal.requested)MaterialTheme.colorScheme.error else Color.Gray)
+                            if(focusId==r.center && center!=null) {
+                                HorizontalDivider()
+                                Text("资金中心",fontWeight=FontWeight.Bold)
+                                fun total(v:java.math.BigInteger)=java.math.BigDecimal(v,2).stripTrailingZeros().toPlainString()
+                                DirectSettlementSummaryRow("当前待收合伙人",total(center.receivable))
+                                DirectSettlementSummaryRow("当前待付合伙人",total(center.payable))
+                                DirectSettlementSummaryRow("期间代收（全部转入）",periodAmount(personal?.received))
+                                DirectSettlementSummaryRow("期间代付（全部转出）",periodAmount(personal?.sent))
+                                Text("代收代付仅为所选期间核实的资金中心转入、转出；全部历史累计待补证据。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            }
+                            Text("经营资金差非累计待结余额；缺失日期不按零处理。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                        }
+                    }
+                }
                 Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
                 Text("日期范围仅筛选明细。按服务器已接收数据计算，其他离线设备后续可能产生差额。",style=MaterialTheme.typography.bodySmall)
                 if(r.balances==null) {
@@ -469,14 +511,19 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                         DirectSettlementSummaryRow("当日实际转入",amount(person.dailyReceived))
                                         DirectSettlementSummaryRow("独立结清转出",amount(person.standaloneSent))
                                         DirectSettlementSummaryRow("独立结清转入",amount(person.standaloneReceived))
-                                        val detail=DirectFundBalanceV115.savedDetail(d,person,savedReport)
+                                        val unifiedDetail=runCatching{DirectFundPeriodV115.personalDay(d,person.id,
+                                            periodReport?.days?.singleOrNull{it.date==d.date})}.getOrNull()
+                                        val saved=DirectFundBalanceV115.savedDetail(d,person,savedReport)
+                                        val detail=unifiedDetail ?: saved?.let{
+                                            DirectFundBalanceV115.PersonalOperating(it.id,it.purchase,it.expense,it.revenue,it.profit,it.balance)
+                                        }
                                         if(detail!=null) {
                                             DirectSettlementSummaryRow("采购垫付",amount(detail.purchase))
                                             DirectSettlementSummaryRow("费用垫付",amount(detail.expense))
                                             DirectSettlementSummaryRow("营业收款",amount(detail.revenue))
                                             DirectSettlementSummaryRow(if(detail.profit<0)"亏损分担" else "利润分配",amount(detail.profit))
                                             DirectSettlementSummaryRow("原当日净额",directFundBalanceText(detail.balance))
-                                            Text("已保存结算快照 · 已与资金证据核对",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                            Text(when(d.state){"GUARDED_HISTORY_AS_OF"->"受保护历史归档";"CURRENT_RAW_PREVIEW"->"当日服务端原始证据";else->"已保存结算快照 · 已与资金证据核对"},style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                                         } else Text(if(savedReportBusy && d.state=="VERIFIED_SAVED" && d.date<today)
                                             "正在核对已保存结算明细" else "个人采购、费用、收款、利润分项当前证据未提供；不使用旧核算金额代替。",
                                             style=MaterialTheme.typography.labelSmall,color=Color.Gray)
