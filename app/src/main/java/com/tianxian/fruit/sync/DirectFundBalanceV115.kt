@@ -178,7 +178,10 @@ internal object DirectFundBalanceV115 {
                 require(clear==(saved!=null && saved!=0L && (full || ((sent>0L || received>0L) && residual==0L))))
                 Person(id(p["partner_id"]),str(p["name"]),residual,sent,received,ss,sr,clear||cutoff,saved)
             }.also { require(it.map { p->p.id }.distinct().size==it.size) }
-            Day(d,state,people,ratio,operating(r,state))
+            // Optional period display evidence is independent of the existing
+            // verified fund snapshot. A malformed/old extension must never
+            // block the original cumulative balance or its write preflight.
+            Day(d,state,people,ratio,runCatching{operating(r,state)}.getOrNull())
         }
         val snapshot=obj(raw["server_fund_snapshot"]);require(snapshot["through"]==end)
         val opening=obj(raw["legacy_opening"])
