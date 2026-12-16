@@ -65,7 +65,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('display.referenceReport?.cancel==true',UI)
         self.assertIn('Reference.parseCancel(nativeAccess.cancel(body),book,day,item,receipt)',UI)
         self.assertIn('nativeAccess.confirmed(day,receipt)',UI)
-        self.assertIn('item.key !in localCancelled',UI)
+        self.assertNotIn('item.key !in localCancelled',UI)
         self.assertIn('Reference.matchesEditorProof(proof,item,bookId,selectedDay,grant.editRevision)',UI)
         self.assertIn('referenceSelectionFromEditor=false',UI)
         self.assertNotIn('onClick={submitReferences(selected,fromEditor)}',UI)
