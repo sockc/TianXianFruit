@@ -22,6 +22,10 @@ internal fun rememberDirectFinanceRoute(cloud: CloudSyncManager, book: LedgerBoo
     var route by remember(identity, book.id, book.cloudBookId) { mutableStateOf(DirectFinanceRoute.BLOCK) }
     var directSeen by remember(identity, book.id, book.cloudBookId) { mutableStateOf(false) }
     LaunchedEffect(identity, book.id, book.cloudBookId, dataVersion) {
+        // A verified DIRECT route is sticky within this mounted account/book.
+        // Its panels still independently verify scope, current-day and write proofs.
+        // Global sync notifications must not tear down a visible DIRECT screen.
+        if (directSeen && route == DirectFinanceRoute.DIRECT) return@LaunchedEffect
         while (true) {
             try {
                 val day = BusinessDayClock.currentDay()
