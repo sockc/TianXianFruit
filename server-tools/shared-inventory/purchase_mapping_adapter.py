@@ -64,6 +64,7 @@ def attach_purchase_mapping(viewer_book, viewer_owner, requested_day, sources,
         for item in items:
             if counts.get((item["mapped_product_id"], item["unit"]), 0) > 1:
                 item["mapped_product_id"] = None
+                item["mapping_conflict"] = True
         result.append(dict(source, items=items))
     if seen != scope:
         raise ValueError("MISSING_SOURCE_STATUS")
