@@ -74,7 +74,6 @@ import com.tianxian.fruit.sync.CloudAuditInfo
 import com.tianxian.fruit.sync.CloudBookInfo
 import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
-import com.tianxian.fruit.sync.DirectFinanceRoute
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
 import com.tianxian.fruit.sync.SharedBusinessOwnNightV108 as ReferenceOwnNight
@@ -14022,21 +14021,7 @@ private fun SettlementScreen(
     onV64Rebuild: suspend (String) -> String,
     onChanged: () -> Unit
 ) {
-    // Only a fresh, explicit server LEGACY result admits the existing UI.
-    // A network failure must never be interpreted as legacy mode.
-    val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
-    if (financeRoute == DirectFinanceRoute.BLOCK) {
-        DirectFinanceModeUnavailable()
-        return
-    }
-    // Both modes use the established settlement navigation. Only data and
-    // write authority differ. A DIRECT route must never mount legacy writers.
-    var view by remember(currentBook.id, currentBook.cloudBookId, financeRoute) {
-        mutableStateOf(SettlementView.DAY)
-    }
-
-    val settlementDisplayCache = remember(currentBook.id, currentBook.cloudBookId, financeRoute,
-        cloudSyncManager.session()?.let(::sharedBusinessSessionKey)) { DirectSettlementDisplayCache() }
+    var view by remember(currentBook.id) { mutableStateOf(SettlementView.DAY) }
 
     // Avoid a full history scan on the daily settlement screen.
     // Fund balances load only when the balance tab is opened.
@@ -14071,22 +14056,7 @@ private fun SettlementScreen(
 
         when (view) {
             SettlementView.DAY ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    // The shared workDate can be a natural-day purchase date.
-                    // Only clamp the DIRECT settlement view, never the purchase
-                    // date or an already selected historical day. Keep the
-                    // mounted day stable across 05:00 while a proof is open.
-                    var directWorkDate by remember(currentBook.id, workDate) {
-                        mutableStateOf(BusinessDayClock.settlementDate(workDate))
-                    }
-                    DirectBusinessV115FinancePanel(
-                        cloudSyncManager, currentBook, directWorkDate, false, onChanged,
-                        db = db, onWorkDateChange = { selected ->
-                            directWorkDate = selected
-                            onWorkDateChange(selected)
-                        }, dataVersion = dataVersion
-                    )
-                } else SettlementDayContent(
+                SettlementDayContent(
                     db = db,
                     dataVersion = dataVersion,
                     workDate = workDate,
@@ -14097,35 +14067,18 @@ private fun SettlementScreen(
                 )
 
             SettlementView.BATCH ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged, displayCache=settlementDisplayCache)
-                } else SettlementBatchContent(
+                SettlementBatchContent(
                     db = db,
                     dataVersion = dataVersion,
                     onChanged = onChanged
                 )
 
             SettlementView.STATS ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    var nativeHistory by remember(currentBook.id,currentBook.cloudBookId) { mutableStateOf(false) }
-                    Column(Modifier.fillMaxSize()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            if(!nativeHistory) Button(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
-                            else OutlinedButton(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
-                            if(nativeHistory) Button(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
-                            else OutlinedButton(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
-                        }
-                        if(nativeHistory) SettlementStatsContent(
-                            db=db,dataVersion=dataVersion,protectHistoricalAction=protectHistoricalAction,
-                            onChanged=onChanged,allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY
-                        ) else DirectFundBalancePanel(cloudSyncManager,currentBook,db,dataVersion,onChanged,historyOnly=true,displayCache=settlementDisplayCache)
-                    }
-                } else SettlementStatsContent(
+                SettlementStatsContent(
                     db = db,
                     dataVersion = dataVersion,
                     protectHistoricalAction = protectHistoricalAction,
-                    onChanged = onChanged,
-                    allowLegacyUndo = financeRoute == DirectFinanceRoute.LEGACY
+                    onChanged = onChanged
                 )
         }
     }
@@ -17418,39 +17371,10 @@ private fun MoreScreen(
                 "生成报表",
                 { sub = MorePage.MENU }
             ) {
-                val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
-                val session=cloudSyncManager.session()
-                val identity=session?.let(::sharedBusinessSessionKey)
-                val reportDay=BusinessDayClock.currentDay()
-                val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,reportDay,route) {
-                    if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
-                        runCatching {
-                            com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,reportDay,
-                                cloudSyncManager.sharedBusinessResetDeviceId(session))
-                        }.getOrNull()
-                    else null
-                }
-                if(reportScope!=null && session!=null) {
-                    var reportTab by remember(currentBook.id,identity) { mutableIntStateOf(0) }
-                    Column(Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex=reportTab) {
-                            listOf("统一报表","结算快照","本机报表").forEachIndexed { i,label ->
-                                Tab(selected=reportTab==i,onClick={reportTab=i},text={Text(label)})
-                            }
-                        }
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            when(reportTab) {
-                                0 -> DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,exportEnabled=true)
-                                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
-                                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                    DirectFinanceHistoryReportSection(cloudSyncManager,session,currentBook,reportScope,exportEnabled=true)
-                                }
-                                else -> ReportContent(db,dataVersion,nativeOnly=true)
-                            }
-                        }
-                    }
-                } else ReportContent(db,dataVersion,nativeOnly=route!=DirectFinanceRoute.LEGACY &&
-                    (currentBook.cloudEnabled || currentBook.cloudBookId.isNotBlank()))
+                ReportContent(
+                    db = db,
+                    dataVersion = dataVersion
+                )
             }
         }
     }
@@ -17465,20 +17389,10 @@ private fun BusinessCenterContent(
     cloudSyncManager: CloudSyncManager
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
-    val session=cloudSyncManager.session()
-    val identity=session?.let(::sharedBusinessSessionKey)
-    val today=BusinessDayClock.currentDay()
-    val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,today,route) {
-        if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
-            runCatching { com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,today,
-                cloudSyncManager.sharedBusinessResetDeviceId(session)) }.getOrNull()
-        else null
-    }
     val labels =
         listOf(
             "经营统计",
-            if(route==DirectFinanceRoute.DIRECT)"本机经营分析" else "经营分析",
+            "经营分析",
             "经营天气",
             "个人汇总"
         )
@@ -17499,21 +17413,19 @@ private fun BusinessCenterContent(
 
         Box(Modifier.fillMaxSize()) {
             when (tab) {
-                0 -> if(reportScope!=null && session!=null)
-                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion)
-                else NativeOperatingReportScope(currentBook) {
-                    StatsContent(db=db,dataVersion=dataVersion)
-                }
+                0 ->
+                    StatsContent(
+                        db = db,
+                        dataVersion = dataVersion
+                    )
 
                 1 ->
-                    NativeOperatingReportScope(currentBook) {
-                        OperatingAnalysisContent(
-                            db = db,
-                            dataVersion = dataVersion,
-                            currentBook = currentBook,
-                            cloudSyncManager = cloudSyncManager
-                        )
-                    }
+                    OperatingAnalysisContent(
+                        db = db,
+                        dataVersion = dataVersion,
+                        currentBook = currentBook,
+                        cloudSyncManager = cloudSyncManager
+                    )
 
                 2 ->
                     WeatherDetailContent(
@@ -17526,11 +17438,11 @@ private fun BusinessCenterContent(
                         initialStoreId = null
                     )
 
-                else -> if(reportScope!=null && session!=null)
-                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,personalOnly=true)
-                else NativeOperatingReportScope(currentBook) {
-                    PersonalSummaryContent(db=db,dataVersion=dataVersion)
-                }
+                else ->
+                    PersonalSummaryContent(
+                        db = db,
+                        dataVersion = dataVersion
+                    )
             }
         }
     }
@@ -27136,20 +27048,6 @@ private fun PartnerProfitCombinedContent(
             if (tab == 0) {
                 PartnerContent(db, dataVersion, onChanged)
             } else {
-                val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
-                if (financeRoute == DirectFinanceRoute.BLOCK) {
-                    DirectFinanceModeUnavailable()
-                } else if (financeRoute == DirectFinanceRoute.DIRECT) {
-                var directDate by remember(currentBook.id) { mutableStateOf(BusinessDayClock.currentDay()) }
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-                        TextButton(onClick={directDate=LocalDate.parse(directDate).minusDays(1).toString()}){Text("‹")}
-                        TextButton(onClick={directDate=BusinessDayClock.currentDay()}){Text(directDate)}
-                        TextButton(enabled=directDate<BusinessDayClock.currentDay(),onClick={directDate=LocalDate.parse(directDate).plusDays(1).toString()}){Text("›")}
-                    }
-                    DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,directDate,true,onChanged,canEditProfit,db,protectHistoricalAction)
-                }
-                } else {
                 ProfitContent(
                     db = db,
                     dataVersion = dataVersion,
@@ -27157,7 +27055,6 @@ private fun PartnerProfitCombinedContent(
                     protectHistoricalAction = protectHistoricalAction,
                     onChanged = onChanged
                 )
-                }
             }
         }
     }
