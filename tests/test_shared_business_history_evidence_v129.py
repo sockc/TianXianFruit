@@ -15,8 +15,7 @@ class HistoricalReferenceEvidenceTest(unittest.TestCase):
         self.assertNotIn('sharedBusinessResetRequest(',body)
         self.assertNotIn('scheduleReferenceReadbackV109(',body)
         self.assertIn('day<=com.tianxian.fruit.ui.BusinessDayClock.currentDay()',body)
-        self.assertIn('private fun Display.referenceItems():List<Reference.Item> = emptyList()',UI)
-        self.assertIn('showIncludeControl=false',UI)
+        self.assertIn('val referenceAllowed=isCurrent && display.serverDay==selectedDay && display.online && !display.stale',UI)
 
     def test_daily_proof_is_bound_and_requires_native_match(self):
         self.assertIn('raw.getString("recipient")==book && raw.getString("day")==day',UI)
@@ -26,15 +25,11 @@ class HistoricalReferenceEvidenceTest(unittest.TestCase):
         self.assertIn('require(proof.native?.day==day)',R)
         self.assertIn('if(status.state!="SERVER_COMMITTED")return null',R)
 
-    def test_v115_does_not_revalidate_legacy_evidence_on_refresh(self):
-        body=UI.split('private fun refreshLocked(day: String): Display {',1)[1].split('fun setDefault(',1)[0]
-        for retired in ('readReferences(', 'readHistoryReferences(', 'mappings(g,', 'cache.storeEvidence(', 'wakeForSourceChanges('):
-            self.assertNotIn(retired,body)
-        self.assertIn('val direct=if(current)refreshDirect(day) else directState.unavailable()',body)
-        self.assertIn('display.direct.visibleTotals(selectedDay).takeIf { display.online && !display.stale }',UI)
-        screen=(B / "sync/DirectBusinessV115Screen.kt").read_text()
-        self.assertIn('fresh && day == selectedDay && mode == DirectBusinessV115.Mode.DIRECT',screen)
-        self.assertIn('actual.size==subscriptions.size && actual==expected',screen)
+    def test_only_complete_fresh_status_overwrites_evidence(self):
+        self.assertIn('if(mappingEnabled && current && !stale && (references!=null || rows.all { it.rows.isEmpty() }))',UI)
+        self.assertEqual(UI.count('cache.storeEvidence(day,references)'),1)
+        self.assertIn('else client.confirmCachedNative(selectedDay,proofInputs.items)',UI)
+        self.assertIn('if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)',UI)
 
 if __name__ == "__main__":
     unittest.main()

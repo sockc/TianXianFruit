@@ -4,11 +4,11 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 C=(ROOT/"app/src/main/java/com/tianxian/fruit/sync/CloudSyncManager.kt").read_text()
 class DispatchTests(unittest.TestCase):
-    def test_v115_retires_dispatch_but_preserves_purchase_auxiliary_work(self):
-        block=C.split("// V115 candidate: no automatic legacy shared-business posting.",1)[1].split("return CloudSyncResult(",1)[0]
-        self.assertNotIn("dispatchBusinessReferenceV108(current, cloudBook.id)",C)
-        for token in ('cloudBook.role == "OWNER"','blockedTables.isEmpty()','db.getPendingSyncChangeCount() == 0','db.getManualSyncConflictCount() == 0','enqueueSharedImport(book, current, cloudBook.id'):
+    def test_after_normal_customer_sync_and_before_auxiliary_work(self):
+        block=C.split("// V108: one server-side reconciliation wakeup",1)[1].split("// Only a successful normal push/pull",1)[0]
+        for token in ('scheduleSharedImport && customerSyncConfirmed','cloudBook.role == "OWNER"','blockedTables.isEmpty()','db.getPendingSyncChangeCount() == 0','db.getManualSyncConflictCount() == 0','dispatchBusinessReferenceV108(current, cloudBook.id)','pullAll(live, db, book, db.getServerCursor(), changedTables)'):
             self.assertIn(token,block)
+        self.assertEqual(C.count("dispatchBusinessReferenceV108(current, cloudBook.id)"),1)
         self.assertNotIn("Thread(",block)
         self.assertNotIn("delay(",block)
     def test_only_wakeup_scope_not_amounts(self):
@@ -21,10 +21,7 @@ class DispatchTests(unittest.TestCase):
         self.assertIn('e.statusCode in setOf(404, 405)',C)
         self.assertIn('referenceDispatchCooldown[scope] = now + 600_000L',C)
         self.assertIn('referenceDispatchCooldown.clear()',C)
-    def test_retired_reference_endpoints_cannot_write(self):
-        body=C.split("internal fun sharedBusinessResetRequest(",1)[1].split("internal fun directBusinessV115Call(",1)[0]
-        fence='check(endpoint.substringBefore(\'?\') !in setOf("/reference-reconcile", "/reference-manual", "/reference-cancel", "/reference-mappings"))'
-        self.assertIn(fence,body)
-        self.assertLess(body.index(fence),body.index("val result = requestJson"))
+    def test_failure_visible_without_ordinary_rollback(self):
+        self.assertIn('共享营业引用未确认，下次正常同步重新核对',C)
         self.assertIn('listOf(message, customerSyncNote, referenceCopyNote)',C)
 if __name__=="__main__":unittest.main()

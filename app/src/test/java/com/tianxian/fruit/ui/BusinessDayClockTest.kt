@@ -22,16 +22,6 @@ class BusinessDayClockTest {
         assertEquals("2026-12-01",BusinessDayClock.currentDay(Instant.parse("2026-11-30T21:00:00Z")))
     }
 
-    @Test fun directSettlementClampsNaturalDayBeforeFiveWithoutChangingHistory() {
-        val before=Instant.parse("2026-12-15T19:20:48Z")
-        val boundary=Instant.parse("2026-12-15T21:00:00Z")
-        assertEquals("2026-12-15",BusinessDayClock.settlementDate("2026-12-16",before))
-        assertEquals("2026-12-14",BusinessDayClock.settlementDate("2026-12-14",before))
-        assertEquals("2026-12-16",BusinessDayClock.settlementDate("2026-12-16",boundary))
-        assertEquals("2026-12-15",BusinessDayClock.settlementDate("2026-12-15",boundary))
-        assertEquals("2026-12-31",BusinessDayClock.settlementDate("2027-01-01",Instant.parse("2026-12-31T19:00:00Z")))
-    }
-
     @Test fun rolloverDoesNotMoveHistoryOrActiveEditor() {
         val old="2026-12-10"; val next="2026-12-11"
         assertEquals(next,BusinessDayClock.rollover(old,old,next,false))

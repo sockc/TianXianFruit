@@ -3518,7 +3518,41 @@ class CloudSyncManager(
             if(referenceAutoNotesV109.size>=128)referenceAutoNotesV109.clear()
             referenceAutoNotesV109[referenceAutoScope]=referenceAutoBlock
         }
-        // V115 candidate: no automatic legacy shared-business posting.
+        // V108: one server-side reconciliation wakeup within the existing ordinary
+        // sync, after local uploads, ordinary downloads and customer sync succeeded.
+        // Nothing is calculated or inserted into the local ledger by this request.
+        if (scheduleSharedImport && customerSyncConfirmed && cloudBook.role == "OWNER" &&
+            cloudBook.id == book.id && !sharedCollisionDeferred && conflictCount == 0 &&
+            blockedTables.isEmpty() && storeDailyBackfill.unresolved == 0 &&
+            db.getPendingSyncChangeCount() == 0 && db.getManualSyncConflictCount() == 0) {
+            try {
+                val report = dispatchBusinessReferenceV108(current, cloudBook.id)
+                if(report==null && referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]="自动引用接口暂不可用或正在退避"
+                if (report != null) {
+                    val changed = report.getInt("changed_count")
+                    val held = report.getInt("held_source_count") + report.getInt("held_target_count")
+                    if (changed > 0) {
+                        // Existing native sync event readback, not a separate posting
+                        // table or local amount calculation. Do not pull over fresh edits.
+                        check(db.getPendingSyncChangeCount() == 0 &&
+                            db.getManualSyncConflictCount() == 0) { "本机新增修改保留，引用结果下次同步" }
+                        val live = requireSession()
+                        check(sharedBusinessSessionKey(live) == sharedBusinessSessionKey(current)) { "账号已切换" }
+                        val pulled = pullAll(live, db, book, db.getServerCursor(), changedTables)
+                        downloadedCount += pulled.first
+                        cursor = pulled.second
+                        conflictCount = db.getManualSyncConflictCount()
+                        check(conflictCount == 0) { "引用结果需核对普通同步冲突" }
+                    }
+                    if (held > 0) referenceCopyNote = "共享营业部分待映射或核对（来源 ${report.getInt("held_source_count")}，位置 ${report.getInt("held_target_count")}）"
+                }
+            } catch (e: Exception) {
+                referenceCopyNote = "共享营业引用未确认，下次正常同步重新核对"
+                if(referenceAutoScope!=null)referenceAutoNotesV109[referenceAutoScope]=referenceCopyNote
+                db.setLastCloudSync(db.getLastCloudSyncAt(), referenceCopyNote)
+                android.util.Log.w("TianXianSync", "V108 reference reconciliation/readback incomplete", e)
+            }
+        }
         // Only a successful normal push/pull can admit auxiliary work. The
         // scan opens its own DB and does not hold the ordinary sync monitor.
         if (cloudBook.role == "OWNER" && !sharedCollisionDeferred && conflictCount == 0 && blockedTables.isEmpty() &&
@@ -5123,9 +5157,6 @@ class CloudSyncManager(
         }
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
             (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")))
-        check(endpoint.substringBefore('?') !in setOf("/reference-reconcile", "/reference-manual", "/reference-cancel", "/reference-mappings")) {
-            "旧营业计入及映射已退出，请使用新版共享营业"
-        }
         val actual = checked()
         if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")) {
             val device = sharedBusinessResetDeviceId(expected)
@@ -5136,51 +5167,6 @@ class CloudSyncManager(
         checked()
         return result as JSONObject
     }
-
-    // V115 candidate transport only; old UI writers are NOT switched in RC4A.
-    internal fun directBusinessV115Call(expected: CloudSession, book: LedgerBook,
-        scope: DirectBusinessV115.Scope, endpoint: String, body: Map<String, Any?>): Map<String, Any?> {
-        require(endpoint in DirectBusinessV115.endpoints)
-        require(scope.body().all { body[it.key] == it.value })
-        fun checked(): CloudSession {
-            val actual = requireSession()
-            val local = ledgerManager.getBook(book.id)
-            check(!closed && sharedBusinessSessionKey(actual) == scope.sessionKey &&
-                sharedBusinessSessionKey(expected) == scope.sessionKey &&
-                ledgerManager.currentBook().id == book.id && local != null && local.cloudEnabled &&
-                local.cloudBookId == scope.book && (endpoint == "/mode" || local.permission == "OWNER") &&
-                sharedBusinessResetDeviceId(actual) == scope.device) { "账号、账本或设备已切换" }
-            return actual
-        }
-        val actual = checked()
-        val result = requestJson(actual.baseUrl, "POST", DirectBusinessV115.BASE + endpoint,
-            DirectBusinessV115Json.body(body), actual.token) as JSONObject
-        checked()
-        val decoded = DirectBusinessV115Json.response(result)
-        if (endpoint in setOf("/mode", "/preferences")) {
-            val mode = DirectBusinessV115.mode(scope, decoded)
-            val latchKey = java.security.MessageDigest.getInstance("SHA-256")
-                .digest((actual.baseUrl.trimEnd('/') + "\n" + scope.book).toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-            val flags = appContext.getSharedPreferences("direct_business_mode_v115", Context.MODE_PRIVATE)
-            synchronized(DirectBusinessV115) {
-                if (mode == DirectBusinessV115.Mode.DIRECT) {
-                    check(flags.edit().putBoolean(latchKey, true).commit()) { "新版模式保存失败" }
-                } else {
-                    check(!flags.getBoolean(latchKey, false)) { "服务器结算模式与本机已确认状态不一致" }
-                }
-            }
-        }
-        return decoded
-    }
-
-    // V115 controller for callers in the existing finance UI. Explicit server preview
-    // and operation journal; no local finance mutation or automatic old-writer fallback.
-    internal fun directBusinessV115Finance(expected: CloudSession, book: LedgerBook): DirectBusinessV115Finance =
-        DirectBusinessV115Finance(DirectBusinessV115Journal(appContext),
-            DirectBusinessV115Operations.Transport { scope, path, body ->
-                directBusinessV115Call(expected, book, scope, path, body)
-            })
 
     private fun requireSession():
         CloudSession =

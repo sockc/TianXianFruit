@@ -74,8 +74,6 @@ import com.tianxian.fruit.sync.CloudAuditInfo
 import com.tianxian.fruit.sync.CloudBookInfo
 import com.tianxian.fruit.sync.LedgerManagementAccessPolicy
 import com.tianxian.fruit.sync.CloudSyncManager
-import com.tianxian.fruit.sync.DirectFinanceRoute
-import com.tianxian.fruit.sync.sharedBusinessSessionKey
 import com.tianxian.fruit.sync.SharedBusinessOwnEditorV108 as ReferenceOwnEditor
 import com.tianxian.fruit.sync.SharedBusinessOwnNightV108 as ReferenceOwnNight
 import com.tianxian.fruit.sync.SharedBusinessAdjacentNightV110 as ReferenceAdjacentNight
@@ -1565,8 +1563,6 @@ fun TianXianApp(
                         )
                     AppPage.SETTLEMENT ->
                         SettlementScreen(
-                            currentBook = liveCurrentBook,
-                            cloudSyncManager = cloudSyncManager,
                             db = db,
                             dataVersion = pageDataVersion,
                             workDate = workDate,
@@ -6053,7 +6049,6 @@ private fun HomeScreen(
     val summary = remember(dataVersion, selectedDateString) {
         db.getDailySummary(selectedDateString)
     }
-    val operatingView = rememberDirectOperatingView(cloudSyncManager, currentBook, selectedDateString, dataVersion, canViewBusiness)
     val homeProfitState = remember(db, dataVersion, selectedDateString, canViewBusiness) {
         mutableStateOf<OperatingAnalysisRecord?>(null)
     }
@@ -6522,29 +6517,25 @@ private fun HomeScreen(
                             PageSyncStatus(pageTitle = "首页")
                         }
                         Text(
-                            if (operatingView.nativeAnalyticsOnly && canViewBusiness) "📍 本机：$locationText" else "📍 $locationText",
+                            "📍 $locationText",
                             maxLines = 1,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (records.isEmpty()) Color.Gray else Color.DarkGray
                         )
 
                         if (canViewBusiness) {
-                            if (operatingView.label.isNotBlank()) Text(operatingView.label,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 DashboardTile(
                                     "💰",
                                     "营业额",
-                                    operatingView.amount(operatingView.revenue, money(summary.revenue)),
+                                    money(summary.revenue),
                                     SoftOrange,
                                     Modifier.weight(1f)
                                 )
                                 DashboardTile(
                                     "🛒",
-                                    if (!operatingView.usesNative && operatingView.purchase == null) "采购金额（本机）" else "采购金额",
-                                    if (operatingView.purchase == null) money(summary.purchaseCost)
-                                    else operatingView.amount(operatingView.purchase, money(summary.purchaseCost)),
+                                    "采购金额",
+                                    money(summary.purchaseCost),
                                     SoftBlue,
                                     Modifier.weight(1f)
                                 )
@@ -6554,13 +6545,13 @@ private fun HomeScreen(
                                 DashboardTile(
                                     "✅",
                                     "实际利润",
-                                    operatingView.amount(operatingView.profit, money(summary.profit)),
+                                    money(summary.profit),
                                     SoftGreen,
                                     Modifier.weight(1f)
                                 )
                                 DashboardTile(
                                     "🧮",
-                                    if (operatingView.nativeAnalyticsOnly) "本机预估利润" else "预估利润",
+                                    "预估利润",
                                     when {
                                         profitOpportunity == null -> "计算中…"
                                         !profitOpportunity.hasAvailableGoods -> "—"
@@ -6585,7 +6576,7 @@ private fun HomeScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        if (operatingView.nativeAnalyticsOnly) "👥 本机客户" else "👥 客户",
+                                        "👥 客户",
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Spacer(Modifier.weight(1f))
@@ -6844,7 +6835,7 @@ private fun HomeScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            if (operatingView.nativeAnalyticsOnly) "近7天本机营业额" else "最近7天营业额趋势",
+                                            "最近7天营业额趋势",
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -6878,7 +6869,7 @@ private fun HomeScreen(
     
                             if (rankings.isNotEmpty()) {
                                 Text(
-                                    "${selectedDate.monthValue}月"+(if (operatingView.nativeAnalyticsOnly) "本机" else "")+"营业额前三",
+                                    "${selectedDate.monthValue}月营业额前三",
                                     fontWeight = FontWeight.Bold
                                 )
     
@@ -12371,7 +12362,7 @@ private fun SessionScreen(
     // Keep the read-only refresh alive for the whole business page, not a lazy item.
     val sharedBusinessSection = rememberSharedBusinessResetSection(cloudSyncManager, currentBook, date,
         sharedEditGate, nativeVersion=dataVersion,
-        nativeAccess={ session -> cloudSyncManager.referenceNativeAccess(session,currentBook,db) }, cutoverReady={ db.ledgerId==currentBook.id && db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 }, onRequestEdit = { action ->
+        nativeAccess={ session -> cloudSyncManager.referenceNativeAccess(session,currentBook,db) }, onRequestEdit = { action ->
             onRequestLeave {
                 discardBusinessEdits()
                 action()
@@ -14012,8 +14003,6 @@ private fun loadPartnerFundDetail(
 
 @Composable
 private fun SettlementScreen(
-    currentBook: LedgerBook,
-    cloudSyncManager: CloudSyncManager,
     db: AppDatabase,
     dataVersion: Int,
     workDate: String,
@@ -14022,21 +14011,7 @@ private fun SettlementScreen(
     onV64Rebuild: suspend (String) -> String,
     onChanged: () -> Unit
 ) {
-    // Only a fresh, explicit server LEGACY result admits the existing UI.
-    // A network failure must never be interpreted as legacy mode.
-    val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
-    if (financeRoute == DirectFinanceRoute.BLOCK) {
-        DirectFinanceModeUnavailable()
-        return
-    }
-    // Both modes use the established settlement navigation. Only data and
-    // write authority differ. A DIRECT route must never mount legacy writers.
-    var view by remember(currentBook.id, currentBook.cloudBookId, financeRoute) {
-        mutableStateOf(SettlementView.DAY)
-    }
-
-    val settlementDisplayCache = remember(currentBook.id, currentBook.cloudBookId, financeRoute,
-        cloudSyncManager.session()?.let(::sharedBusinessSessionKey)) { DirectSettlementDisplayCache() }
+    var view by remember { mutableStateOf(SettlementView.DAY) }
 
     // Avoid a full history scan on the daily settlement screen.
     // Fund balances load only when the balance tab is opened.
@@ -14071,22 +14046,7 @@ private fun SettlementScreen(
 
         when (view) {
             SettlementView.DAY ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    // The shared workDate can be a natural-day purchase date.
-                    // Only clamp the DIRECT settlement view, never the purchase
-                    // date or an already selected historical day. Keep the
-                    // mounted day stable across 05:00 while a proof is open.
-                    var directWorkDate by remember(currentBook.id, workDate) {
-                        mutableStateOf(BusinessDayClock.settlementDate(workDate))
-                    }
-                    DirectBusinessV115FinancePanel(
-                        cloudSyncManager, currentBook, directWorkDate, false, onChanged,
-                        db = db, onWorkDateChange = { selected ->
-                            directWorkDate = selected
-                            onWorkDateChange(selected)
-                        }, dataVersion = dataVersion
-                    )
-                } else SettlementDayContent(
+                SettlementDayContent(
                     db = db,
                     dataVersion = dataVersion,
                     workDate = workDate,
@@ -14097,59 +14057,21 @@ private fun SettlementScreen(
                 )
 
             SettlementView.BATCH ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged, displayCache=settlementDisplayCache)
-                } else SettlementBatchContent(
+                SettlementBatchContent(
                     db = db,
                     dataVersion = dataVersion,
                     onChanged = onChanged
                 )
 
             SettlementView.STATS ->
-                if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    var nativeHistory by remember(currentBook.id,currentBook.cloudBookId) { mutableStateOf(false) }
-                    Column(Modifier.fillMaxSize()) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            if(!nativeHistory) Button(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
-                            else OutlinedButton(onClick={nativeHistory=false},modifier=Modifier.weight(1f)){Text("新版结清")}
-                            if(nativeHistory) Button(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
-                            else OutlinedButton(onClick={nativeHistory=true},modifier=Modifier.weight(1f)){Text("本机结算记录")}
-                        }
-                        if(nativeHistory) SettlementStatsContent(
-                            db=db,dataVersion=dataVersion,protectHistoricalAction=protectHistoricalAction,
-                            onChanged=onChanged,allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY
-                        ) else DirectFundBalancePanel(cloudSyncManager,currentBook,db,dataVersion,onChanged,historyOnly=true,displayCache=settlementDisplayCache)
-                    }
-                } else SettlementStatsContent(
+                SettlementStatsContent(
                     db = db,
                     dataVersion = dataVersion,
                     protectHistoricalAction = protectHistoricalAction,
-                    onChanged = onChanged,
-                    allowLegacyUndo = financeRoute == DirectFinanceRoute.LEGACY
+                    onChanged = onChanged
                 )
         }
     }
-}
-
-// Shared visual primitives from the original settlement page. They do not
-// read a ledger or provide any finance write authority.
-@Composable
-internal fun DirectSettlementPageHeader() {
-    PageHeader("当日结算", "先确认当日利润 / 亏损分担，再按资金中心执行实际转账")
-}
-
-@Composable
-internal fun DirectSettlementSummaryCards(revenue: String, purchase: String, profit: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MiniSummaryCard("营业额", revenue, Modifier.weight(1f), SoftGreen)
-        MiniSummaryCard("进货", purchase, Modifier.weight(1f), SoftPurple)
-        MiniSummaryCard("利润", profit, Modifier.weight(1f), SoftOrange)
-    }
-}
-
-@Composable
-internal fun DirectSettlementSummaryRow(label: String, value: String, bold: Boolean = false) {
-    SummaryRow(label, value, bold)
 }
 
 private fun buildDailySettlementShareLines(
@@ -16274,8 +16196,7 @@ private fun SettlementStatsContent(
     db: AppDatabase,
     dataVersion: Int,
     protectHistoricalAction: (String, String, () -> Unit) -> Unit,
-    onChanged: () -> Unit,
-    allowLegacyUndo: Boolean = true
+    onChanged: () -> Unit
 ) {
     var filter by remember {
         mutableStateOf(HistoryTimeFilter.THIS_MONTH)
@@ -16287,7 +16208,7 @@ private fun SettlementStatsContent(
     var customEnd by remember {
         mutableStateOf(today.toString())
     }
-    var undoCutoffKey by remember(db, allowLegacyUndo) {
+    var undoCutoffKey by remember {
         mutableStateOf<String?>(null)
     }
 
@@ -16338,8 +16259,7 @@ private fun SettlementStatsContent(
         item {
             PageHeader(
                 "结算记录",
-                if (allowLegacyUndo) "记录最少转账方案和“结清截至今日”的实际资金转账"
-                else "本机已同步的结算记录 · 只读；新版结清撤销请到资金余额核对"
+                "记录最少转账方案和“结清截至今日”的实际资金转账"
             )
         }
 
@@ -16581,7 +16501,6 @@ private fun SettlementStatsContent(
                     }
 
                     if (
-                        allowLegacyUndo &&
                         record.kind in setOf("CUTOFF", "CUTOFF_CENTER") &&
                         record.status != 3
                     ) {
@@ -16599,7 +16518,7 @@ private fun SettlementStatsContent(
         }
     }
 
-    undoCutoffKey?.takeIf { allowLegacyUndo }?.let { batchKey ->
+    undoCutoffKey?.let { batchKey ->
         ConfirmActionDialog(
             title = "撤销本次结清",
             text =
@@ -16613,7 +16532,7 @@ private fun SettlementStatsContent(
                 "",
                 "撤销结清已结算资金记录"
             ) {
-                val ok = allowLegacyUndo && db.undoCutoffSettlement(batchKey)
+                val ok = db.undoCutoffSettlement(batchKey)
                 undoCutoffKey = null
                 if (ok) {
                     onChanged()
@@ -17290,12 +17209,10 @@ private fun MoreScreen(
                         MorePage.MENU
                 }
             ) {
-                NativeOperatingReportScope(currentBook) {
-                    StatsContent(
-                        db,
-                        dataVersion
-                    )
-                }
+                StatsContent(
+                    db,
+                    dataVersion
+                )
             }
         }
 
@@ -17306,22 +17223,18 @@ private fun MoreScreen(
                     sub = MorePage.MENU
                 }
             ) {
-                NativeOperatingReportScope(currentBook) {
-                    OperatingAnalysisContent(
-                        db = db,
-                        dataVersion = dataVersion,
-                        currentBook = currentBook,
-                        cloudSyncManager = cloudSyncManager
-                    )
-                }
+                OperatingAnalysisContent(
+                    db = db,
+                    dataVersion = dataVersion,
+                    currentBook = currentBook,
+                    cloudSyncManager = cloudSyncManager
+                )
             }
         }
 
         MorePage.PROFIT_PROJECTION -> {
             SubPage("利润分析", { sub = MorePage.MENU }) {
-                NativeOperatingReportScope(currentBook) {
-                    ProfitProjectionContent(db, dataVersion, initialProjectionDate)
-                }
+                ProfitProjectionContent(db, dataVersion, initialProjectionDate)
             }
         }
 
@@ -17333,12 +17246,10 @@ private fun MoreScreen(
                         MorePage.MENU
                 }
             ) {
-                NativeOperatingReportScope(currentBook) {
-                    PersonalSummaryContent(
-                        db = db,
-                        dataVersion = dataVersion
-                    )
-                }
+                PersonalSummaryContent(
+                    db = db,
+                    dataVersion = dataVersion
+                )
             }
         }
 
@@ -17402,8 +17313,6 @@ private fun MoreScreen(
                 { sub = MorePage.MENU }
             ) {
                 PartnerProfitCombinedContent(
-                    currentBook = currentBook,
-                    cloudSyncManager = cloudSyncManager,
                     db = db,
                     dataVersion = dataVersion,
                     canEditProfit = BookPermissions.has(currentBook, systemRole, BookPermissions.PROFIT_EDIT),
@@ -17418,39 +17327,10 @@ private fun MoreScreen(
                 "生成报表",
                 { sub = MorePage.MENU }
             ) {
-                val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
-                val session=cloudSyncManager.session()
-                val identity=session?.let(::sharedBusinessSessionKey)
-                val reportDay=BusinessDayClock.currentDay()
-                val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,reportDay,route) {
-                    if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
-                        runCatching {
-                            com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,reportDay,
-                                cloudSyncManager.sharedBusinessResetDeviceId(session))
-                        }.getOrNull()
-                    else null
-                }
-                if(reportScope!=null && session!=null) {
-                    var reportTab by remember(currentBook.id,identity) { mutableIntStateOf(0) }
-                    Column(Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex=reportTab) {
-                            listOf("统一报表","结算快照","本机报表").forEachIndexed { i,label ->
-                                Tab(selected=reportTab==i,onClick={reportTab=i},text={Text(label)})
-                            }
-                        }
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            when(reportTab) {
-                                0 -> DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,exportEnabled=true)
-                                1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
-                                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                    DirectFinanceHistoryReportSection(cloudSyncManager,session,currentBook,reportScope,exportEnabled=true)
-                                }
-                                else -> ReportContent(db,dataVersion,nativeOnly=true)
-                            }
-                        }
-                    }
-                } else ReportContent(db,dataVersion,nativeOnly=route!=DirectFinanceRoute.LEGACY &&
-                    (currentBook.cloudEnabled || currentBook.cloudBookId.isNotBlank()))
+                ReportContent(
+                    db = db,
+                    dataVersion = dataVersion
+                )
             }
         }
     }
@@ -17465,20 +17345,10 @@ private fun BusinessCenterContent(
     cloudSyncManager: CloudSyncManager
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    val route=rememberDirectFinanceRoute(cloudSyncManager,currentBook,dataVersion)
-    val session=cloudSyncManager.session()
-    val identity=session?.let(::sharedBusinessSessionKey)
-    val today=BusinessDayClock.currentDay()
-    val reportScope=remember(identity,currentBook.id,currentBook.cloudBookId,today,route) {
-        if(route==DirectFinanceRoute.DIRECT && session!=null && identity!=null && currentBook.permission=="OWNER")
-            runCatching { com.tianxian.fruit.sync.DirectBusinessV115.Scope(identity,currentBook.cloudBookId,today,
-                cloudSyncManager.sharedBusinessResetDeviceId(session)) }.getOrNull()
-        else null
-    }
     val labels =
         listOf(
             "经营统计",
-            if(route==DirectFinanceRoute.DIRECT)"本机经营分析" else "经营分析",
+            "经营分析",
             "经营天气",
             "个人汇总"
         )
@@ -17499,21 +17369,19 @@ private fun BusinessCenterContent(
 
         Box(Modifier.fillMaxSize()) {
             when (tab) {
-                0 -> if(reportScope!=null && session!=null)
-                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion)
-                else NativeOperatingReportScope(currentBook) {
-                    StatsContent(db=db,dataVersion=dataVersion)
-                }
+                0 ->
+                    StatsContent(
+                        db = db,
+                        dataVersion = dataVersion
+                    )
 
                 1 ->
-                    NativeOperatingReportScope(currentBook) {
-                        OperatingAnalysisContent(
-                            db = db,
-                            dataVersion = dataVersion,
-                            currentBook = currentBook,
-                            cloudSyncManager = cloudSyncManager
-                        )
-                    }
+                    OperatingAnalysisContent(
+                        db = db,
+                        dataVersion = dataVersion,
+                        currentBook = currentBook,
+                        cloudSyncManager = cloudSyncManager
+                    )
 
                 2 ->
                     WeatherDetailContent(
@@ -17526,11 +17394,11 @@ private fun BusinessCenterContent(
                         initialStoreId = null
                     )
 
-                else -> if(reportScope!=null && session!=null)
-                    DirectUnifiedReportScreen(cloudSyncManager,session,currentBook,reportScope,dataVersion,personalOnly=true)
-                else NativeOperatingReportScope(currentBook) {
-                    PersonalSummaryContent(db=db,dataVersion=dataVersion)
-                }
+                else ->
+                    PersonalSummaryContent(
+                        db = db,
+                        dataVersion = dataVersion
+                    )
             }
         }
     }
@@ -19317,8 +19185,7 @@ private fun PersonalSummaryTrendChart(
 @Composable
 private fun ReportContent(
     db: AppDatabase,
-    dataVersion: Int,
-    nativeOnly: Boolean = false
+    dataVersion: Int
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -19487,10 +19354,9 @@ private fun ReportContent(
             cashSettlements,
             businessSummaries,
             businessRecords,
-            rankings,
-            nativeOnly
+            rankings
         ) {
-            val built = buildReportLines(
+            buildReportLines(
                 reportType = reportType,
                 detail = detail,
                 periodLabel = periodLabel,
@@ -19500,9 +19366,6 @@ private fun ReportContent(
                 businessRecords = businessRecords,
                 rankings = rankings
             )
-            if (nativeOnly && built.isNotEmpty())
-                built.take(2) + ReportLine("口径：本机记录及已同步财务快照，未合并直接共享营业明细", ReportLineStyle.MUTED) + built.drop(2)
-            else built
         }
 
     fun reportBaseName(): String {
@@ -19530,7 +19393,7 @@ private fun ReportContent(
                         queryEnd.replace("-", "")
             }
 
-        return "天鲜果业_${suffix}_${if (nativeOnly) "本机记录_" else ""}$datePart"
+        return "天鲜果业_${suffix}_$datePart"
     }
 
     fun validateBeforeGenerate(): Boolean {
@@ -19561,7 +19424,7 @@ private fun ReportContent(
         item {
             PageHeader(
                 "生成报表",
-                if (nativeOnly) "本机记录报表 · 未合并直接共享营业明细" else "按时间生成经营 / 资金报表，可直接分享到微信等应用"
+                "按时间生成经营 / 资金报表，可直接分享到微信等应用"
             )
         }
 
@@ -27105,8 +26968,6 @@ private fun BackupContent(
 
 @Composable
 private fun PartnerProfitCombinedContent(
-    currentBook: LedgerBook,
-    cloudSyncManager: CloudSyncManager,
     db: AppDatabase,
     dataVersion: Int,
     canEditProfit: Boolean,
@@ -27136,20 +26997,6 @@ private fun PartnerProfitCombinedContent(
             if (tab == 0) {
                 PartnerContent(db, dataVersion, onChanged)
             } else {
-                val financeRoute = rememberDirectFinanceRoute(cloudSyncManager, currentBook, dataVersion)
-                if (financeRoute == DirectFinanceRoute.BLOCK) {
-                    DirectFinanceModeUnavailable()
-                } else if (financeRoute == DirectFinanceRoute.DIRECT) {
-                var directDate by remember(currentBook.id) { mutableStateOf(BusinessDayClock.currentDay()) }
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-                        TextButton(onClick={directDate=LocalDate.parse(directDate).minusDays(1).toString()}){Text("‹")}
-                        TextButton(onClick={directDate=BusinessDayClock.currentDay()}){Text(directDate)}
-                        TextButton(enabled=directDate<BusinessDayClock.currentDay(),onClick={directDate=LocalDate.parse(directDate).plusDays(1).toString()}){Text("›")}
-                    }
-                    DirectBusinessV115FinancePanel(cloudSyncManager,currentBook,directDate,true,onChanged,canEditProfit,db,protectHistoricalAction)
-                }
-                } else {
                 ProfitContent(
                     db = db,
                     dataVersion = dataVersion,
@@ -27157,7 +27004,6 @@ private fun PartnerProfitCombinedContent(
                     protectHistoricalAction = protectHistoricalAction,
                     onChanged = onChanged
                 )
-                }
             }
         }
     }

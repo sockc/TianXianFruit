@@ -24,15 +24,14 @@ class ReferenceV109Contract(unittest.TestCase):
             self.assertIn(field,body)
         for field in ('"amount"','"revenue"','"expense"','"profit"'):
             self.assertNotIn(field,body)
-        self.assertEqual(C.count('"/reference-cancel"'),4) # includes V115 deny fence
+        self.assertEqual(C.count('"/reference-cancel"'),3)
         cancel=C.split("private fun submitReferenceCancelV112(",1)[1].split("private fun confirmReferenceCancelledV112(",1)[0]
         self.assertIn('db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0',cancel)
         self.assertIn('body.getString("device_id")==sharedBusinessResetDeviceId(expected)',cancel)
         self.assertIn('referenceScopeMatchesV109(expected,book,db)',cancel)
         self.assertEqual(cancel.count('sharedBusinessResetRequest(expected,"POST","/reference-cancel",body)'),1)
         self.assertIn('scheduleReferenceReadbackV109(expected,book,db)',cancel)
-        self.assertIn('showIncludeControl=false',UI)
-        self.assertNotIn('cancelSelection?.let { (item,receipt) ->',UI)
+        self.assertIn('selected.all(::cancellationReadbackReady)',UI)
         self.assertIn('nativeAccess.confirmed(day,receipt)',UI)
         self.assertNotIn('"/sync/push',UI)
 
@@ -49,10 +48,10 @@ class ReferenceV109Contract(unittest.TestCase):
         self.assertIn('numbers(row,moneyFields)==expected.money',P)
         self.assertIn('splitMap(JSONArray(row.getString("receipt_splits_json")))==expected.splits',P)
         self.assertIn('referenceOwnEditProtected(book.id,receipt.target)',C)
-        self.assertIn('private fun Display.referenceItems():List<Reference.Item> = emptyList()',UI)
+        self.assertIn('referenceItems.filter { it.key in localConfirmed }',UI)
         self.assertIn('val confirmed=item.key in localConfirmed && (status==null || status.state=="SERVER_COMMITTED")',UI)
         self.assertIn('if(confirmed) BusinessShareStatusIcon(Color(0xFF13A868),confirmed=true)',UI)
-        self.assertNotIn('if(isCurrent && !confirmed)',UI)
+        self.assertIn('if(isCurrent && !confirmed)',UI)
         self.assertIn('nativeVersion=dataVersion',APP)
         self.assertNotIn('import com.tianxian.fruit.data',UI)
         self.assertNotIn('"/sync/push',UI)
@@ -62,18 +61,9 @@ class ReferenceV109Contract(unittest.TestCase):
         self.assertIn('value.toLong()',integer)
         self.assertNotIn('getLong(',integer)
         self.assertNotIn('toDouble(',integer)
-        self.assertNotIn('dispatchBusinessReferenceV108(current, cloudBook.id)',C)
-        self.assertIn('enqueueSharedImport(book, current, cloudBook.id',C)
+        self.assertIn('scheduleSharedImport && customerSyncConfirmed && cloudBook.role == "OWNER"',C)
         self.assertIn('now-lastWakeupMs<60_000L',UI)
-        # V115 no longer reads the mapping-state rows. Preserve the equivalent
-        # exact-identity checks at the new authoritative cutover and totals paths.
-        self.assertNotIn('state.rows.filter { (it.kind to it.id) in required }',UI)
-        cutover=(ROOT/"sync/DirectBusinessV115Cutover.kt").read_text()
-        screen=(ROOT/"sync/DirectBusinessV115Screen.kt").read_text()
-        self.assertIn('require(selected.distinct().size==selected.size && selected.toSet()==prefs.entries.filter{it.usable}.map{it.source}.toSet())',cutover)
-        self.assertIn('require(ids.distinct().size==ids.size && items.all { it["action"] in setOf("RESTORE_OWN","RETIRE_PURE_COPY","KEEP_TOMBSTONE") })',cutover)
-        self.assertIn('require(fresh==proof.preferences)',cutover)
-        self.assertIn('actual.size==subscriptions.size && actual==expected',screen)
+        self.assertIn('state.rows.filter { (it.kind to it.id) in required }',UI)
 
 if __name__=="__main__":
     unittest.main()
