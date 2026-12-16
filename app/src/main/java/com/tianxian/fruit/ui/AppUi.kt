@@ -7951,6 +7951,29 @@ private fun PurchaseScreen(
             sharedSession, currentBook.cloudBookId.ifBlank { currentBook.id })
         cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
     }
+    val stockImportSession = sharedSession
+    val stockImportBook = currentBook.cloudBookId
+    val stockImportIdentity = rememberUpdatedState(Triple(currentBook.id, stockImportBook, date))
+    val stockImportScope = rememberCoroutineScope()
+    var stockImportBusy by remember(currentBook.id, stockImportBook, date, sharedSession?.username) { mutableStateOf(false) }
+    var sharedImportStock by remember(currentBook.id, stockImportBook, date, sharedSession?.username) {
+        mutableStateOf<Map<Pair<Long, String>, Double>>(emptyMap())
+    }
+    var sharedImportReadAt by remember(currentBook.id, stockImportBook, date, sharedSession?.username) { mutableLongStateOf(0L) }
+    val purchaseSharingActive = dailyShared.invitations.incoming.any {
+        it.status == "ACCEPTED" && it.recipientBookId == stockImportBook
+    } || dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
+    val stockImportMode = com.tianxian.fruit.sync.SharedInventoryImport.mode(
+        currentBook.cloudEnabled, dailyShared.stale || sharedSession == null, purchaseSharingActive)
+    val currentStockImportMode = rememberUpdatedState(stockImportMode)
+    LaunchedEffect(stockImportMode, sharedImportReadAt) {
+        if (stockImportMode != com.tianxian.fruit.sync.SharedInventoryImport.Mode.SHARED) {
+            sharedImportStock = emptyMap()
+        } else if (sharedImportReadAt > 0L) {
+            delay(15_000L)
+            sharedImportStock = emptyMap()
+        }
+    }
     val buyerKey = "${sharedSession?.baseUrl.orEmpty()}|${sharedSession?.username.orEmpty()}|${currentBook.id}"
     val sharedBuyerPrefs = remember(buyerKey) {
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
@@ -8270,10 +8293,12 @@ private fun PurchaseScreen(
             ?.let { id -> items.firstOrNull { it.id == id } }
     }
 
-    fun importPreviousInventory() {
+    fun importPreviousInventory(
+        snapshot: InventoryImportSnapshot? = latestInventorySnapshot,
+        sharedReference: Boolean = false,
+        unmappedCount: Int = 0
+    ) {
         if (editingOrderId != null) return
-
-        val snapshot = latestInventorySnapshot
         if (snapshot == null) {
             message = "所选日期之前还没有可导入的库存"
             return
@@ -8295,7 +8320,7 @@ private fun PurchaseScreen(
         }
 
         var imported = 0
-        var skipped = 0
+        var skipped = unmappedCount
 
         snapshot.items.forEach { stock ->
             val key = stock.fruitId to stock.unit
@@ -8346,12 +8371,99 @@ private fun PurchaseScreen(
         purchaseFormExpanded = true
         message =
             if (imported > 0) {
-                "已导入 ${snapshot.date} 库存 $imported 种" +
+                "已导入 ${snapshot.date} ${if (sharedReference) "共享库存" else "库存"} $imported 种" +
                     if (skipped > 0) " · 跳过 $skipped 种已存在/不可用商品" else ""
             } else {
                 "库存商品已全部存在于当前计划"
             }
     }
+
+    val liveStockImportEditor = rememberUpdatedState(editingOrderId to editingPlanItemId)
+    val liveStockImportApply = rememberUpdatedState<(InventoryImportSnapshot, Int) -> Unit>(
+        { snapshot, skipped -> importPreviousInventory(snapshot, true, skipped) }
+    )
+    fun importInventoryForPurchase() {
+        if (editingOrderId != null || stockImportBusy) return
+        when (stockImportMode) {
+            com.tianxian.fruit.sync.SharedInventoryImport.Mode.PERSONAL -> {
+                importPreviousInventory()
+                return
+            }
+            com.tianxian.fruit.sync.SharedInventoryImport.Mode.UNVERIFIED -> {
+                message = "共享采购状态待核对，请刷新后再导入库存"
+                dailyShared.refresh()
+                return
+            }
+            else -> Unit
+        }
+        val session = stockImportSession ?: return
+        val bookId = runCatching { com.tianxian.fruit.sync.SharedInventorySnapshot.uuid(stockImportBook) }.getOrNull()
+            ?: run { message = "云端账本身份异常"; return }
+        if (date != BusinessDayClock.currentDay()) {
+            message = "共享库存导入仅支持当前营业日"
+            return
+        }
+        val scope = Triple(currentBook.id, bookId, date)
+        val editor = editingOrderId to editingPlanItemId
+        stockImportBusy = true
+        sharedImportStock = emptyMap()
+        message = "正在核对共享库存…"
+        stockImportScope.launch {
+            try {
+                val reference = withContext(Dispatchers.IO) {
+                    val raw = cloudSyncManager.sharedInventoryRequest(session, "GET",
+                        "/import-reference?book_id=$bookId&day=$date")
+                    com.tianxian.fruit.sync.SharedInventoryImport.decode(raw, bookId, date)
+                }
+                val actual = cloudSyncManager.session()
+                val identity = com.tianxian.fruit.sync.sharedBusinessSessionKey(session)
+                if (identity == null || actual == null ||
+                    com.tianxian.fruit.sync.sharedBusinessSessionKey(actual) != identity ||
+                    stockImportIdentity.value != scope || liveStockImportEditor.value != editor ||
+                    date != BusinessDayClock.currentDay() ||
+                    currentStockImportMode.value != com.tianxian.fruit.sync.SharedInventoryImport.Mode.SHARED) return@launch
+                val refDay = reference.day
+                if (refDay == null || reference.products.isEmpty()) {
+                    message = "暂无符合授权范围的可导入共享库存"
+                    return@launch
+                }
+                val local = db.activeInventoryImportFruits()
+                val items = reference.products.mapNotNull { product ->
+                    val fruit = local[product.syncId] ?: return@mapNotNull null
+                    InventoryImportItemRecord(fruit.id, fruit.name, product.unit, product.remaining.toDouble())
+                }
+                if (items.isEmpty()) {
+                    message = "共享库存商品尚未匹配本机有效商品，未导入"
+                    return@launch
+                }
+                // Only confirmed complete quantities are shown as stock in the original editor.
+                // Incomplete quantities are unknown, not zero and not personal fallback.
+                sharedImportStock = reference.products.filter { it.complete }.mapNotNull { product ->
+                    local[product.syncId]?.let { (it.id to product.unit) to product.remaining.toDouble() }
+                }.toMap()
+                sharedImportReadAt = android.os.SystemClock.elapsedRealtime()
+                liveStockImportApply.value(InventoryImportSnapshot(refDay, items),
+                    reference.skipped + reference.products.size - items.size)
+                if (!reference.complete) message += " · 部分库存未盘点或未映射"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sharedImportStock = emptyMap()
+                message = when ((e as? CloudApiException)?.statusCode) {
+                    409 -> "没有有效接收库存授权，请先在共享管理中接受"
+                    404 -> "共享库存导入尚未开启或不可用"
+                    else -> "共享库存核对失败，请重试（未改用本人库存）"
+                }
+            } finally {
+                stockImportBusy = false
+            }
+        }
+    }
+
+    fun purchaseStockQuantity(id: Long, unit: String): Double? =
+        if (stockImportMode == com.tianxian.fruit.sync.SharedInventoryImport.Mode.PERSONAL)
+            inventoryByProductUnit[id to unit]?.remainingQuantity
+        else sharedImportStock[id to unit]
 
     fun startBatchComplete() {
         val pending = db.getPurchasePlan(date)?.items.orEmpty().filter { it.status == 0 }
@@ -9173,7 +9285,7 @@ private fun PurchaseScreen(
                             completed = false,
                             inventoryQuantity =
                                 row.fruitId?.let { id ->
-                                    inventoryByProductUnit[id to row.unit]?.remainingQuantity
+                                    purchaseStockQuantity(id, row.unit)
                                 },
                             referenceUnitPrice = row.unitPrice.toDoubleOrNull(),
                             showBuyer = false,
@@ -9203,9 +9315,7 @@ private fun PurchaseScreen(
                             inventoryQuantity =
                                 row.fruitId
                                     ?.let { id ->
-                                        inventoryByProductUnit[
-                                            id to row.unit
-                                        ]?.remainingQuantity
+                                        purchaseStockQuantity(id, row.unit)
                                     },
                             lookupUnitPrice = { fruitId, unit ->
                                 db.getLatestPurchaseUnitPrice(
@@ -9219,11 +9329,12 @@ private fun PurchaseScreen(
                             },
                             showImportInventory =
                                 editingOrderId == null &&
-                                    row.rowId == importInventoryRowId,
+                                    row.rowId == importInventoryRowId && !stockImportBusy,
                             onImportInventory = {
                                 focusManager.clearFocus()
-                                importPreviousInventory()
+                                importInventoryForPurchase()
                             },
+                            unknownInventory = stockImportMode != com.tianxian.fruit.sync.SharedInventoryImport.Mode.PERSONAL,
                             onChange = { updated -> updateRow(row.rowId, updated) },
                         onAddFruit = {
                             pendingFruitRowId = row.rowId
@@ -10911,7 +11022,8 @@ private fun PurchaseDraftRowEditor(
     onImportInventory: () -> Unit,
     onChange: (PurchaseDraftRow) -> Unit,
     onAddFruit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    unknownInventory: Boolean = false
 ) {
     var fruitMenu by remember(row.rowId) { mutableStateOf(false) }
     var unitMenu by remember(row.rowId) { mutableStateOf(false) }
@@ -11205,7 +11317,7 @@ private fun PurchaseDraftRowEditor(
                         Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF0F3F5)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(inventoryQuantity?.let { cleanNumber(it) } ?: "0", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(inventoryQuantity?.let { cleanNumber(it) } ?: if (unknownInventory) "—" else "0", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 PurchaseDefaultNumberField(
