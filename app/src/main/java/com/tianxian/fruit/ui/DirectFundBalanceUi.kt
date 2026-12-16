@@ -47,6 +47,9 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var draftStart by remember { mutableStateOf(start) }
         var draftEnd by remember { mutableStateOf(end) }
         var request by remember { mutableStateOf(0) }
+        val latestDataVersion by rememberUpdatedState(dataVersion)
+        var readGeneration by remember { mutableStateOf(dataVersion) }
+        val freshGeneration=readGeneration==dataVersion
         var result by remember { mutableStateOf<DirectFundBalanceV115.Result?>(null) }
         var verifiedGeneration by remember { mutableStateOf<Pair<Int,Int>?>(null) }
         var names by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
@@ -80,13 +83,13 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             check(db.ledgerId==book.id && !cloud.isSyncRunning() &&
                 db.getPendingSyncChangeCount()==0 && db.getManualSyncConflictCount()==0 &&
                 BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity &&
-                (if(allowPending)controller.pendingKind(scope) in setOf("cutoff","cutoff_undo","profit_batch") else !controller.hasPending(scope)))
+                (if(allowPending)controller.pendingKind(scope) in setOf("cutoff","cutoff_undo","profit_batch") else latestDataVersion==readGeneration && !controller.hasPending(scope)))
         }
         var issue by remember { mutableStateOf("") }
-        LaunchedEffect(scope,dataVersion,request) { readPending() }
+        LaunchedEffect(scope,readGeneration,request) { readPending() }
         fun query(a:String,b:String) {
             result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;issue="";busy=true
-            start=a;end=b;request++
+            start=a;end=b;readGeneration=latestDataVersion;request++
         }
         fun perform(action:suspend ()->Map<String,Any?>?) {
             if(writing)return
@@ -106,7 +109,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 finally { writing=false;cutoffFocus=null;cutoffStatus=null;actualTransferred=false;readPending();query(start,end) }
             }
         }
-        LaunchedEffect(scope,start,end,request,dataVersion) {
+        LaunchedEffect(scope,start,end,request,readGeneration) {
             result=null;expandedDays=emptySet();showPlan=false;cutoffFocus=null;cutoffStatus=null;cutoffIssue="";actualTransferred=false;busy=true;issue=""
             if(historyOnly) { busy=false;return@LaunchedEffect }
             try {
@@ -122,7 +125,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
-                verifiedGeneration=request to dataVersion
+                verifiedGeneration=request to readGeneration
                 displayCache?.saveFund(scope,start,end,response.first,response.second)
                 knownEffective=response.first.effectiveDay ?: knownEffective
                 knownFirstActivity=response.first.legacyDisplay?.firstActivity
@@ -134,12 +137,12 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         }
         // One bounded read per displayed range/sync generation. Do not add
         // a polling task or make balance availability depend on report success.
-        var periodReport by remember(scope,start,end,request,dataVersion,result) {
+        var periodReport by remember(scope,start,end,request,readGeneration,result) {
             mutableStateOf<DirectUnifiedReportV115.Report?>(null)
         }
-        var periodBusy by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
-        var periodIssue by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
-        LaunchedEffect(scope,start,end,request,dataVersion,result,historyOnly) {
+        var periodBusy by remember(scope,start,end,request,readGeneration,result) { mutableStateOf(false) }
+        var periodIssue by remember(scope,start,end,request,readGeneration,result) { mutableStateOf(false) }
+        LaunchedEffect(scope,start,end,request,readGeneration,result,historyOnly) {
             if(historyOnly || result==null)return@LaunchedEffect
             periodBusy=true;periodIssue=false
             try {
@@ -157,13 +160,13 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         }
         // Each as-of request verifies the complete server prefix for ONE
         // expanded date. No automatic 31-day scan or daily-residual accumulation.
-        var asOfPoints by remember(scope,start,end,request,dataVersion,result) {
+        var asOfPoints by remember(scope,start,end,request,readGeneration,result) {
             mutableStateOf<Map<String,DirectFundAsOfV115.Point>>(emptyMap())
         }
-        var asOfRequest by remember(scope,start,end,request,dataVersion,result) { mutableStateOf<String?>(null) }
-        var asOfBusy by remember(scope,start,end,request,dataVersion,result) { mutableStateOf(false) }
-        var asOfIssue by remember(scope,start,end,request,dataVersion,result) { mutableStateOf<String?>(null) }
-        LaunchedEffect(scope,start,end,request,dataVersion,result,asOfRequest,writing,cutoffFocus) {
+        var asOfRequest by remember(scope,start,end,request,readGeneration,result) { mutableStateOf<String?>(null) }
+        var asOfBusy by remember(scope,start,end,request,readGeneration,result) { mutableStateOf(false) }
+        var asOfIssue by remember(scope,start,end,request,readGeneration,result) { mutableStateOf<String?>(null) }
+        LaunchedEffect(scope,start,end,request,readGeneration,result,asOfRequest,writing,cutoffFocus) {
             val reference=result ?: return@LaunchedEffect
             val date=asOfRequest ?: return@LaunchedEffect
             if(historyOnly || writing || cutoffFocus!=null || date>=end)return@LaunchedEffect
@@ -183,15 +186,15 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             finally{asOfBusy=false;asOfRequest=null}
         }
         val selectedPerson=selected
-        var savedReport by remember(scope,start,end,request,dataVersion,selectedPerson,result) {
+        var savedReport by remember(scope,start,end,request,readGeneration,selectedPerson,result) {
             mutableStateOf<DirectFinanceHistoryReport.Report?>(null)
         }
-        var savedReportBusy by remember(scope,start,end,request,dataVersion,selectedPerson,result) { mutableStateOf(false) }
+        var savedReportBusy by remember(scope,start,end,request,readGeneration,selectedPerson,result) { mutableStateOf(false) }
         val needSavedDetails=selectedPerson!=null && result?.days?.any {
             it.date in expandedDays && it.date<today && it.state=="VERIFIED_SAVED" &&
                 it.people.orEmpty().any{p->p.id==selectedPerson}
         }==true
-        LaunchedEffect(scope,start,end,request,dataVersion,selectedPerson,result,needSavedDetails) {
+        LaunchedEffect(scope,start,end,request,readGeneration,selectedPerson,result,needSavedDetails) {
             if(!needSavedDetails || savedReport!=null)return@LaunchedEffect
             val last=minOf(end,LocalDate.parse(today).minusDays(1).toString())
             if(start>last)return@LaunchedEffect
@@ -209,12 +212,12 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             catch(_:Exception){ /* Optional display evidence; no zero or legacy fallback. */ }
             finally{savedReportBusy=false}
         }
-        LaunchedEffect(scope,cutoffFocus,result,dataVersion) {
+        LaunchedEffect(scope,cutoffFocus,result,readGeneration) {
             val focus=cutoffFocus ?: return@LaunchedEffect
             val proposal=result?.transferPlan?.transfers?.singleOrNull{it.focus==focus}
             cutoffStatus=null;cutoffIssue="";actualTransferred=false;cutoffBusy=true
             try {
-                check(proposal!=null && end==today && BusinessDayClock.currentDay()==today)
+                check(proposal!=null && latestDataVersion==readGeneration && end==today && BusinessDayClock.currentDay()==today)
                 val checked=withContext(Dispatchers.IO) {
                     check(db.ledgerId==book.id && !cloud.isSyncRunning() &&
                         DirectProfitRulesV115.canWrite(db.getPendingSyncChangeCount(),db.getManualSyncConflictCount(),
@@ -290,7 +293,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
             }
             if(!historyOnly && filterRange.days>31) {
-                DirectFundRangeSummarySection(cloud,session,book,scope,filterRange,dataVersion,request,
+                DirectFundRangeSummarySection(cloud,session,book,scope,filterRange,readGeneration,request,
                     selected,!busy && !writing && cutoffFocus==null)
             }
             if(dateFilter==DirectFundDateRange.Filter.ALL) Text(if(knownFirstActivity!=null)"全部时间从已核实最早历史活动日开始，缺失日期不按零。" else "全部时间从 V115 生效日开始；切换前日期可自定义查询，缺失证据不按零。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
@@ -299,6 +302,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 TextButton(enabled=!busy && !writing,onClick={query(start,end)}){Text("刷新")}
             }
             if(busy || writing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(!freshGeneration)Text("账本已更新，保留上次核实内容；结清、撤销或分享前请刷新。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
             if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
             if(pendingUnknown || pendingKind!=null) {
                 Text(if(pendingUnknown)"正在核对本机操作凭据" else "有待核对的财务操作，禁止再次结清。")
@@ -322,15 +326,15 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             if(historyOnly) {
-                DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,
-                    !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it},displayCache=displayCache) { checked ->
+                DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,readGeneration,
+                    freshGeneration && !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it},displayCache=displayCache) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
                 }
             }
-            if(!historyOnly && (result==null || verifiedGeneration!=(request to dataVersion))) {
+            if(!historyOnly && (result==null || verifiedGeneration!=(request to readGeneration))) {
                 displayCache?.fund(scope,start,end)?.let { cached ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -343,7 +347,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     }
                 }
             }
-            result?.takeIf{verifiedGeneration==(request to dataVersion)}?.let { r ->
+            result?.takeIf{verifiedGeneration==(request to readGeneration)}?.let { r ->
                 fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
                 val latestNames=DirectFundBalanceV115.displayDays(r).flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
@@ -533,7 +537,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         }
                     }
                     Text("累计余额来自服务端快照，不是所选日期明细的加总。",style=MaterialTheme.typography.labelSmall)
-                    DirectSettlementShareButtons(scope,cloud,!busy && !writing && !pendingUnknown && pendingKind==null &&
+                    DirectSettlementShareButtons(scope,cloud,freshGeneration && !busy && !writing && !pendingUnknown && pendingKind==null &&
                         (selected?.let{it in balances.keys} != false),"天鲜果业_资金余额_$end") {
                         DirectSettlementShareLines.fund(r,start,names+latestNames,selected,periodReport)
                     }
@@ -545,7 +549,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                             }
                             val focus=selected
                             if(focus!=null && proposal.transfers.any{it.focus==focus}) {
-                                OutlinedButton(enabled=!busy && !cutoffBusy && !writing && !pendingUnknown && pendingKind==null,onClick={
+                                OutlinedButton(enabled=freshGeneration && !busy && !cutoffBusy && !writing && !pendingUnknown && pendingKind==null,onClick={
                                     cutoffStatus=null;cutoffIssue="";actualTransferred=false;cutoffFocus=focus
                                 },modifier=Modifier.fillMaxWidth()) { Text("结清截至今日 · 前置核对") }
                             }
@@ -572,7 +576,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                                 }},
                                 confirmButton={
                                     val checked=cutoffStatus
-                                    if(checked?.ready==true) TextButton(enabled=actualTransferred && !writing && !cutoffBusy && !pendingUnknown && pendingKind==null,onClick={
+                                    if(checked?.ready==true) TextButton(enabled=freshGeneration && actualTransferred && !writing && !cutoffBusy && !pendingUnknown && pendingKind==null,onClick={
                                         actualTransferred=false
                                         perform {
                                             requireLocalReady()
@@ -603,15 +607,15 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         } else Text("转账方案尚未核实",style=MaterialTheme.typography.labelSmall)
                     }
                 }
-                DirectProfitBatchSection(cloud,session,book,scope,start,end,request,dataVersion,names,
-                    !busy && !writing && !pendingUnknown && pendingKind==null) { checked ->
+                DirectProfitBatchSection(cloud,session,book,scope,start,end,request,readGeneration,names,
+                    freshGeneration && !busy && !writing && !pendingUnknown && pendingKind==null) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.recordProfitBatch(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
                 }
-                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
-                    !busy && !writing && !pendingUnknown && pendingKind==null) { checked ->
+                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,readGeneration,
+                    freshGeneration && !busy && !writing && !pendingUnknown && pendingKind==null) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
@@ -624,7 +628,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     Text("经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                     Text("选择合伙人查看每日差额及实际转账。",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                 } else {
-                    DirectFundTransferHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
+                    DirectFundTransferHistorySection(cloud,session,book,scope,start,end,request,readGeneration,
                         r,periodReport,requireNotNull(selected),!busy && !writing && cutoffFocus==null)
                     Text("${name(requireNotNull(selected))} · 经营日期明细",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                     DirectFundBalanceV115.displayDays(r).asReversed().forEach { d->

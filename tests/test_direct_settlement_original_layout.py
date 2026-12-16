@@ -88,8 +88,9 @@ class DirectSettlementShareContract(unittest.TestCase):
     def test_sync_hint_preserves_active_edit_and_confirmation(self):
         self.assertIn("dataVersion = dataVersion",S)
         self.assertIn("dataVersion!=null && dataVersion!=observedDataVersion",D)
-        self.assertIn('if(!busy && !editing && !confirmSave && !confirmAll && deleteProof==null && target==null && !pending && preview?.kind!="cash" && !confirmed)',D)
-        self.assertIn("delay(if(current && dataChanged) 500L else 15000L)",D)
+        self.assertIn('val idleRead by rememberUpdatedState(current && dataChanged && modeReady',D)
+        self.assertIn('deleteProof==null && target==null && !pending && preview?.kind=="profit" && !confirmed',D)
+        self.assertIn("delay(30000L)",D)
         self.assertIn("!pending && !dataChanged && confirmed",D)
 
 class DirectFundPeriodContract(unittest.TestCase):
@@ -264,7 +265,7 @@ class DirectFundOverviewRC2Contract(unittest.TestCase):
 class DirectSettlementRecordsRC3Contract(unittest.TestCase):
     def test_parent_uses_one_history_filter_and_effective_boundary(self):
         self.assertIn('if(historyOnly)DirectFundDateRange.Filter.THIS_MONTH else DirectFundDateRange.Filter.LAST_7',F)
-        self.assertIn('DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,',F)
+        self.assertIn('DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,readGeneration,',F)
         self.assertIn('onEffectiveDay={knownEffective=it}',F)
         self.assertIn('enabled=option!=DirectFundDateRange.Filter.ALL || knownEffective!=null',F)
         self.assertNotIn('DirectFinanceHistoryReportSection(cloud,session,book,scope)',F)
@@ -304,7 +305,7 @@ class DirectSettlementRC4Contract(unittest.TestCase):
             self.assertIn(token,C)
         for forbidden in ("controller.","SharedPreferences","paymentCommit","cutoffCheck"):
             self.assertNotIn(forbidden,C)
-        self.assertIn("result?.takeIf{verifiedGeneration==(request to dataVersion)}",F)
+        self.assertIn("result?.takeIf{verifiedGeneration==(request to readGeneration)}",F)
         self.assertIn("上次核实余额 · 仅供查看",F)
     def test_share_records_only_fresh_evidence(self):
         U=(B/"ui/DirectSettlementRecordsUi.kt").read_text()
@@ -313,3 +314,32 @@ class DirectSettlementRC4Contract(unittest.TestCase):
         E=(B/"ui/DirectSettlementShareUi.kt").read_text()
         for token in ("期间统计 · 已核实小计","DirectFundBalanceV115.displayDays(r)","DirectFundAsOfV115.sameSnapshot","require(view.savedDays!=null && view.cutoffRead)"):
             self.assertIn(token,E)
+
+class SettlementStabilityV135Contract(unittest.TestCase):
+    def test_idle_read_is_rate_limited_and_preserves_display(self):
+        self.assertIn("delay(30000L)",D)
+        self.assertNotIn("delay(if(current && dataChanged) 500L else 15000L)",D)
+        self.assertIn("refresh(preserveDisplay=true)",D)
+        self.assertIn("if(!preserveDisplay)",D)
+        self.assertIn("if(busy && !backgroundReading)",D)
+        self.assertIn("modeReady=false",D)
+        self.assertIn("if(!background)",D)
+    def test_default_preview_is_server_only_and_rule_settings_separate(self):
+        self.assertIn('first.value.ratios.isEmpty() && first.suggested.isNotEmpty()',D)
+        self.assertIn('controller.readPreview(scope,"profit",defaults)',D)
+        self.assertIn('if(profitOnly && !originalDayLayout && db != null)',D)
+        self.assertIn('val ratio=inputs[partner.id]?.let',D)
+        auto=D.split("suspend fun loadProfit",1)[1].split("suspend fun loadPayment",1)[0]
+        self.assertNotIn("controller.save(",auto)
+        self.assertNotIn("db.saveProfitDistribution(",auto)
+    def test_sync_does_not_recreate_fund_or_history_range(self):
+        self.assertIn("LaunchedEffect(scope,start,end,request,readGeneration)",F)
+        self.assertNotIn("LaunchedEffect(scope,start,end,request,dataVersion)",F)
+        self.assertIn("readGeneration=latestDataVersion;request++",F)
+        self.assertIn("latestDataVersion==readGeneration && !controller.hasPending(scope)",F)
+        self.assertIn("freshGeneration && actualTransferred",F)
+        self.assertIn("freshGeneration && !busy && !writing && !pendingUnknown",F)
+    def test_direct_mode_does_not_remount_on_each_sync(self):
+        M=(B/"ui/DirectFinanceModeUi.kt").read_text()
+        self.assertIn("if (directSeen && route == DirectFinanceRoute.DIRECT) return@LaunchedEffect",M)
+        self.assertIn("route = DirectFinanceRoute.BLOCK",M)
