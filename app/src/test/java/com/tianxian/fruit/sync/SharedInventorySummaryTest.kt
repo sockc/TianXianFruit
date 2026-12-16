@@ -38,9 +38,15 @@ class SharedInventorySummaryTest {
     }
 
     @Test fun purchaseCopiesAreDeduplicatedAndConflictsRejected() {
-        val p = SharedInventorySummary.Purchase("op", "p", "件", BigDecimal("10"))
+        val p = SharedInventorySummary.Purchase("book", "order", "item", "p", "件", BigDecimal("10"))
         val totals = SharedInventorySummary.purchaseTotals(listOf(p, p))
         assertEquals(0, totals.values.single().compareTo(BigDecimal("10")))
+        val scaled = p.copy(quantity = BigDecimal("10.00"))
+        assertEquals(0, SharedInventorySummary.purchaseTotals(listOf(p, scaled)).values.single().compareTo(BigDecimal("10")))
+        val secondLine = p.copy(itemId = "item-2", quantity = BigDecimal("3"))
+        assertEquals(0, SharedInventorySummary.purchaseTotals(listOf(p, secondLine)).values.single().compareTo(BigDecimal("13")))
+        val otherBook = p.copy(sourceBookId = "other", quantity = BigDecimal("4"))
+        assertEquals(0, SharedInventorySummary.purchaseTotals(listOf(p, otherBook)).values.single().compareTo(BigDecimal("14")))
         assertThrows(IllegalArgumentException::class.java) {
             SharedInventorySummary.purchaseTotals(listOf(p, p.copy(quantity = BigDecimal("11"))))
         }

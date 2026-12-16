@@ -18,7 +18,9 @@ object SharedInventorySummary {
         val counted: Boolean
     )
     data class Purchase(
-        val operationId: String,
+        val sourceBookId: String,
+        val orderId: String,
+        val itemId: String,
         val productId: String,
         val unit: String,
         val quantity: BigDecimal
@@ -55,12 +57,17 @@ object SharedInventorySummary {
     }
 
     fun purchaseTotals(purchases: List<Purchase>): Map<Key, BigDecimal> {
-        val unique = linkedMapOf<String, Purchase>()
+        val unique = linkedMapOf<Triple<String, String, String>, Purchase>()
         purchases.forEach { item ->
-            require(item.operationId.isNotBlank() && item.productId.isNotBlank() &&
+            require(item.sourceBookId.isNotBlank() && item.orderId.isNotBlank() &&
+                item.itemId.isNotBlank() && item.productId.isNotBlank() &&
                 item.unit.isNotBlank() && item.quantity.signum() >= 0)
-            val prior = unique.putIfAbsent(item.operationId, item)
-            require(prior == null || prior == item) { "conflicting purchase copies" }
+            val identity = Triple(item.sourceBookId, item.orderId, item.itemId)
+            val prior = unique.putIfAbsent(identity, item)
+            require(prior == null || (prior.productId == item.productId &&
+                prior.unit == item.unit && prior.quantity.compareTo(item.quantity) == 0)) {
+                "conflicting purchase copies"
+            }
         }
         return unique.values.groupBy { Key(it.productId, it.unit) }
             .mapValues { (_, rows) -> rows.fold(BigDecimal.ZERO) { n, item -> n + item.quantity } }
