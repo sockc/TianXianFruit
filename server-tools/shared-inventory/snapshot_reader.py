@@ -91,7 +91,8 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
             keys[line["source_book_id"]].setdefault((line["source_product_id"],line["unit"]),line)
         probes = [dict(book_id=b,day=day,status="SAVED_ROWS" if keys[b] else "NO_SAVED_ROWS",
                        items=list(keys[b].values())) for b in sorted(scope)]
-        target_ids = {r.sync_id for r in masters[viewer].values()}
+        target_ids = {r.sync_id for r in masters[viewer].values()
+                      if r.payload.get("enabled",1) in (1,True)}
         resolved = attach_purchase_mapping(viewer,viewer_owner,day,probes,owners,scope,target_ids,
             lambda sql,params: db.execute(text(sql),params).mappings())
         mapped = {}
@@ -103,10 +104,11 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
                 target = item["mapped_product_id"]
                 # Only the existing V85 exact-name resolver; no CREATE/ENABLE write.
                 # Use current source master name, not an unverified historical alias.
-                if target is None and b != viewer and item["source_product_id"] in source_masters:
+                if (target is None and not item.get("mapping_conflict") and b != viewer
+                        and item["source_product_id"] in source_masters):
                     src = source_masters[item["source_product_id"]]
                     mode,row = choose_product(src.payload.get("name"),master_rows[viewer])
-                    if mode in ("USE","ENABLE") and row is not None and row.sync_id in target_ids:
+                    if mode == "USE" and row is not None and row.sync_id in target_ids:
                         target = row.sync_id
                 mapped[key] = target
         # Multiple source identities in one ledger mapped to the same target
@@ -123,6 +125,7 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
                 item["mapped_product_id"] = mapped[source["book_id"],item["source_product_id"],item["unit"]]
         for line in purchases["lines"]:
             line["mapped_product_id"] = mapped[line["source_book_id"],line["source_product_id"],line["unit"]]
+        purchases["mapping_complete"] = all(i["mapped_product_id"] is not None for i in purchases["lines"])
         return dict(book_id=viewer,day=day,sources=stock,purchases=purchases,
                     inventory_coverage_complete=False, schema_version=1)
     return read
