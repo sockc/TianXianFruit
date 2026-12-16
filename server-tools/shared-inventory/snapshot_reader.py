@@ -4,6 +4,7 @@ Bind to the deployed backend's verified model and pure read helpers only.
 No auto-import, product creation, reactivation, seal or other writer calls.
 """
 from uuid import UUID
+from grant_store import read_book_labels
 from inventory_coverage import observed_coverage
 from sqlalchemy import select, text
 from fastapi import HTTPException
@@ -81,6 +82,9 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
                     str(r["owner_user_id"]),str(r["source_book_id"]),r["source_order_sync_id"],
                     str(r["source_owner_user_id"]),day))
         stock = project_saved(viewer,day,grants,records,own=True)
+        labels = read_book_labels(db, owners)
+        for source in stock:
+            source["book_name"] = labels[source["book_id"]]
         purchases = project_purchases(day,owners,orders,receipts)
         # Resolve purchase-only products through the same mapping path as stock.
         # Union source product/unit identities, not quantities.
