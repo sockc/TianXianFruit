@@ -7960,11 +7960,15 @@ private fun PurchaseScreen(
         mutableStateOf<Map<Pair<Long, String>, Double>>(emptyMap())
     }
     var sharedImportReadAt by remember(currentBook.id, stockImportBook, date, sharedSession?.username) { mutableLongStateOf(0L) }
+    val unresolvedPurchaseBinding = dailyShared.invitations.incoming.any {
+        it.status == "ACCEPTED" && it.recipientBookId.isNullOrBlank()
+    }
     val purchaseSharingActive = dailyShared.invitations.incoming.any {
         it.status == "ACCEPTED" && it.recipientBookId == stockImportBook
     } || dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
     val stockImportMode = com.tianxian.fruit.sync.SharedInventoryImport.mode(
-        currentBook.cloudEnabled, dailyShared.stale || sharedSession == null, purchaseSharingActive)
+        currentBook.cloudEnabled, dailyShared.stale || sharedSession == null ||
+            (unresolvedPurchaseBinding && !purchaseSharingActive), purchaseSharingActive)
     val currentStockImportMode = rememberUpdatedState(stockImportMode)
     LaunchedEffect(stockImportMode, sharedImportReadAt) {
         if (stockImportMode != com.tianxian.fruit.sync.SharedInventoryImport.Mode.SHARED) {
@@ -8317,6 +8321,7 @@ private fun PurchaseScreen(
         ) {
             rows.clear()
             syncedFingerprints.clear()
+            if (sharedReference) existingKeys.clear()
         }
 
         var imported = 0
@@ -8379,6 +8384,9 @@ private fun PurchaseScreen(
     }
 
     val liveStockImportEditor = rememberUpdatedState(editingOrderId to editingPlanItemId)
+    val stockImportEpoch = remember(currentBook.id, stockImportBook, date, sharedSession?.username,
+        stockImportMode) { Any() }
+    val latestStockImportEpoch = rememberUpdatedState(stockImportEpoch)
     val liveStockImportApply = rememberUpdatedState<(InventoryImportSnapshot, Int) -> Unit>(
         { snapshot, skipped -> importPreviousInventory(snapshot, true, skipped) }
     )
@@ -8405,6 +8413,16 @@ private fun PurchaseScreen(
         }
         val scope = Triple(currentBook.id, bookId, date)
         val editor = editingOrderId to editingPlanItemId
+        val requestEpoch = stockImportEpoch
+        fun stillCurrent(): Boolean {
+            val identity = com.tianxian.fruit.sync.sharedBusinessSessionKey(session)
+            return identity != null && cloudSyncManager.session()?.let {
+                com.tianxian.fruit.sync.sharedBusinessSessionKey(it)
+            } == identity && stockImportIdentity.value == scope &&
+                latestStockImportEpoch.value === requestEpoch && liveStockImportEditor.value == editor &&
+                date == BusinessDayClock.currentDay() &&
+                currentStockImportMode.value == com.tianxian.fruit.sync.SharedInventoryImport.Mode.SHARED
+        }
         stockImportBusy = true
         sharedImportStock = emptyMap()
         message = "正在核对共享库存…"
@@ -8415,13 +8433,7 @@ private fun PurchaseScreen(
                         "/import-reference?book_id=$bookId&day=$date")
                     com.tianxian.fruit.sync.SharedInventoryImport.decode(raw, bookId, date)
                 }
-                val actual = cloudSyncManager.session()
-                val identity = com.tianxian.fruit.sync.sharedBusinessSessionKey(session)
-                if (identity == null || actual == null ||
-                    com.tianxian.fruit.sync.sharedBusinessSessionKey(actual) != identity ||
-                    stockImportIdentity.value != scope || liveStockImportEditor.value != editor ||
-                    date != BusinessDayClock.currentDay() ||
-                    currentStockImportMode.value != com.tianxian.fruit.sync.SharedInventoryImport.Mode.SHARED) return@launch
+                if (!stillCurrent()) return@launch
                 val refDay = reference.day
                 if (refDay == null || reference.products.isEmpty()) {
                     message = "暂无符合授权范围的可导入共享库存"
@@ -8448,6 +8460,7 @@ private fun PurchaseScreen(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!stillCurrent()) return@launch
                 sharedImportStock = emptyMap()
                 message = when ((e as? CloudApiException)?.statusCode) {
                     409 -> "没有有效接收库存授权，请先在共享管理中接受"
