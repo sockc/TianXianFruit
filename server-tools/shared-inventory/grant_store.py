@@ -76,3 +76,21 @@ def persist_change(db, *, configured_owners, actor, source_book, recipient_book,
     if not result or result[0] != new.revision:
         raise ValueError("STALE_REVISION")
     return new
+
+
+def read_management(db, viewer_book, viewer_owner, configured_owners):
+    """List only the caller's own incoming/outgoing grants and configured peers."""
+    viewer, actor = uid(viewer_book), uid(viewer_owner)
+    owners = owners_for(db, configured_owners.keys(), configured_owners)
+    if owners.get(viewer) != actor:
+        raise ValueError("BOOK_SCOPE")
+    rows = db.execute(text("""
+        SELECT source_book_id,source_owner_id,recipient_book_id,recipient_owner_id,
+               state,revision,accepted_day
+        FROM shared_inventory_grant_rc3
+        WHERE (source_book_id=CAST(:book AS uuid) AND source_owner_id=CAST(:owner AS uuid))
+           OR (recipient_book_id=CAST(:book AS uuid) AND recipient_owner_id=CAST(:owner AS uuid))
+        ORDER BY source_book_id, recipient_book_id
+    """), {"book":viewer,"owner":actor}).mappings()
+    from grant_management import management_view
+    return management_view(viewer,actor,owners,[decode(r) for r in rows])
