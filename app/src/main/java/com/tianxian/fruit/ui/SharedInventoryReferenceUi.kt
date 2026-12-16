@@ -25,7 +25,7 @@ data class SharedStockViewRow(
     val name: String,
     val unit: String,
     val todayPurchaseText: String?,
-    val knownRemainingText: String,
+    val knownRemainingText: String?,
     val complete: Boolean,
     val members: List<SharedStockMemberLine>
 )
@@ -88,8 +88,8 @@ fun SharedInventoryReferenceContent(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "今日采购 ${stock.todayPurchaseText?.let { it + stock.unit } ?: "未知"}   " +
-                        "剩余合计 ${stock.knownRemainingText}${stock.unit}" +
-                        if (stock.complete) "" else "（已知）",
+                        "剩余合计 ${stock.knownRemainingText?.let { it + stock.unit } ?: "未知"}" +
+                        if (!stock.complete && stock.knownRemainingText != null) "（已知）" else "",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
