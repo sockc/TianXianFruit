@@ -40,7 +40,8 @@ internal object SharedInventorySnapshotJson {
                 )
             }
             SharedInventorySnapshot.Source(source.str("book_id"), source.longOrNull("grant_revision"),
-                source.str("status"), items)
+                source.str("status"), items,
+                if (source.has("book_name")) source.optionalStr("book_name") else null)
         }
         val purchase = raw.getJSONObject("purchases")
         val coverage = purchase.getJSONObject("source_coverage")
