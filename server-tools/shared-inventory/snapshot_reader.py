@@ -4,6 +4,7 @@ Bind to the deployed backend's verified model and pure read helpers only.
 No auto-import, product creation, reactivation, seal or other writer calls.
 """
 from uuid import UUID
+from inventory_coverage import observed_coverage
 from sqlalchemy import select, text
 from fastapi import HTTPException
 from reference_projection import Record, book_id, numeric_id, project_saved
@@ -104,7 +105,8 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
                 target = item["mapped_product_id"]
                 # Only the existing V85 exact-name resolver; no CREATE/ENABLE write.
                 # Use current source master name, not an unverified historical alias.
-                if (target is None and not item.get("mapping_conflict") and b != viewer
+                if (target is None and not item.get("mapping_conflict")
+                        and not item.get("explicit_mapping") and b != viewer
                         and item["source_product_id"] in source_masters):
                     src = source_masters[item["source_product_id"]]
                     mode,row = choose_product(src.payload.get("name"),master_rows[viewer])
@@ -126,6 +128,11 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
         for line in purchases["lines"]:
             line["mapped_product_id"] = mapped[line["source_book_id"],line["source_product_id"],line["unit"]]
         purchases["mapping_complete"] = all(i["mapped_product_id"] is not None for i in purchases["lines"])
+        # The legacy inventory has no authoritative full-count marker. Never
+        # expose a previous-day snapshot under current-day-only sharing.
+        # Missing current purchase lines are actionable; prior coverage remains unknown.
+        coverage = observed_coverage(stock,purchases,[],{b:False for b in scope})
         return dict(book_id=viewer,day=day,sources=stock,purchases=purchases,
+                    inventory_coverage=coverage,
                     inventory_coverage_complete=False, schema_version=1)
     return read
