@@ -25,7 +25,9 @@ def select_reference_day(current_day, viewer, grants, latest_by_book):
         value = valid_day(value)
         if value >= current_day or (eligible[book] is not None and value < eligible[book]):
             raise ValueError("IMPORT_DATE_SCOPE")
-        dates.append(value)
+        # Never let a newer personal-only date masquerade as shared inventory.
+        if book != viewer:
+            dates.append(value)
     return max(dates) if dates else None
 
 
@@ -51,6 +53,10 @@ def summarize_reference(viewer, day, stock, mapped, scope):
                 raise ValueError("IMPORT_DUPLICATE")
             member_keys[product_key].add(book)
             totals[product_key] += Decimal(item["remaining"])
+    # Missing or invalid shared source counts must not silently import own stock.
+    if not (available - {viewer}):
+        totals.clear()
+        member_keys.clear()
     products = [dict(mapped_product_id=p, unit=u, known_remaining=format(q, "f"),
                      counted_books=sorted(member_keys[p,u]),
                      complete=member_keys[p,u] == scope)
