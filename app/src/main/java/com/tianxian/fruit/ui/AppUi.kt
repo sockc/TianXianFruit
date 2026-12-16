@@ -7193,6 +7193,31 @@ private fun InventoryScreen(
         onDispose { onEditGuardChange(false, "库存盘点", null, null) }
     }
 
+    // Shared inventory is a separate read-only mode; all existing native
+    // inventory drafts, save paths and edit guards above stay unchanged.
+    val sharedInventoryAvailable = currentBook.permission == "OWNER" &&
+        currentBook.cloudEnabled && currentBook.cloudBookId.isNotBlank() &&
+        cloudSyncManager.session() != null && date == BusinessDayClock.currentDay()
+    var sharedInventoryMode by remember(currentBook.id, currentBook.cloudBookId, date) {
+        mutableStateOf(false)
+    }
+    val inventoryFocusManager = LocalFocusManager.current
+    if (sharedInventoryAvailable && sharedInventoryMode) {
+        BackHandler { sharedInventoryMode = false }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            item {
+                BusinessDateHeader(pageTitle = "库存", date = date, onDate = onWorkDateChange)
+            }
+            item { InventoryModeSelector(shared = true, onModeChanged = { sharedInventoryMode = it }) }
+            item { SharedInventoryLiveContent(cloudSyncManager, currentBook, date) }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
@@ -7204,6 +7229,19 @@ private fun InventoryScreen(
                 date = date,
                 onDate = onWorkDateChange
             )
+        }
+
+        if (sharedInventoryAvailable) {
+            item {
+                InventoryModeSelector(shared = false, onModeChanged = { toShared ->
+                    if (toShared) {
+                        inventoryFocusManager.clearFocus()
+                        if (!inventoryDirty() || saveInventoryEdits()) {
+                            sharedInventoryMode = true
+                        }
+                    }
+                })
+            }
         }
 
         item {
