@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from grant_lifecycle import visible_grants, valid_day, uid
-from grant_store import owners_for, persist_change, read_incoming
+from grant_store import owners_for, persist_change, read_incoming, read_management
 
 GATE = "TIANXIAN_SHARED_INVENTORY_RC3"
 
@@ -50,6 +50,17 @@ def build_router(*, session_factory, current_user, configured_owners, operating_
                     recipient_book=body.recipient_book, action=body.action,
                     expected_revision=body.expected_revision, server_day=operating_day())
                 return asdict(value)
+        except ValueError as exc:
+            fail(exc)
+
+    @router.get("/grants")
+    def grants(book_id: UUID, response: Response, user=Depends(current_user)):
+        enabled()
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            with session_factory() as db, db.begin():
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                return read_management(db, uid(book_id), uid(user.id), configured_owners())
         except ValueError as exc:
             fail(exc)
 
