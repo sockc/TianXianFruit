@@ -11,7 +11,8 @@ internal object SharedInventorySnapshot {
         val unit: String, val remaining: BigDecimal
     )
     data class Source(
-        val book: String, val revision: Long?, val status: String, val stock: List<Stock>
+        val book: String, val revision: Long?, val status: String, val stock: List<Stock>,
+        val bookName: String? = null
     )
     data class Purchase(
         val book: String, val order: String, val line: String,
@@ -59,6 +60,7 @@ internal object SharedInventorySnapshot {
         }
         sources.values.forEach { source ->
             require(if (source.book == expectedBook) source.revision == null else (source.revision ?: 0L) > 0)
+            require(source.bookName == null || (source.bookName.isNotBlank() && source.bookName.length <= 160))
             require(source.status in setOf("SAVED_ROWS", "NO_SAVED_ROWS", "UNAVAILABLE"))
             require((source.status == "SAVED_ROWS") == source.stock.isNotEmpty())
             source.stock.forEach { item ->
