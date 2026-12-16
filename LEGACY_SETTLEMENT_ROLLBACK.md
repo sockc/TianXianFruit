@@ -12,3 +12,7 @@ This branch intentionally restores the pre-V115 Android implementation, not the 
 - The rollback branch forks from the old commit. A normal three-way merge into the current main would retain newer code. Integrate with a reviewed rollback commit whose tree matches this candidate (never force-reset main), then verify exact tree and CI. Do not publish until the financial and device checks pass.
 
 Future development: shared business in the business screen only; source visibility, permission, edit synchronization, historical authorization, adjacent-day receipts and background refresh. No new settlement path or automatic finance writes.
+
+## RC2 source review (2026-12-16)
+
+Server Library RC1 rollback package documents a previous read-only observation: one admin direct cutover from 2026-12-15, no direct finance operations or cutoff/profit receipts, two captures and one lin history archive. This is historical evidence, not current production clearance. Package SHA256 manifest and 4 gate-policy unit tests passed locally. Fresh production preflight and isolated PostgreSQL rehearsal output are required; no production apply until verified. Old UI uses AppDatabase.settlePartnerThroughDate(partnerId,date) directly. Device repeated-cutoff and interruption tests remain required.
