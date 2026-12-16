@@ -32,10 +32,30 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         self.assertFalse(list(JAVA.rglob("Direct*V115*.kt")))
 
     def test_signed_candidate_uses_reviewed_ui(self):
-        # Candidate only: pin the exact UI reviewed in PR #139 before signing.
+        # Pin the exact pilot UI AND independently recover the reviewed stable UI
+        # by removing only the two inventory mode insertion ranges. Any change
+        # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
-        self.assertEqual("a825bb0e00aef0f953bd84db5e86b3bdd4bfe22d", digest)
+        self.assertEqual("73bec657c08ff3e021c30e43d28357ad11df9698", digest)
+        lines = data.splitlines(keepends=True)
+        self.assertIn(b"SharedInventoryLiveContent", b"".join(lines[7195:7221]))
+        self.assertIn(b"InventoryModeSelector", b"".join(lines[7232:7245]))
+        stable = b"".join(lines[:7195] + lines[7221:7232] + lines[7245:])
+        stable_digest = hashlib.sha1(b"blob " + str(len(stable)).encode() + b"\0" + stable).hexdigest()
+        self.assertEqual("a825bb0e00aef0f953bd84db5e86b3bdd4bfe22d", stable_digest)
+
+    def test_pilot_transport_and_shared_management_do_not_change_native_paths(self):
+        transport = (JAVA / "sync/CloudSyncManager.kt").read_text()
+        pilot = transport.split("internal fun sharedInventoryRequest(", 1)[1].split("internal fun sharedBusinessResetRequest(", 1)[0]
+        self.assertIn('setOf("/snapshot", "/grants")', pilot)
+        self.assertNotIn("/import-reference", pilot)
+        self.assertIn('if (method == "POST")', pilot)
+        self.assertIn('requestJsonOnce(actual.baseUrl, method, path, body, actual.token)', pilot)
+        for file in ("SharedInventoryLiveContent.kt", "SharedInventoryManagementContent.kt"):
+            content = (JAVA / "ui" / file).read_text()
+            self.assertNotIn("AppDatabase", content)
+            self.assertNotIn("/import-reference", content)
 
 if __name__ == "__main__":
     unittest.main()
