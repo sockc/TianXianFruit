@@ -78,6 +78,24 @@ def persist_change(db, *, configured_owners, actor, source_book, recipient_book,
     return new
 
 
+
+def read_book_labels(db, owners):
+    """Return names only for already verified live owner/book pairs."""
+    labels = {}
+    for book, owner in sorted(owners.items()):
+        row = db.execute(text("""
+            SELECT b.name, u.display_name FROM books b JOIN users u ON u.id=b.owner_user_id
+            WHERE b.id=CAST(:book AS uuid) AND b.owner_user_id=CAST(:owner AS uuid)
+              AND NOT b.deleted AND NOT b.purged AND u.is_active
+        """), {"book":uid(book),"owner":uid(owner)}).first()
+        if row is None:
+            raise ValueError("OWNER_SCOPE")
+        # Prefer the owner's actual display name, fall back to the book title.
+        labels[book] = next((v.strip()[:160] for v in (row[1],row[0])
+                             if isinstance(v,str) and v.strip()), "账本")
+    return labels
+
+
 def read_management(db, viewer_book, viewer_owner, configured_owners):
     """List only the caller's own incoming/outgoing grants and configured peers."""
     viewer, actor = uid(viewer_book), uid(viewer_owner)
@@ -93,4 +111,6 @@ def read_management(db, viewer_book, viewer_owner, configured_owners):
         ORDER BY source_book_id, recipient_book_id
     """), {"book":viewer,"owner":actor}).mappings()
     from grant_management import management_view
-    return management_view(viewer,actor,owners,[decode(r) for r in rows])
+    result = management_view(viewer,actor,owners,[decode(r) for r in rows])
+    result["book_labels"] = read_book_labels(db,{b:owners[b] for b in result["peers"]})
+    return result
