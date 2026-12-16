@@ -30,8 +30,8 @@ class HistoricalReferenceEvidenceTest(unittest.TestCase):
         body=UI.split('private fun refreshLocked(day: String): Display {',1)[1].split('fun setDefault(',1)[0]
         for retired in ('readReferences(', 'readHistoryReferences(', 'mappings(g,', 'cache.storeEvidence(', 'wakeForSourceChanges('):
             self.assertNotIn(retired,body)
-        self.assertIn('val direct=if(current)refreshDirect(day) else directState.unavailable()',body)
-        self.assertIn('display.direct.visibleTotals(selectedDay).takeIf { display.online && !display.stale }',UI)
+        self.assertNotIn('refreshDirect(',body)
+        self.assertNotIn('display.direct.visibleTotals(',UI)
         screen=(B / "sync/DirectBusinessV115Screen.kt").read_text()
         self.assertIn('fresh && day == selectedDay && mode == DirectBusinessV115.Mode.DIRECT',screen)
         self.assertIn('actual.size==subscriptions.size && actual==expected',screen)

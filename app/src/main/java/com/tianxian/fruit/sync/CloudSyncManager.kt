@@ -5124,7 +5124,7 @@ class CloudSyncManager(
         require((method == "GET" && endpoint.substringBefore('?') in setOf("/grants", "/targets", "/today", "/history-snapshot", "/visibility", "/reference-mappings")) ||
             (method == "POST" && endpoint in setOf("/invite", "/decision", "/edit-consent", "/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/visibility-default", "/visibility-record", "/history-delta", "/reference-mappings", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")))
         check(endpoint.substringBefore('?') !in setOf("/reference-reconcile", "/reference-manual", "/reference-cancel", "/reference-mappings")) {
-            "旧营业计入及映射已退出，请使用新版共享营业"
+            "共享营业仅供查看和授权修改，已停止计入及映射"
         }
         val actual = checked()
         if (endpoint in setOf("/edit-preview", "/edit-commit", "/edit-result", "/overnight-options", "/overnight-preview", "/overnight-commit", "/reference-reconcile", "/reference-status", "/reference-manual", "/reference-cancel", "/reference-history-status", "/reference-own-preview", "/reference-own-commit", "/reference-own-night-preview", "/reference-own-night-commit", "/reference-adjacent-night-preview", "/reference-adjacent-night-commit")) {
@@ -5137,41 +5137,11 @@ class CloudSyncManager(
         return result as JSONObject
     }
 
-    // V115 candidate transport only; old UI writers are NOT switched in RC4A.
+    // Emergency rollback: shared business is view/edit only. Keep dormant V115
+    // controllers and stored evidence, but no direct request may leave this build.
     internal fun directBusinessV115Call(expected: CloudSession, book: LedgerBook,
         scope: DirectBusinessV115.Scope, endpoint: String, body: Map<String, Any?>): Map<String, Any?> {
-        require(endpoint in DirectBusinessV115.endpoints)
-        require(scope.body().all { body[it.key] == it.value })
-        fun checked(): CloudSession {
-            val actual = requireSession()
-            val local = ledgerManager.getBook(book.id)
-            check(!closed && sharedBusinessSessionKey(actual) == scope.sessionKey &&
-                sharedBusinessSessionKey(expected) == scope.sessionKey &&
-                ledgerManager.currentBook().id == book.id && local != null && local.cloudEnabled &&
-                local.cloudBookId == scope.book && (endpoint == "/mode" || local.permission == "OWNER") &&
-                sharedBusinessResetDeviceId(actual) == scope.device) { "账号、账本或设备已切换" }
-            return actual
-        }
-        val actual = checked()
-        val result = requestJson(actual.baseUrl, "POST", DirectBusinessV115.BASE + endpoint,
-            DirectBusinessV115Json.body(body), actual.token) as JSONObject
-        checked()
-        val decoded = DirectBusinessV115Json.response(result)
-        if (endpoint in setOf("/mode", "/preferences")) {
-            val mode = DirectBusinessV115.mode(scope, decoded)
-            val latchKey = java.security.MessageDigest.getInstance("SHA-256")
-                .digest((actual.baseUrl.trimEnd('/') + "\n" + scope.book).toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-            val flags = appContext.getSharedPreferences("direct_business_mode_v115", Context.MODE_PRIVATE)
-            synchronized(DirectBusinessV115) {
-                if (mode == DirectBusinessV115.Mode.DIRECT) {
-                    check(flags.edit().putBoolean(latchKey, true).commit()) { "新版模式保存失败" }
-                } else {
-                    check(!flags.getBoolean(latchKey, false)) { "服务器结算模式与本机已确认状态不一致" }
-                }
-            }
-        }
-        return decoded
+        throw CloudApiException(409, "共享营业仅供查看和授权修改，已停止直接核算")
     }
 
     // V115 controller for callers in the existing finance UI. Explicit server preview

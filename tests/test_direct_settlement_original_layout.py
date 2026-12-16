@@ -7,12 +7,11 @@ D=(B/"ui/DirectBusinessV115FinanceUi.kt").read_text()
 C=(B/"sync/DirectBusinessV115Finance.kt").read_text()
 S=A.split("private fun SettlementScreen(",1)[1].split("// Shared visual primitives from the original settlement page.",1)[0]
 class OriginalSettlementLayoutContract(unittest.TestCase):
-    def test_common_shell_keeps_mode_block_and_direct_writers(self):
-        self.assertIn("DirectFinanceModeUnavailable()\n        return",S)
-        self.assertIn("SettlementView.entries.forEach",S)
-        self.assertIn("DirectBusinessV115FinancePanel(",S)
-        self.assertIn("DirectFundBalancePanel(",S)
-        self.assertIn("allowLegacyUndo = financeRoute == DirectFinanceRoute.LEGACY",S)
+    def test_common_shell_restores_legacy_writers(self):
+        for token in ("SettlementView.entries.forEach","SettlementDayContent(","SettlementBatchContent(","SettlementStatsContent("):
+            self.assertIn(token,S)
+        for token in ("DirectFinanceModeUnavailable(","DirectBusinessV115FinancePanel(","DirectFundBalancePanel(","rememberDirectFinanceRoute("):
+            self.assertNotIn(token,S)
     def test_direct_history_cannot_call_legacy_undo(self):
         self.assertIn("undoCutoffKey?.takeIf { allowLegacyUndo }",A)
         self.assertIn("val ok = allowLegacyUndo && db.undoCutoffSettlement(batchKey)",A)
@@ -56,9 +55,9 @@ class OriginalFundBalanceLayoutContract(unittest.TestCase):
 
 class OriginalSettlementHistoryContract(unittest.TestCase):
     def test_direct_history_routes_to_native_controller_and_read_only_local_history(self):
-        self.assertIn("historyOnly=true",S)
-        self.assertIn("本机结算记录",S)
-        self.assertIn("allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY",S)
+        self.assertNotIn("historyOnly=true",S)
+        self.assertIn("SettlementStatsContent(",S)
+        self.assertNotIn("financeRoute",S)
         self.assertIn("if(historyOnly) { busy=false;return@LaunchedEffect }",F)
         self.assertIn("DirectSettlementRecordsSection(",F)
         self.assertIn("controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)",F)
@@ -176,9 +175,9 @@ class DirectFundLegacyDisplayContract(unittest.TestCase):
 
 class DirectSettlementOperatingDayContract(unittest.TestCase):
     def test_direct_only_clamps_natural_day_without_legacy_writer_change(self):
-        self.assertIn("mutableStateOf(BusinessDayClock.settlementDate(workDate))", S)
-        self.assertIn("cloudSyncManager, currentBook, directWorkDate, false, onChanged", S)
-        self.assertIn("directWorkDate = selected", S)
+        self.assertNotIn("mutableStateOf(BusinessDayClock.settlementDate(workDate))", S)
+        self.assertNotIn("cloudSyncManager, currentBook, directWorkDate, false, onChanged", S)
+        self.assertNotIn("directWorkDate = selected", S)
         self.assertIn("workDate = workDate", S)
     def test_future_day_is_not_misreported_as_disabled_mode(self):
         self.assertLess(D.index("check(day<=operating)"), D.index("val liveScope=scope.copy(day=operating)"))
