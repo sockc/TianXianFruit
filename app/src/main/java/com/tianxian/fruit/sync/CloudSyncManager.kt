@@ -5146,6 +5146,25 @@ class CloudSyncManager(
             throw CloudApiException(403, "当前登录设备身份不匹配，请重新验证云端账号")
         return device
     }
+    /** Shared inventory uses the existing authenticated transport but a separate endpoint allowlist. */
+    internal fun sharedInventoryRequest(expected: CloudSession, method: String,
+        endpoint: String, body: JSONObject? = null): JSONObject {
+        fun checked(): CloudSession {
+            val actual = requireSession()
+            val identity = sharedBusinessSessionKey(actual)
+            if (closed || identity == null || identity != sharedBusinessSessionKey(expected))
+                throw CloudApiException(401, "账号已切换")
+            return actual
+        }
+        require((method == "GET" && body == null &&
+            endpoint.substringBefore('?') in setOf("/snapshot", "/grants")) ||
+            (method == "POST" && endpoint == "/grant" && body != null))
+        val actual = checked()
+        val result = requestJson(actual.baseUrl, method, "/api/v1/shared-inventory" + endpoint, body, actual.token)
+        checked()
+        return result as JSONObject
+    }
+
     internal fun sharedBusinessResetRequest(expected: CloudSession, method: String,
         endpoint: String, body: JSONObject? = null): JSONObject {
         fun checked(): CloudSession {
