@@ -6256,6 +6256,26 @@ class AppDatabase(
             }
         }
 
+    /** Read-only exact cloud master identity for shared inventory import.
+     * Never matches by name and never creates or reactivates a product. */
+    internal fun activeInventoryImportFruits(): Map<String, FruitOption> =
+        readableDatabase.rawQuery(
+            "SELECT sync_id,id,name,default_unit FROM fruit WHERE enabled=1 AND deleted=0 AND TRIM(name)<>'总价'",
+            null
+        ).use { c ->
+            val result = linkedMapOf<String, FruitOption>()
+            val ambiguous = hashSetOf<String>()
+            while (c.moveToNext()) {
+                val sid = c.str("sync_id")
+                if (sid.isBlank() || sid in ambiguous) continue
+                if (result.put(sid, FruitOption(c.long("id"), c.str("name"), c.str("default_unit"))) != null) {
+                    result.remove(sid)
+                    ambiguous.add(sid)
+                }
+            }
+            result
+        }
+
     fun getFruits(): List<FruitOption> = readableDatabase.rawQuery(
         "SELECT id,name,default_unit FROM fruit " +
             "WHERE enabled=1 AND deleted=0 " +
