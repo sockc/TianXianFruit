@@ -25,7 +25,7 @@ class DB:
 
 class HttpContractTest(unittest.TestCase):
     def setUp(self):
-        self.calls, self.shares, self.reads = [], {}, []
+        self.calls, self.shares, self.reads, self.imports = [], {}, [], []
         def user(authorization: str | None = Header(default=None)):
             if authorization not in OWNERS.values(): raise HTTPException(401)
             return SimpleNamespace(id=UUID(authorization))
@@ -42,16 +42,19 @@ class HttpContractTest(unittest.TestCase):
         def snapshot(db, **kw):
             self.reads.append(kw['authorized_books'])
             return dict(book_id=kw['viewer'],day=kw['day'],books=sorted(kw['authorized_books']))
+        def import_reference(db, **kw):
+            self.imports.append(kw["authorized_books"])
+            return dict(book_id=kw["viewer"],day=kw["day"],books=sorted(kw["authorized_books"]))
         def management(db, viewer, actor, configured):
             if OWNERS.get(viewer)!=actor: raise ValueError('BOOK_SCOPE')
             return dict(book_id=viewer)
         self.patches = patch.multiple(rc,owners_for=owners_for,read_incoming=incoming,
                                      persist_change=persist,read_management=management)
         self.patches.start(); self.addCleanup(self.patches.stop)
-        self.env = patch.dict(os.environ,{rc.GATE:'1'});self.env.start();self.addCleanup(self.env.stop)
+        self.env = patch.dict(os.environ,{rc.GATE:'1',rc.IMPORT_GATE:'0'});self.env.start();self.addCleanup(self.env.stop)
         app = FastAPI()
         app.include_router(rc.build_router(session_factory=lambda:nullcontext(DB(self.calls)),
-            current_user=user,configured_owners=lambda:OWNERS,operating_day=lambda:DAY,read_snapshot=snapshot))
+            current_user=user,configured_owners=lambda:OWNERS,operating_day=lambda:DAY,read_snapshot=snapshot,read_import=import_reference))
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
     def get(self,book=B,actor=OB,day=DAY,endpoint='snapshot'):
@@ -93,6 +96,27 @@ class HttpContractTest(unittest.TestCase):
         r=self.get(endpoint='grants');self.assertEqual(r.status_code,200)
         self.assertEqual(r.headers['cache-control'],'no-store')
         self.assertEqual(self.calls,['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY']*2)
+
+    def test_import_independent_gate_grant_and_scope(self):
+        self.assertEqual(self.get(endpoint='import-reference').status_code,404)
+        os.environ[rc.IMPORT_GATE]='1'
+        os.environ[rc.GATE]='0'
+        self.assertEqual(self.get(endpoint='import-reference').status_code,404)
+        os.environ[rc.GATE]='1'
+        self.assertEqual(self.get(endpoint='import-reference').status_code,409)
+        self.assertEqual(self.act('invite',OA,0).status_code,200)
+        self.assertEqual(self.get(endpoint='import-reference').status_code,409)
+        self.assertEqual(self.act('accept',OB,1).status_code,200)
+        self.assertEqual(self.get(endpoint='import-reference',actor=OC).status_code,404)
+        self.assertEqual(self.get(endpoint='import-reference',day='2026-12-15').status_code,404)
+        r=self.get(endpoint='import-reference')
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json()['books'],[A,B])
+        self.assertEqual(r.headers['cache-control'],'no-store')
+        self.assertEqual(self.imports,[{A,B}])
+        self.assertEqual(self.act('revoke',OA,2).status_code,200)
+        self.assertEqual(self.get(endpoint='import-reference').status_code,409)
+        self.assertEqual(self.imports,[{A,B}])
 
 if __name__=='__main__':
     unittest.main()
