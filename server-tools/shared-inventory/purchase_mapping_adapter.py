@@ -53,7 +53,8 @@ def attach_purchase_mapping(viewer_book, viewer_owner, requested_day, sources,
         for item in source["items"]:
             pid, unit = identifier(item["source_product_id"]), identifier(item["unit"])
             target = pid if b == viewer_book else mappings.get((pid, unit))
-            items.append(dict(item, mapped_product_id=target if target in targets else None))
+            items.append(dict(item, mapped_product_id=target if target in targets else None,
+                              explicit_mapping=b != viewer_book and (pid, unit) in mappings))
         # Same-book aliases cannot be counted twice as one physical stock.
         counts = {}
         for item in items:
