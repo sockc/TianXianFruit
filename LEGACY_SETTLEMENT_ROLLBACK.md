@@ -16,3 +16,7 @@ Future development: shared business in the business screen only; source visibili
 ## RC2 source review (2026-12-16)
 
 Server Library RC1 rollback package documents a previous read-only observation: one admin direct cutover from 2026-12-15, no direct finance operations or cutoff/profit receipts, two captures and one lin history archive. This is historical evidence, not current production clearance. Package SHA256 manifest and 4 gate-policy unit tests passed locally. Fresh production preflight and isolated PostgreSQL rehearsal output are required; no production apply until verified. Old UI uses AppDatabase.settlePartnerThroughDate(partnerId,date) directly. Device repeated-cutoff and interruption tests remain required.
+
+## RC4–RC6 release record (2026-12-16)
+
+Signed candidate `19713e1dd36c3888b9169604263e44f395a81332`: Actions #857 (signed APK, 155 Python tests and Android checks) and #959 passed. User reported APK installed and initial use normal. Fresh production preflight and isolated PostgreSQL rollback rehearsal passed. Production apply completed with same server/PG images, exact 20-gate change, zero cutover markers and enabled direct preferences, one archive and two captures retained; consistent backup created. User explicitly requested official release following server cutover. No independent post-cutover device matrix or crash reproduction has been supplied; continued real-use verification is required. Do not manufacture financial operations to test production. Freeze legacy settlement contracts outside explicitly approved serious bug fixes.
