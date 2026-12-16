@@ -13,6 +13,25 @@ internal object SharedInventoryImport {
     data class Product(val syncId: String, val unit: String, val remaining: BigDecimal, val complete: Boolean)
     data class Reference(val day: String?, val products: List<Product>, val skipped: Int, val complete: Boolean)
 
+    /** Display-only value: a known subtotal is never described as complete stock. */
+    data class DisplayQuantity(val remaining: BigDecimal, val complete: Boolean) {
+        fun text(unit: String = ""): String =
+            remaining.stripTrailingZeros().toPlainString() + unit + if (complete) "" else "（已知）"
+    }
+
+    fun displayQuantities(reference: Reference, localIds: Map<String, Long>): Map<Pair<Long, String>, DisplayQuantity> {
+        val ambiguous = localIds.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val result = linkedMapOf<Pair<Long, String>, DisplayQuantity>()
+        for (product in reference.products) {
+            val id = localIds[product.syncId] ?: continue
+            if (id <= 0 || id in ambiguous) continue
+            val key = id to product.unit
+            require(result.put(key, DisplayQuantity(product.remaining, product.complete)) == null)
+        }
+        return result
+    }
+
+
     fun decode(raw: JSONObject, expectedBook: String, expectedDay: String): Reference {
         require(raw.get("schema_version") == 1)
         require(raw.get("book_id") == SharedInventorySnapshot.uuid(expectedBook))
