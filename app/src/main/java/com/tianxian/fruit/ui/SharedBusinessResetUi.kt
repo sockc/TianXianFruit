@@ -1359,7 +1359,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
             }) else null,
-            purchaseManagement=purchaseManagement
+            purchaseManagement=purchaseManagement,
+            inventoryManagement={ SharedInventoryManagementContent(cloud,book) }
         ) {
                 val selectedAccount=managementAccount
                 val incoming=display.grants.filter { it.recipient==bookId && it.state in setOf("INVITED","ACTIVE") }
@@ -1586,7 +1587,8 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:Led
 /** Full-screen secondary management page, separate from the daily business list. */
 @Composable
 private fun SharedManagementPage(tab:Int,onTab:(Int)->Unit,busy:Boolean,onClose:()->Unit,
-    onRefresh:(()->Unit)?,purchaseManagement:@Composable ()->Unit,businessManagement:@Composable ()->Unit) {
+    onRefresh:(()->Unit)?,purchaseManagement:@Composable ()->Unit,
+    inventoryManagement:@Composable ()->Unit,businessManagement:@Composable ()->Unit) {
     Dialog(onDismissRequest={if(!busy)onClose()},properties=DialogProperties(
         usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=!busy)) {
         Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
@@ -1608,12 +1610,7 @@ private fun SharedManagementPage(tab:Int,onTab:(Int)->Unit,busy:Boolean,onClose:
                     0 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) { businessManagement() }
                     1 -> Box(Modifier.weight(1f).fillMaxWidth()) { purchaseManagement() }
-                    else -> Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-                        Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Text("库存共享",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                            Text("功能预留，暂未开放",style=MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                    else -> Box(Modifier.weight(1f).fillMaxWidth()) { inventoryManagement() }
                 }
             }
         }
