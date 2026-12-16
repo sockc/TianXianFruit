@@ -54,6 +54,20 @@ class SharedInventoryImportTest {
         check(empty.day == null && empty.products.isEmpty())
     }
 
+    @Test fun displayRetainsKnownPartialAndCountedZeroWithoutGuessingLocalIdentity() {
+        val reference = SharedInventoryImport.Reference("2026-12-16", listOf(
+            SharedInventoryImport.Product("red","件",BigDecimal.ZERO,true),
+            SharedInventoryImport.Product("red","斤",BigDecimal("2.50"),false),
+            SharedInventoryImport.Product("unmatched","件",BigDecimal("9"),true)
+        ),0,false)
+        val values = SharedInventoryImport.displayQuantities(reference,mapOf("red" to 1L))
+        check(values.size == 2)
+        check(values.getValue(1L to "件").text("件") == "0件")
+        check(values.getValue(1L to "斤").text("斤") == "2.5斤（已知）")
+        check(SharedInventoryImport.displayQuantities(reference,mapOf("red" to 1L,"alias" to 1L)).isEmpty())
+        check(SharedInventoryImport.displayQuantities(reference,mapOf("red" to 0L)).isEmpty())
+    }
+
     @Test fun wrongScopeDuplicateIdentityAndInvalidQuantityRejected() {
         rejected { decode(raw().put("book_id",b)) }
         rejected { decode(raw().put("purchase_day","2026-12-16")) }
