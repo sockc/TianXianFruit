@@ -1,24 +1,51 @@
 package com.tianxian.fruit.ui
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import android.os.SystemClock
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.tianxian.fruit.sync.CloudApiException
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
+import com.tianxian.fruit.sync.SharedInventoryReadCache
 import com.tianxian.fruit.sync.SharedInventorySnapshot
 import com.tianxian.fruit.sync.SharedInventorySnapshotJson
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
+import com.tianxian.fruit.sync.sharedBusinessSessionUnexpired
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
-/** No local DB, finance, or sync writes. Retains only the currently displayed scope. */
+private fun inventoryRows(snapshot: SharedInventorySnapshot.Snapshot): List<SharedStockViewRow> {
+    val projected = SharedInventorySnapshot.project(snapshot.book, snapshot.day, snapshot)
+    val names = snapshot.sources.associate {
+        it.book to (if (it.book == snapshot.book) "本人" else it.bookName ?: "账本 " + it.book.takeLast(8))
+    }
+    fun fmt(q: BigDecimal?) = q?.stripTrailingZeros()?.toPlainString()
+    return projected.map { row ->
+        SharedStockViewRow(
+            id = row.key.toString(), name = row.name, unit = row.key.unit,
+            todayPurchaseText = fmt(row.knownPurchase), knownRemainingText = fmt(row.knownRemaining),
+            complete = row.remainingComplete,
+            members = row.remainingByBook.map { (id, amount) ->
+                SharedStockMemberLine(id, names.getValue(id), fmt(amount))
+            },
+            purchaseComplete = row.purchaseComplete
+        )
+    }
+}
+
+/** No local DB, finance, or sync writes. Only a short-lived scoped memory read cache. */
 @Composable
 internal fun SharedInventoryLiveContent(cloud: CloudSyncManager, book: LedgerBook, day: String) {
     val session = cloud.session()
@@ -35,77 +62,107 @@ internal fun SharedInventoryLiveContent(cloud: CloudSyncManager, book: LedgerBoo
     }
     val lifecycle = (LocalContext.current as? LifecycleOwner)?.lifecycle
     key(identity, book.id, bookId, day) {
+        val cache = cloud.sharedInventoryReadCache
+        val readScope = remember(identity, book.id, bookId, day) {
+            SharedInventoryReadCache.Scope(identity, book.id, bookId, day)
+        }
         var rows by remember { mutableStateOf(emptyList<SharedStockViewRow>()) }
         var status by remember { mutableStateOf("正在读取共享库存…") }
-        LaunchedEffect(cloud, identity, bookId, day, lifecycle) {
+        var manage by remember { mutableStateOf(false) }
+        LaunchedEffect(cloud, readScope, lifecycle, manage) {
             fun scopeMatches() = cloud.session()?.let { sharedBusinessSessionKey(it) } == identity &&
                 day == BusinessDayClock.currentDay()
+            fun canShowCache() = cloud.session()?.let { sharedBusinessSessionUnexpired(it) } == true
             fun foreground() = lifecycle == null || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            fun show(snapshot: SharedInventorySnapshot.Snapshot) {
+                rows = inventoryRows(snapshot)
+                status = if (snapshot.sources.size == 1) "暂无其他已授权账本" else
+                    "共享库存 · ${snapshot.sources.size} 个账本"
+            }
+            if (manage) {
+                rows = emptyList()
+                status = "等待重新核对共享库存"
+                cache.invalidate()
+                return@LaunchedEffect
+            }
+            var ticket = cache.begin(readScope)
             while (true) {
                 if (!scopeMatches()) {
+                    cache.discard(ticket)
                     rows = emptyList()
                     status = "账本或营业日已变化，请重新进入"
                     break
                 }
                 if (!foreground()) {
+                    cache.discard(ticket)
                     rows = emptyList()
                     status = "等待重新核对共享库存"
                     delay(1000)
                     continue
                 }
+                if (!cache.isCurrent(ticket)) {
+                    ticket = cache.begin(readScope)
+                    rows = emptyList()
+                    status = "等待重新核对共享库存"
+                }
+                val cached = if (canShowCache()) cache.read(ticket, SystemClock.elapsedRealtime()) else null
+                if (cached != null) {
+                    show(cached.value)
+                    delay(1000)
+                    continue
+                }
+                if (!canShowCache()) rows = emptyList()
                 try {
                     val snapshot = withContext(Dispatchers.IO) {
                         val raw = cloud.sharedInventoryRequest(session, "GET",
                             "/snapshot?book_id=$bookId&day=$day")
                         SharedInventorySnapshotJson.decode(raw)
                     }
-                    if (!scopeMatches() || !foreground()) {
+                    require(snapshot.book == bookId && snapshot.day == day)
+                    if (!scopeMatches() || !foreground() || !canShowCache() ||
+                        !cache.store(ticket, snapshot, SystemClock.elapsedRealtime())) {
+                        cache.discard(ticket)
                         rows = emptyList()
                         status = "等待重新核对共享库存"
+                        delay(1000)
                         continue
                     }
-                    val projected = SharedInventorySnapshot.project(bookId, day, snapshot)
-                    val names = snapshot.sources.map { it.book }.filter { it != bookId }.sorted()
-                        .mapIndexed { index, id -> id to "共享账本${index + 1}" }.toMap() +
-                        (bookId to "本人")
-                    fun fmt(q: BigDecimal?) = q?.stripTrailingZeros()?.toPlainString()
-                    rows = projected.map { row ->
-                        SharedStockViewRow(
-                            id = row.key.toString(),
-                            name = row.name,
-                            unit = row.key.unit,
-                            todayPurchaseText = fmt(row.knownPurchase),
-                            knownRemainingText = fmt(row.knownRemaining),
-                            complete = row.remainingComplete,
-                            members = row.remainingByBook.map { (id, amount) ->
-                                SharedStockMemberLine(id, names.getValue(id), fmt(amount))
-                            },
-                            purchaseComplete = row.purchaseComplete
-                        )
-                    }
-                    status = if (snapshot.sources.size == 1) "暂无其他已授权账本" else
-                        "共享库存 · ${snapshot.sources.size} 个账本"
+                    show(snapshot)
+                    // No periodic loading text or page reset while the rows remain valid.
+                    delay(1000)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Fail closed: never reuse previous authorized rows after a failed read.
+                    cache.discard(ticket)
                     rows = emptyList()
                     status = when ((e as? CloudApiException)?.statusCode) {
                         401, 403 -> "共享授权或登录已失效"
                         404 -> "共享库存未开启或不可用"
                         else -> "共享库存暂时无法读取"
                     }
+                    delay(15_000)
                 }
-                // Page-scoped polling only. Check lifecycle/session during the interval.
-                repeat(15) {
-                    delay(1000)
-                    if (!scopeMatches() || !foreground()) {
-                        rows = emptyList()
-                        status = "等待重新核对共享库存"
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { manage = true }) { Text("共享管理") }
+        }
+        SharedInventoryReferenceContent(rows = rows, status = status)
+        if (manage) Dialog(onDismissRequest = { manage = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { manage = false }) { Text("‹ 返回") }
+                        Text("共享管理", style = MaterialTheme.typography.titleLarge)
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        SharedInventoryManagementContent(cloud, book)
                     }
                 }
             }
         }
-        SharedInventoryReferenceContent(rows = rows, status = status)
     }
 }
