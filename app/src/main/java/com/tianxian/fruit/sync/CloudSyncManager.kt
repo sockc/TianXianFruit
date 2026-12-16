@@ -5162,7 +5162,7 @@ class CloudSyncManager(
             return actual
         }
         require((method == "GET" && body == null &&
-            endpoint.substringBefore('?') in setOf("/snapshot", "/grants")) ||
+            endpoint.substringBefore('?') in setOf("/snapshot", "/grants", "/import-reference")) ||
             (method == "POST" && endpoint == "/grant" && body != null))
         val actual = checked()
         if (method == "POST") sharedInventoryReadCache.invalidate()
