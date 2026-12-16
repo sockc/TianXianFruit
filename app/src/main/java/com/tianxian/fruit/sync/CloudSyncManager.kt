@@ -325,6 +325,7 @@ class CloudSyncManager(
         username: String,
         password: String
     ): CloudSession {
+        sharedInventoryReadCache.invalidate()
         val cleanBase =
             normalizeBaseUrl(baseUrl)
 
@@ -520,6 +521,7 @@ class CloudSyncManager(
 
     @Synchronized
     fun logout() {
+        sharedInventoryReadCache.invalidate()
         synchronized(autoQueueLock) { autoQueue.clear() }
         clearSharedImportAdmissions()
         synchronized(renewalLock) {
@@ -1479,6 +1481,7 @@ class CloudSyncManager(
     }
 
     fun shutdown() {
+        sharedInventoryReadCache.invalidate()
         synchronized(autoQueueLock) {
             closed = true
             autoQueue.clear()
@@ -5146,6 +5149,8 @@ class CloudSyncManager(
             throw CloudApiException(403, "当前登录设备身份不匹配，请重新验证云端账号")
         return device
     }
+    internal val sharedInventoryReadCache = SharedInventoryReadCache<SharedInventorySnapshot.Snapshot>()
+
     /** Shared inventory uses the existing authenticated transport but a separate endpoint allowlist. */
     internal fun sharedInventoryRequest(expected: CloudSession, method: String,
         endpoint: String, body: JSONObject? = null): JSONObject {
@@ -5160,9 +5165,15 @@ class CloudSyncManager(
             endpoint.substringBefore('?') in setOf("/snapshot", "/grants")) ||
             (method == "POST" && endpoint == "/grant" && body != null))
         val actual = checked()
-        val result = requestJson(actual.baseUrl, method, "/api/v1/shared-inventory" + endpoint, body, actual.token)
-        checked()
-        return result as JSONObject
+        if (method == "POST") sharedInventoryReadCache.invalidate()
+        try {
+            val result = requestJson(actual.baseUrl, method, "/api/v1/shared-inventory" + endpoint, body, actual.token)
+            checked()
+            return result as JSONObject
+        } finally {
+            // A failed response can still mean the mutation committed.
+            if (method == "POST") sharedInventoryReadCache.invalidate()
+        }
     }
 
     internal fun sharedBusinessResetRequest(expected: CloudSession, method: String,
