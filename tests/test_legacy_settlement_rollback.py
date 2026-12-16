@@ -31,5 +31,11 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         self.assertNotIn("DirectBusinessV115", ui)
         self.assertFalse(list(JAVA.rglob("Direct*V115*.kt")))
 
+    def test_signed_candidate_uses_reviewed_ui(self):
+        # Candidate only: pin the exact UI reviewed in PR #139 before signing.
+        data = (JAVA / "ui/AppUi.kt").read_bytes()
+        digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual("a825bb0e00aef0f953bd84db5e86b3bdd4bfe22d", digest)
+
 if __name__ == "__main__":
     unittest.main()
