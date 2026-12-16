@@ -195,7 +195,7 @@ class SharedEditTest(unittest.TestCase):
         management=UI.split('if (manage && referenceSelection.isEmpty()) SharedManagementPage',1)[1]
         self.assertIn('usePlatformDefaultWidth=false',UI)
         self.assertIn('listOf("营业共享","采购共享","库存共享")',UI)
-        self.assertIn('功能预留，暂未开放',UI)
+        self.assertIn('inventoryManagement={ SharedInventoryManagementContent(cloud,book) }',UI)
         self.assertIn('selectedAccount==(it.source to it.recipient)',management)
         self.assertIn('selectedAccount==(bookId to it.id)',management)
         self.assertIn('display.snapshots.filter { it.source==selectedAccount.first }',management)
@@ -313,7 +313,9 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('usePlatformDefaultWidth=false',shell)
         self.assertIn('dismissOnClickOutside=false',shell)
         self.assertIn('purchaseManagement()',shell)
-        self.assertIn('功能预留，暂未开放',shell)
+        self.assertIn('inventoryManagement()',shell)
+        self.assertNotIn('sharedInventoryRequest',shell)
+        self.assertNotIn('AppDatabase',shell)
         self.assertNotIn('sharedBusinessResetRequest',shell)
         self.assertNotIn('client.',shell)
 
