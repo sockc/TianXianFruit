@@ -48,7 +48,7 @@ def make_reader(*, SyncRecord, Book, related, row_digest, source_complete,
                     try:
                         items, acts = related(db,book,order)
                         p = order.payload
-                        verified = (p.get("status",0)==0 and bool(items) and len(acts)==1
+                        verified = (p.get("status")==0 and p.get("store_id")==0 and 0 < len(items) <= 100 and len(acts)==1
                             and not any(r.deleted for r in [*items,*acts])
                             and acts[0].payload.get("purchase_type") in ("PLANNED","TEMPORARY")
                             and amount_sum_matches(p.get("total_cost"),[i.payload.get("total_cost") for i in items])
