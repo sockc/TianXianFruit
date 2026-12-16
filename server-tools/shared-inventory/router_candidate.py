@@ -15,6 +15,7 @@ from grant_lifecycle import visible_grants, valid_day, uid
 from grant_store import owners_for, persist_change, read_incoming, read_management
 
 GATE = "TIANXIAN_SHARED_INVENTORY_RC3"
+IMPORT_GATE = "TIANXIAN_SHARED_INVENTORY_IMPORT_RC5"
 
 class GrantChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -24,7 +25,7 @@ class GrantChange(BaseModel):
     expected_revision: int = Field(ge=0, strict=True)
 
 def build_router(*, session_factory, current_user, configured_owners, operating_day,
-                 read_snapshot):
+                 read_snapshot, read_import=None):
     router = APIRouter(prefix="/api/v1/shared-inventory")
 
     def enabled():
@@ -61,6 +62,35 @@ def build_router(*, session_factory, current_user, configured_owners, operating_
             with session_factory() as db, db.begin():
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 return read_management(db, uid(book_id), uid(user.id), configured_owners())
+        except ValueError as exc:
+            fail(exc)
+
+    @router.get("/import-reference")
+    def import_reference(book_id: UUID, day: str, response: Response, user=Depends(current_user)):
+        enabled()
+        if os.environ.get(IMPORT_GATE) != "1" or read_import is None:
+            raise HTTPException(404, "共享库存导入未开启")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            viewer, actor = uid(book_id), uid(user.id)
+            today = valid_day(operating_day())
+            if valid_day(day) != today:
+                raise ValueError("BOOK_OR_DAY_SCOPE")
+            with session_factory() as db, db.begin():
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                configured = configured_owners()
+                owners = owners_for(db, (viewer,), configured)
+                if owners.get(viewer) != actor:
+                    raise ValueError("BOOK_OR_DAY_SCOPE")
+                shares = read_incoming(db, viewer, actor)
+                owners.update(owners_for(db, (s.source_book for s in shares), configured))
+                grants = visible_grants(shares, viewer_book=viewer, viewer_owner=actor,
+                    owners=owners, server_day=today, requested_day=today)
+                if not grants:
+                    raise HTTPException(409, "没有有效的接收库存授权")
+                scope = {viewer, *(g.source_book_id for g in grants)}
+                return read_import(db, viewer=viewer, viewer_owner=actor, day=today,
+                    grants=grants, owners={b:owners[b] for b in scope}, authorized_books=scope)
         except ValueError as exc:
             fail(exc)
 
