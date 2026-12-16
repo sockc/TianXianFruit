@@ -13,12 +13,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.tianxian.fruit.data.PartnerOption
 import com.tianxian.fruit.sync.CloudSession
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.SharedPurchaseBindingPolicy
-import com.tianxian.fruit.sync.SharedPurchasePeriodPolicy
 import com.tianxian.fruit.sync.ScopedPurchaseInvitationClient
 import com.tianxian.fruit.sync.SimplePurchaseJournal
 import com.tianxian.fruit.sync.SimplePurchaseSyncWorker
@@ -48,7 +49,9 @@ internal fun SimpleSharedPurchaseCard(
     sharedState: DailySharedPurchaseState? = null,
     ownBuyerId: Long = 0L,
     onOwnBuyerChange: ((Long) -> Unit)? = null,
-    managementRequest: Int = 0
+    managementRequest: Int = 0,
+    compactManagementOnly: Boolean = false,
+    onManagementClosed: () -> Unit = {}
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -80,9 +83,8 @@ internal fun SimpleSharedPurchaseCard(
     val preferenceKey = remember(session.baseUrl, session.username, currentBook.id) {
         "${session.baseUrl}|${session.username}|${currentBook.id}"
     }
-    var durationDays by remember(preferenceKey) {
-        mutableIntStateOf(SharedPurchasePeriodPolicy.preferredDays(prefs.getInt("$preferenceKey:duration", 30)))
-    }
+    // New invitations are always annual on the period-capable server. Existing invitations are not rewritten.
+    val durationDays = 365
     var importEnabled by remember(preferenceKey) { mutableStateOf(prefs.getBoolean("$preferenceKey:import", false)) }
     var importPreference by remember(preferenceKey, session.token) { mutableStateOf<SimpleSharedPurchaseClient.ImportPreference?>(null) }
     var settingBusy by remember(preferenceKey, session.token) { mutableStateOf(false) }
@@ -237,7 +239,7 @@ internal fun SimpleSharedPurchaseCard(
     }
 
     if (inlineBoard && dailySupported) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))) {
+        if (!compactManagementOnly) Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3FAF6))) {
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
@@ -290,19 +292,6 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (ownerAllowed) {
-                if (periodSupported) {
-                    Text("共享有效期", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SharedPurchasePeriodPolicy.choices.forEach { days ->
-                            FilterChip(selected = durationDays == days, onClick = {
-                                durationDays = days
-                                prefs.edit().putInt("$preferenceKey:duration", days).apply()
-                            }, label = { Text("${days}天") }, enabled = !working)
-                        }
-                    }
-                    Text("从 $date 起至 ${SharedPurchasePeriodPolicy.end(date, durationDays)}，到期后可重新邀请。",
-                        style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                }
                 if (importSettingsSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -404,7 +393,7 @@ internal fun SimpleSharedPurchaseCard(
                             "REJECTED" -> "已拒绝"
                             else -> "已过期"
                         }
-                        Text("${inv.username} · $state" + (if (inv.durationDays > 1) " · ${inv.durationDays}天" else ""), modifier = Modifier.weight(1f),
+                        Text("${inv.username} · $state", modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall)
                         if (inv.status in setOf("PENDING", "ACCEPTED")) {
                             TextButton(enabled = !working, onClick = {
@@ -458,8 +447,7 @@ internal fun SimpleSharedPurchaseCard(
                             }
                         }
                     }
-                    Text("${inv.bookName} · ${inv.purchaseDate}" + (if (inv.durationDays > 1)
-                        " 至 ${SharedPurchasePeriodPolicy.end(inv.purchaseDate, inv.durationDays)}" else ""),
+                    Text(inv.bookName,
                         style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (inv.status == "ACCEPTED") {
@@ -537,10 +525,22 @@ internal fun SimpleSharedPurchaseCard(
 
     }
     if (inlineBoard && dailySupported) {
-        AlertDialog(onDismissRequest = { managementOpen = false },
-            title = { Text("共享采购管理") },
-            text = { Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) { managementContent() } },
-            confirmButton = { TextButton(onClick = { managementOpen = false }) { Text("关闭") } })
+        Dialog(onDismissRequest = { if (!working && !settingBusy) { managementOpen = false; onManagementClosed() } },
+            properties = DialogProperties(usePlatformDefaultWidth = false,
+                dismissOnClickOutside = false, dismissOnBackPress = !working && !settingBusy)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { managementOpen = false; onManagementClosed() }, enabled = !working && !settingBusy) { Text("‹ 返回") }
+                        Text("共享管理", style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp)) { managementContent() }
+                }
+            }
+        }
     } else managementContent()
 
     if (inlineBoard && !dailySupported) {

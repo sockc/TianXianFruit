@@ -37,6 +37,21 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual("58117b5bfbc8cd07460814d9eaa66419597b7a72", digest)
+        # V1.4.37 stage 1: reverse only the reviewed purchase-UI ranges
+        # before checking both previously reviewed stable hashes.
+        candidate = data.splitlines(keepends=True)
+        reverse_ranges = [
+            (7959, 7960, b''),
+            (8938, 8939, b'                        Spacer(Modifier.width(18.dp))\n'),
+            (8954, 8969, b''),
+            (9006, 9007, b'            item(key = "inline_shared_purchase") {\n'),
+            (9776, 9786, b''),
+        ]
+        for start, end, old in reversed(reverse_ranges):
+            candidate[start:end] = old.splitlines(keepends=True)
+        data = b"".join(candidate)
+        digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
         self.assertEqual("73bec657c08ff3e021c30e43d28357ad11df9698", digest)
         lines = data.splitlines(keepends=True)
         self.assertIn(b"SharedInventoryLiveContent", b"".join(lines[7195:7221]))

@@ -7957,6 +7957,7 @@ private fun PurchaseScreen(
         dbContext.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE)
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
+    var shareManagementRequest by remember(buyerKey, date, sharedSession?.token) { mutableIntStateOf(0) }
     var remoteAction by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -8935,7 +8936,7 @@ private fun PurchaseScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.Gray
                         )
-                        Spacer(Modifier.width(18.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             "已采购金额：${money(dayPurchasedTotal)}",
                             style = MaterialTheme.typography.labelMedium,
@@ -8951,6 +8952,21 @@ private fun PurchaseScreen(
                                     message = it
                                 }
                             )
+                        }
+                        if (sharedSession != null && dailyShared.invitations.daily && dailyShared.enabled) {
+                            // Sources are the server-confirmed purchase viewing scope,
+                            // not the presence of purchased items or pending invitations.
+                            val sharing = !dailyShared.stale && dailyShared.sources.any {
+                                it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (sharing) "共享中" else "未共享",
+                                modifier = Modifier.clickable { shareManagementRequest++ }
+                                    .padding(horizontal = 4.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sharing) Color(0xFF187B52) else Color.Gray,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1)
                         }
                     }
                 }
@@ -8988,7 +9004,7 @@ private fun PurchaseScreen(
 
         // Share invitations and data directly in the original purchase page.
         if (editingOrderId == null && sharedSession != null) {
-            item(key = "inline_shared_purchase") {
+            if (!dailyShared.invitations.daily) item(key = "inline_shared_purchase") {
                 SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
                     cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() },
                     sharedState = dailyShared, ownBuyerId = ownBuyerId,
@@ -9758,6 +9774,16 @@ private fun PurchaseScreen(
         )
     }
 
+    if (editingOrderId == null && sharedSession != null && dailyShared.invitations.daily) {
+        SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
+            cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() },
+            sharedState = dailyShared, ownBuyerId = ownBuyerId,
+            onOwnBuyerChange = { selected ->
+                ownBuyerId = selected
+                sharedBuyerPrefs.edit().putLong(buyerKey, selected).apply()
+            }, managementRequest = shareManagementRequest, compactManagementOnly = true,
+            onManagementClosed = { shareManagementRequest = 0 })
+    }
     sharedHistorySelection?.let { selection ->
         SharedHistoryActionDialog(selection,currentBook,sharedSession,cloudSyncManager,db,
             onDismiss={ sharedHistorySelection=null },
