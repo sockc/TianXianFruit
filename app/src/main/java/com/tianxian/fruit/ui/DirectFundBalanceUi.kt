@@ -24,7 +24,7 @@ import java.time.temporal.ChronoUnit
 /** Read-only server snapshot. The native balance screen and its writers are
  * deliberately not mounted in DIRECT mode. */
 @Composable
-internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit, historyOnly:Boolean=false) {
+internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit, historyOnly:Boolean=false, displayCache:DirectSettlementDisplayCache?=null) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -48,6 +48,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var draftEnd by remember { mutableStateOf(end) }
         var request by remember { mutableStateOf(0) }
         var result by remember { mutableStateOf<DirectFundBalanceV115.Result?>(null) }
+        var verifiedGeneration by remember { mutableStateOf<Pair<Int,Int>?>(null) }
         var names by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
         var selected by remember { mutableStateOf<String?>(null) }
         var showPlan by remember { mutableStateOf(false) }
@@ -121,6 +122,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
+                verifiedGeneration=request to dataVersion
+                displayCache?.saveFund(scope,start,end,response.first,response.second)
                 knownEffective=response.first.effectiveDay ?: knownEffective
                 knownFirstActivity=response.first.legacyDisplay?.firstActivity
                 val available=response.first.balances?.keys.orEmpty()+DirectFundBalanceV115.displayDays(response.first).flatMap{it.people.orEmpty()}.map{it.id}
@@ -320,14 +323,27 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             if(historyOnly) {
                 DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,
-                    !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it}) { checked ->
+                    !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it},displayCache=displayCache) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
                 }
             }
-            result?.let { r ->
+            if(!historyOnly && (result==null || verifiedGeneration!=(request to dataVersion))) {
+                displayCache?.fund(scope,start,end)?.let { cached ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text("上次核实余额 · 仅供查看",fontWeight=FontWeight.Bold)
+                            Text("截至 ${cached.through} · 正在重新核对或读取失败，不可据此结清、分享。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            cached.balances.forEach { (id,value) ->
+                                DirectSettlementSummaryRow(cached.names[id] ?: "合伙人 $id",directFundBalanceText(value))
+                            }
+                        }
+                    }
+                }
+            }
+            result?.takeIf{verifiedGeneration==(request to dataVersion)}?.let { r ->
                 fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
                 val latestNames=DirectFundBalanceV115.displayDays(r).flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
@@ -519,7 +535,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     Text("累计余额来自服务端快照，不是所选日期明细的加总。",style=MaterialTheme.typography.labelSmall)
                     DirectSettlementShareButtons(scope,cloud,!busy && !writing && !pendingUnknown && pendingKind==null &&
                         (selected?.let{it in balances.keys} != false),"天鲜果业_资金余额_$end") {
-                        DirectSettlementShareLines.fund(r,start,names+latestNames,selected)
+                        DirectSettlementShareLines.fund(r,start,names+latestNames,selected,periodReport)
                     }
                     if(end==today) {
                         val proposal=r.transferPlan

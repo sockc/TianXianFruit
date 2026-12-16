@@ -84,7 +84,7 @@ class DirectSettlementShareContract(unittest.TestCase):
         for token in ("DirectSettlementShareLines.preview(p)","DirectSettlementShareLines.saved(pay",
                       "validRatios!=null","取消调整","Form.ratios(partners,inputs)"):
             self.assertIn(token,D)
-        self.assertIn("DirectSettlementShareLines.fund(r,start,names+latestNames,selected)",F)
+        self.assertIn("DirectSettlementShareLines.fund(r,start,names+latestNames,selected,periodReport)",F)
     def test_sync_hint_preserves_active_edit_and_confirmation(self):
         self.assertIn("dataVersion = dataVersion",S)
         self.assertIn("dataVersion!=null && dataVersion!=observedDataVersion",D)
@@ -296,3 +296,20 @@ class DirectSettlementRecordsRC3Contract(unittest.TestCase):
         self.assertIn('key(scope,entry,allowCheck)',H)
         self.assertEqual(1,H.count('/finance/cutoff/undo-preflight'))
         self.assertIn('cloud.session()?.let(::sharedBusinessSessionKey)==scope.sessionKey)onUndo(proof)',H)
+
+class DirectSettlementRC4Contract(unittest.TestCase):
+    def test_display_cache_does_not_store_authority(self):
+        C=(B/"ui/DirectSettlementDisplayCache.kt").read_text()
+        for token in ("active!=scope","funds.clear();histories.clear()","300000L","map.size>4","values.toMap()"):
+            self.assertIn(token,C)
+        for forbidden in ("controller.","SharedPreferences","paymentCommit","cutoffCheck"):
+            self.assertNotIn(forbidden,C)
+        self.assertIn("result?.takeIf{verifiedGeneration==(request to dataVersion)}",F)
+        self.assertIn("上次核实余额 · 仅供查看",F)
+    def test_share_records_only_fresh_evidence(self):
+        U=(B/"ui/DirectSettlementRecordsUi.kt").read_text()
+        self.assertIn("if(!dailyBusy && !cutoffBusy && report!=null && cutoffs!=null)",U)
+        self.assertIn("DirectSettlementShareLines.records(start,end,view)",U)
+        E=(B/"ui/DirectSettlementShareUi.kt").read_text()
+        for token in ("期间统计 · 已核实小计","DirectFundBalanceV115.displayDays(r)","DirectFundAsOfV115.sameSnapshot","require(view.savedDays!=null && view.cutoffRead)"):
+            self.assertIn(token,E)

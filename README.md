@@ -2,7 +2,7 @@
 
 用于水果经营的 Android / iOS 账本：采购、库存盘点、营业收款、合伙人资金结算、统计、天气和云同步。
 
-当前 Android 源码版本：**V1.4.33**，versionCode **243**（V115 RC5E 结算表恢复，以 `app/build.gradle` 为准）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布。
+当前 Android 源码版本：**V1.4.34**，versionCode **244**（RC4 结算表恢复候选，以 `app/build.gradle` 为准，未发布）。实际已发布安装包以 GitHub Releases 页面为准；正式 APK 必须经自动测试、签名验证和 GitHub Release 发布。
 
 Android V1.4.33 恢复原结算表、个人及期间资金统计、实际转账历史、日期筛选及分享；共享营业直接读取来源，不建立第二套结算记录。服务端 V1.0.115 + RC5E 展示补丁已完成隔离 PostgreSQL 验收与生产部署。按用户指令跳过发布前三账本真机核对，实际金额仍需使用中核实。保留原结算写入、权限及保护机制，Web 和 iOS 不变。
 

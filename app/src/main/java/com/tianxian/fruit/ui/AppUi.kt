@@ -14035,6 +14035,9 @@ private fun SettlementScreen(
         mutableStateOf(SettlementView.DAY)
     }
 
+    val settlementDisplayCache = remember(currentBook.id, currentBook.cloudBookId, financeRoute,
+        cloudSyncManager.session()?.let(::sharedBusinessSessionKey)) { DirectSettlementDisplayCache() }
+
     // Avoid a full history scan on the daily settlement screen.
     // Fund balances load only when the balance tab is opened.
 
@@ -14095,7 +14098,7 @@ private fun SettlementScreen(
 
             SettlementView.BATCH ->
                 if (financeRoute == DirectFinanceRoute.DIRECT) {
-                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged)
+                    DirectFundBalancePanel(cloudSyncManager, currentBook, db, dataVersion, onChanged, displayCache=settlementDisplayCache)
                 } else SettlementBatchContent(
                     db = db,
                     dataVersion = dataVersion,
@@ -14115,7 +14118,7 @@ private fun SettlementScreen(
                         if(nativeHistory) SettlementStatsContent(
                             db=db,dataVersion=dataVersion,protectHistoricalAction=protectHistoricalAction,
                             onChanged=onChanged,allowLegacyUndo=financeRoute == DirectFinanceRoute.LEGACY
-                        ) else DirectFundBalancePanel(cloudSyncManager,currentBook,db,dataVersion,onChanged,historyOnly=true)
+                        ) else DirectFundBalancePanel(cloudSyncManager,currentBook,db,dataVersion,onChanged,historyOnly=true,displayCache=settlementDisplayCache)
                     }
                 } else SettlementStatsContent(
                     db = db,

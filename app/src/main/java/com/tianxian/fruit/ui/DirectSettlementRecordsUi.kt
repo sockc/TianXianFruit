@@ -23,7 +23,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun DirectSettlementRecordsSection(cloud:CloudSyncManager,session:CloudSession,book:LedgerBook,
     scope:DirectBusinessV115.Scope,start:String,end:String,request:Int,dataVersion:Int,allowCheck:Boolean,
-    onEffectiveDay:(String)->Unit,onUndo:(DirectCutoffHistoryV115.UndoCheck)->Unit) {
+    onEffectiveDay:(String)->Unit,displayCache:DirectSettlementDisplayCache?=null,onUndo:(DirectCutoffHistoryV115.UndoCheck)->Unit) {
     key(scope,start,end,request,dataVersion) {
         var report by remember { mutableStateOf<DirectUnifiedReportV115.Report?>(null) }
         var cutoffs by remember { mutableStateOf<List<DirectCutoffHistoryV115.Entry>?>(null) }
@@ -61,6 +61,15 @@ internal fun DirectSettlementRecordsSection(cloud:CloudSyncManager,session:Cloud
         }
         if(dailyBusy || cutoffBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
         val view=remember(report,cutoffs){runCatching{DirectSettlementRecordsV115.build(start,end,report,cutoffs)}.getOrNull()}
+        LaunchedEffect(view,dailyBusy,cutoffBusy) {
+            if(!dailyBusy && !cutoffBusy && report!=null && cutoffs!=null && view!=null)
+                displayCache?.saveHistory(scope,start,end,view)
+        }
+        if((dailyBusy || cutoffBusy) && report==null && cutoffs==null) {
+            displayCache?.history(scope,start,end)?.let { cached ->
+                Text("上次核实实转小计 ${settlementRecordAmount(cached.total)} · 仅供查看",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+            }
+        }
         if(view==null) {
             Text("结算证据不一致，请刷新后核对。",color=MaterialTheme.colorScheme.error)
         } else {
@@ -96,6 +105,11 @@ internal fun DirectSettlementRecordsSection(cloud:CloudSyncManager,session:Cloud
                 Text("已核实范围内暂无实转或撤销记录",style=MaterialTheme.typography.bodySmall)
             if(view.unpaid>0)TextButton(onClick={showUnpaid=!showUnpaid}){
                 Text(if(showUnpaid)"收起无实转日结单" else "查看无实转日结单（${view.unpaid}）")
+            }
+            if(!dailyBusy && !cutoffBusy && report!=null && cutoffs!=null) {
+                DirectSettlementShareButtons(scope,cloud,allowCheck && target==null,"天鲜果业_结算记录_$end") {
+                    DirectSettlementShareLines.records(start,end,view)
+                }
             }
             val savedCash=remember(report){report?.days.orEmpty().associate{it.date to it.cash}}
             view.records.filter{showUnpaid || it.status!=DirectSettlementRecordsV115.Status.UNPAID}.forEach{row->
