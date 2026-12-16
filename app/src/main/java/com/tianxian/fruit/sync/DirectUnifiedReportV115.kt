@@ -18,7 +18,7 @@ internal object DirectUnifiedReportV115 {
     data class Day(val date:String,val state:String,val totals:Map<String,Long>?,val locations:List<Location>,
         val allocations:List<Allocation>?,val cash:Cash?)
     data class Report(val start:String,val end:String,val days:List<Day>,val totals:Map<String,Long>,
-        val locations:List<Location>,val allocations:List<Allocation>,val operatingCount:Int,val allocationCount:Int,val cashCount:Int)
+        val locations:List<Location>,val allocations:List<Allocation>,val operatingCount:Int,val allocationCount:Int,val cashCount:Int,val effectiveDay:String?=null)
     private fun obj(v:Any?)=v as? Map<*,*> ?: error("REPORT_OBJECT")
     private fun arr(v:Any?)=v as? List<*> ?: error("REPORT_ARRAY")
     private fun str(v:Any?)=(v as? String)?.takeIf{it.isNotBlank()} ?: error("REPORT_TEXT")
@@ -111,6 +111,6 @@ internal object DirectUnifiedReportV115 {
         val byPerson=days.flatMap{it.allocations.orEmpty()}.groupBy{it.id}
         require(allocations.map{it.id}.distinct().size==allocations.size && allocations.map{it.id}.toSet()==byPerson.keys)
         allocations.forEach{p->val list=byPerson.getValue(p.id);require(p.days==list.size.toLong() && p.amount==sum(list.map{it.amount}) && p.name==list.last().name)}
-        return Report(start,end,days,t,rank,allocations,count,allocationCount,cashCount)
+        return Report(start,end,days,t,rank,allocations,count,allocationCount,cashCount,cutover)
     }
 }

@@ -19,6 +19,8 @@ import com.tianxian.fruit.sync.CloudApiException
 import com.tianxian.fruit.sync.CloudSyncManager
 import com.tianxian.fruit.sync.DirectBusinessV115
 import com.tianxian.fruit.sync.DirectBusinessV115Finance
+import com.tianxian.fruit.sync.DirectDailyPaymentTargets
+import com.tianxian.fruit.sync.DirectFinanceHistoryReport
 import com.tianxian.fruit.sync.DirectBusinessV115FinanceForm as Form
 import com.tianxian.fruit.sync.LedgerBook
 import com.tianxian.fruit.sync.sharedBusinessSessionKey
@@ -72,16 +74,21 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             var target by remember { mutableStateOf<DirectBusinessV115Finance.Transfer?>(null) }
             var paymentInput by remember { mutableStateOf("") }
             var confirmSave by remember { mutableStateOf(false) }
+            var confirmAll by remember { mutableStateOf(false) }
+            var deleteProof by remember { mutableStateOf<DirectBusinessV115Finance.Payment?>(null) }
+            var stalePreview by remember { mutableStateOf<DirectBusinessV115.FinancePreview?>(null) }
+            var historyRefresh by remember { mutableStateOf(0) }
             var ruleCenter by remember { mutableStateOf("") }
             var ruleNotice by remember { mutableStateOf("") }
             suspend fun requireSyncReady() = withContext(Dispatchers.IO) {
                 val local = requireNotNull(db) { "本机账本不可用" }
-                check(local.ledgerId == book.id && cloud.session()?.let(::sharedBusinessSessionKey) == identity &&
+                check(local.ledgerId == book.id && !cloud.isSyncRunning() && cloud.session()?.let(::sharedBusinessSessionKey) == identity &&
                     DirectProfitRulesV115.canWrite(local.getPendingSyncChangeCount(), local.getManualSyncConflictCount(),
                         controller.hasPending(scope), scope.day == BusinessDayClock.currentDay())) { "本机有待上传数据、同步冲突或待核对操作，请先同步并刷新" }
             }
             val current=day==currentDay
             val canEdit=allowEdit && current && modeReady && !pending && !busy
+            val canRecord=canEdit && !dataChanged
             // Keep the date fence current even if the screen stays open at rollover.
             LaunchedEffect(scope) { while(true) { currentDay=BusinessDayClock.currentDay();delay(1000) } }
             suspend fun verifyMode():DirectBusinessV115History.Route {
@@ -103,7 +110,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 observedDataVersion=dataVersion
                 val p=withContext(Dispatchers.IO){controller.readPreview(scope,kind,ratios)}
                 check(p.partners.isNotEmpty()) { "合伙人资料未完整返回" }
-                preview=p;payment=null;savedSnapshot=null;partners=p.partners
+                preview=p;payment=null;savedSnapshot=null;stalePreview=null;partners=p.partners
                 val nativeCenter = withContext(Dispatchers.IO) { db?.getSettlementCenter()?.id?.toString() }
                 if (!editing || ruleCenter !in partners.map { it.id })
                     ruleCenter = partners.singleOrNull { it.nativeId == nativeCenter }?.id.orEmpty()
@@ -115,7 +122,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     if(e.statusCode==409 && e.message=="SETTLEMENT_NOT_FOUND_OR_AMBIGUOUS") return false
                     throw e
                 }
-                payment=p;preview=null
+                payment=p;preview=null;stalePreview=null
                 // Display only: never infer a saved settlement from current
                 // local operating totals. The server payment proof stays the
                 // sole authority for all buttons and transfer writes.
@@ -127,11 +134,24 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         else verifiedLocalDailyDisplay(p,local.getCashSettlement(day),local.getProfitDistribution(day))
                     }.getOrNull()
                 }
+                // A stale unpaid plan can be compared against a separate read-only
+                // server profit preview. Never replace or reconstruct the saved proof.
+                if(originalDayLayout && p.value.stale && day==BusinessDayClock.currentDay()) {
+                    try {
+                        stalePreview=withContext(Dispatchers.IO) {
+                            val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/preview",
+                                DirectBusinessV115.financePreview(scope,"profit",null))
+                            require(raw["book_id"]==scope.book && raw["day"]==scope.day && raw["kind"]=="profit")
+                            DirectBusinessV115.parseFinancePreview(raw)
+                        }
+                    } catch(e:CancellationException){throw e}
+                    catch(_:Exception){stalePreview=null}
+                }
                 return true
             }
             suspend fun refresh() {
                 observedDataVersion=dataVersion
-                preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;modeReady=false;confirmed=false
+                preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;deleteProof=null;modeReady=false;confirmed=false
                 val route=verifyMode()
                 suspend fun readHistoricalCache() {
                     val local=requireNotNull(db) { "本机历史记录不可用" }
@@ -150,7 +170,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                 coroutine.launch {
                     try { action() }
                     catch(e:CancellationException){throw e}
-                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;target=null;confirmSave=false;error=e.message ?: "财务操作未确认，请联网核对" }
+                    catch(e:Exception) { preview=null;payment=null;historicalSnapshot=null;savedSnapshot=null;stalePreview=null;target=null;confirmSave=false;confirmAll=false;deleteProof=null;error=e.message ?: "财务操作未确认，请联网核对" }
                     finally {
                         try { pending=withContext(Dispatchers.IO){controller.hasPending(scope.copy(day=BusinessDayClock.currentDay()))} }
                         catch(e:CancellationException){throw e}
@@ -164,7 +184,7 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             // background job after the screen closes. Keep ordinary refresh
             // and actual finance writes independent of observation failure.
             val captureReady by rememberUpdatedState(canEdit && !editing &&
-                !confirmSave && target == null && payment == null && preview?.kind == "profit" && db != null)
+                !confirmSave && !confirmAll && deleteProof==null && target == null && payment == null && preview?.kind == "profit" && db != null)
             LaunchedEffect(scope) {
                 while (true) {
                     delay(15000)
@@ -182,8 +202,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
             }
             // Read-only refresh of the current data while idle; do not replace a user
             // edited percentage/amount or an explicit write preview during confirmation.
-            LaunchedEffect(scope,busy,editing,confirmSave,target,pending,preview?.kind,confirmed,dataVersion,current) {
-                if(!busy && !editing && !confirmSave && target==null && !pending && preview?.kind!="cash" && !confirmed) {
+            LaunchedEffect(scope,busy,editing,confirmSave,confirmAll,deleteProof,target,pending,preview?.kind,confirmed,dataVersion,current) {
+                if(!busy && !editing && !confirmSave && !confirmAll && deleteProof==null && target==null && !pending && preview?.kind!="cash" && !confirmed) {
                     // A local sync generation is a refresh hint, not finance authority.
                     // Keep the existing 15s polling for remote-only updates.
                     delay(if(current && dataChanged) 500L else 15000L)
@@ -196,14 +216,14 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     CompactDateNavigator(label=null,date=day,modifier=Modifier.fillMaxWidth(),
                         chineseDisplay=true,showWeekday=true) { selected ->
                         if(selected>BusinessDayClock.currentDay()) error="不能选择未来营业日"
-                        else if(!busy && !confirmSave && target==null) onWorkDateChange?.invoke(selected)
+                        else if(!busy && !confirmSave && !confirmAll && deleteProof==null && target==null) onWorkDateChange?.invoke(selected)
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                        TextButton(enabled=!busy,onClick={editing=false;ratioEditorOpen=false;run{refresh()}}){Text("刷新")}
+                        TextButton(enabled=!busy && !confirmAll && !confirmSave && deleteProof==null && target==null,onClick={editing=false;ratioEditorOpen=false;historyRefresh++;run{refresh()}}){Text("刷新")}
                     }
                 } else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                     Text(if(profitOnly) "利润分配 · $day" else "当日结算 · $day",style=MaterialTheme.typography.titleMedium)
-                    TextButton(enabled=!busy,onClick={editing=false;run{refresh()}}){Text("刷新")}
+                    TextButton(enabled=!busy && deleteProof==null,onClick={editing=false;run{refresh()}}){Text("刷新")}
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
@@ -248,7 +268,13 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                             Text("金额按服务器当前预览显示，未确认保存不会改变已保存分配。",
                                 style=MaterialTheme.typography.bodySmall,color=Color.Gray)
                         }
-                        partners.forEach { partner ->
+                        val visiblePartners=if(originalDayLayout && !showRatioEditor && !editing)
+                            partners.filter { partner ->
+                                val ratio=v.ratios.firstOrNull{it.partner==partner.id}?.milliPercent
+                                    ?: p.suggested.firstOrNull{it.partner==partner.id}?.milliPercent
+                                ratio!=0L || v.shares[partner.id]?.let{it!=0L}==true
+                            } else partners
+                        visiblePartners.forEach { partner ->
                             if(originalDayLayout) {
                                 Card(Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically,
@@ -275,6 +301,9 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                     label={Text("比例 %")},singleLine=true,enabled=canEdit,modifier=Modifier.weight(1f))
                             }
                         }
+                        if(originalDayLayout && visiblePartners.size<partners.size)
+                            Text("另有 ${partners.size-visiblePartners.size} 名合伙人本次分配为0，仍参与资金轧差。",
+                                style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                         if(profitOnly && db != null) {
                             Text("资金中心",style=MaterialTheme.typography.labelMedium)
                             partners.forEach { partner ->
@@ -377,6 +406,21 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                                     if(pay.value.cutoffActive) "原轧差余额；累计结清覆盖后的余额请查看资金余额。" else null)
                             }
                         }
+                        if(pay.value.stale) {
+                            Card(colors=CardDefaults.cardColors(containerColor=Color(0xFFFFF3D6))) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                    Text("结算后账目发生变化",fontWeight=FontWeight.Bold,color=Color(0xFF8A5A00))
+                                    val fresh=stalePreview?.takeUnless{dataChanged}
+                                    if(fresh!=null) {
+                                        DirectSettlementSummaryRow("原轧差利润",dailyMoney(pay.profit))
+                                        DirectSettlementSummaryRow("当前服务端预览利润",dailyMoney(fresh.profit))
+                                        DirectSettlementSummaryRow("利润差额",dailySigned(Math.subtractExact(fresh.profit,pay.profit)))
+                                        DirectSettlementSummaryRow("营业额差额",dailySigned(Math.subtractExact(fresh.revenue,pay.revenue)))
+                                    } else Text("当前利润及金额差额待核对",style=MaterialTheme.typography.bodySmall)
+                                    Text("原方案不会自动改写；请重新生成后再记录实际转账。",style=MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                             Text("最少转账方案",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
                             Text(when(pay.value.status){1L->"已结清";2L->"部分结算";else->"未结算"},style=MaterialTheme.typography.bodySmall)
@@ -384,8 +428,8 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                     } else Text("结算营业额 ${Form.amount(pay.revenue)}　利润 ${Form.amount(pay.profit)}")
                     Text(if(pay.value.cutoffActive) "当日存在累计结清，原结算单只读；请在资金余额核对" else if(pay.value.frozen) "已记录实际转账，结算依据已固定" else if(pay.value.stale) "营业数据已变化，请重新生成结算" else "结算单已保存")
                     if(!profitOnly) pay.transfers.forEach { t->
-                        if(originalDayLayout) DirectSettlementTransferCard(t,true,canEdit && pay.value.mayPay(true)) {
-                            target=t;paymentInput=Form.amount(t.paid)
+                        if(originalDayLayout) DirectSettlementTransferCard(t,true,canRecord && pay.value.mayPay(true)) {
+                            target=t;paymentInput=Form.amount(t.amount)
                         } else {
                             Text("${t.fromName} → ${t.toName}　${Form.amount(t.amount)}")
                             Text("已记录 ${Form.amount(t.paid)}")
@@ -393,6 +437,11 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         }
                     }
                     if(originalDayLayout && pay.transfers.isEmpty()) Text("原结算单无需转账",color=DirectSettlementGreen)
+                    val outstanding=runCatching { DirectDailyPaymentTargets.outstanding(pay.value) }.getOrNull()
+                    if(originalDayLayout && outstanding!=null) {
+                        Button(enabled=canRecord && pay.value.mayPay(true),onClick={confirmAll=true},
+                            modifier=Modifier.fillMaxWidth()){Text("全部确认当日资金已结清")}
+                    }
                     if(originalDayLayout) DirectSettlementShareButtons(scope,cloud,!busy && !pending && !dataChanged && !pay.value.stale,
                         "天鲜果业_当日结算_$day") {
                         val local=localDisplay?.bundle
@@ -404,23 +453,86 @@ internal fun DirectBusinessV115FinancePanel(cloud:CloudSyncManager,book:LedgerBo
                         DirectSettlementShareLines.saved(pay,local?.let{localFen(it.settlement.purchaseCost)},
                             local?.let{localFen(it.settlement.expense)},rows)
                     }
+                    if(originalDayLayout && current && pay.value.mayDelete(true)) {
+                        OutlinedButton(enabled=canRecord,onClick={deleteProof=pay},modifier=Modifier.fillMaxWidth(),
+                            colors=ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error)) {
+                            Text("删除未付款结算单")
+                        }
+                    }
                     if(!pay.value.cutoffActive && !pay.value.frozen && current) OutlinedButton(enabled=canEdit,onClick={run{loadProfit();confirmed=false}},modifier=Modifier.fillMaxWidth()){Text("调整利润 / 重新生成")}
                 }
-                if(!profitOnly && current && modeReady) DirectFinanceHistoryReportSection(cloud,session,book,scope)
+                if(originalDayLayout && current && modeReady) {
+                    DirectRecentDailySettlements(cloud,session,book,scope,historyRefresh,
+                        !busy && !confirmAll && !confirmSave && deleteProof==null && target==null) { selected ->
+                        onWorkDateChange?.invoke(selected)
+                    }
+                    var showHistory by remember(scope){mutableStateOf(false)}
+                    TextButton(onClick={showHistory=!showHistory}){Text(if(showHistory)"收起历史查询" else "更多历史查询")}
+                    if(showHistory) DirectFinanceHistoryReportSection(cloud,session,book,scope)
+                } else if(!profitOnly && current && modeReady) DirectFinanceHistoryReportSection(cloud,session,book,scope)
             }
             if(confirmSave && preview!=null) AlertDialog(onDismissRequest={confirmSave=false},title={Text("确认保存")},text={Text("按当前预览保存财务记录；不会执行真实银行转账。")},
                 confirmButton={TextButton(enabled=canEdit,onClick={val proof=preview!!;confirmSave=false;run{
                     requireSyncReady();withContext(Dispatchers.IO){controller.save(scope,proof,BusinessDayClock.currentDay())};latestChanged();refresh()
                 }}){Text("确认")}},dismissButton={TextButton(onClick={confirmSave=false}){Text("取消")}})
+            deleteProof?.let { proof ->
+                AlertDialog(onDismissRequest={deleteProof=null},title={Text("删除当日结算单")},text={
+                    Text("仅删除 $day 尚未付款的资金轧差方案及其转账计划，保留利润分配、营业和采购。删除后可重新生成结算单，不会退回或转移实际资金。")
+                },confirmButton={TextButton(enabled=canRecord && payment===proof && proof.value.mayDelete(true),onClick={
+                    deleteProof=null;run {
+                        requireSyncReady()
+                        withContext(Dispatchers.IO){controller.deleteCash(scope,proof,BusinessDayClock.currentDay(),true)}
+                        historyRefresh++;latestChanged();refresh()
+                    }
+                }){Text("确认删除",color=MaterialTheme.colorScheme.error)}},
+                    dismissButton={TextButton(onClick={deleteProof=null}){Text("取消")}})
+            }
+            if(confirmAll && payment!=null) {
+                val proof=payment!!
+                val targets=runCatching { DirectDailyPaymentTargets.outstanding(proof.value) }.getOrNull()
+                val rows=proof.transfers.filter{t->t.id?.let{it in targets.orEmpty().keys}==true}
+                var actualTransferred by remember(proof){mutableStateOf(false)}
+                AlertDialog(onDismissRequest={confirmAll=false},title={Text("全部确认当日结清")},text={
+                    Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                        Text("只记录实际已经完成的转账，不会执行银行转账。")
+                        rows.forEach { t ->
+                            Text("${t.fromName} → ${t.toName}　剩余 "+dailyMoney(Math.subtractExact(t.amount,t.paid)))
+                        }
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(checked=actualTransferred,onCheckedChange={actualTransferred=it})
+                            Text("已核对并实际完成上述全部剩余转账")
+                        }
+                    }
+                },confirmButton={TextButton(enabled=canRecord && proof.value.mayPay(true) && targets!=null && actualTransferred,onClick={
+                    confirmAll=false;run{
+                        requireSyncReady()
+                        withContext(Dispatchers.IO){controller.recordAll(scope,proof,BusinessDayClock.currentDay())}
+                        latestChanged();refresh()
+                    }
+                }){Text("确认结清")}},dismissButton={TextButton(onClick={confirmAll=false}){Text("取消")}})
+            }
             target?.let { t->AlertDialog(onDismissRequest={target=null},title={Text("实际已转账金额")},text={Column {
-                Text("${t.fromName} → ${t.toName}，上限 ${Form.amount(t.amount)}；填0撤销记录，不会退回真实资金。")
+                Text("${t.fromName} → ${t.toName}")
+                Text("方案 ${Form.amount(t.amount)} · 已结 ${Form.amount(t.paid)} · 剩 ${Form.amount(t.amount-t.paid)}")
+                Text("输入本笔累计实际已转金额，默认全部结清；填0撤销记录，不会退回真实资金。")
                 OutlinedTextField(value=paymentInput,onValueChange={paymentInput=it},singleLine=true)
-            }},confirmButton={TextButton(enabled=canEdit && payment?.value?.mayPay(true)==true,onClick={
+            }},confirmButton={TextButton(enabled=canRecord && payment?.value?.mayPay(true)==true,onClick={
                 val proof=payment!!;val input=paymentInput;target=null;run{
                     val value=Form.parsePayment(input,t.amount)
                     requireSyncReady();withContext(Dispatchers.IO){controller.record(scope,proof,mapOf(requireNotNull(t.id) to value),BusinessDayClock.currentDay())};latestChanged();refresh()
                 }
-            }){Text("确认")}},dismissButton={TextButton(onClick={target=null}){Text("取消")}}) }
+            }){Text("结算")}},dismissButton={
+                Row {
+                    if(t.paid>0L) TextButton(enabled=canRecord && payment?.value?.mayPay(true)==true,onClick={
+                        val proof=payment!!;target=null;run{
+                            requireSyncReady()
+                            withContext(Dispatchers.IO){controller.record(scope,proof,mapOf(requireNotNull(t.id) to 0L),BusinessDayClock.currentDay())}
+                            latestChanged();refresh()
+                        }
+                    }){Text("改为未结算")}
+                    TextButton(onClick={target=null}){Text("取消")}
+                }
+            }) }
         }
     }
 }
@@ -592,4 +704,64 @@ private fun DirectLegacyFinanceContent(snapshot:DirectLegacyFinanceSnapshot,prof
     }
     snapshot.allocations.forEach { a -> Text("${a.partnerName}　${fmt(a.ratio*100)}%　${fmt(a.allocatedProfit)}") }
     if(b==null && snapshot.allocations.isEmpty()) Text("本机未找到已保存的历史财务记录")
+}
+
+
+/** Bounded recent history, exclusively from the saved server snapshots.
+ * Not a current balance and not a settlement authorization. */
+@Composable
+private fun DirectRecentDailySettlements(cloud:CloudSyncManager,session:com.tianxian.fruit.sync.CloudSession,
+    book:LedgerBook,scope:DirectBusinessV115.Scope,refresh:Int,allowSelect:Boolean,onSelect:(String)->Unit) {
+    var report by remember(scope,refresh){mutableStateOf<DirectFinanceHistoryReport.Report?>(null)}
+    var issue by remember(scope,refresh){mutableStateOf(false)}
+    var loading by remember(scope,refresh){mutableStateOf(true)}
+    var retry by remember(scope,refresh){mutableStateOf(0)}
+    LaunchedEffect(scope,refresh,retry) {
+        loading=true;issue=false;report=null
+        try {
+            val today=java.time.LocalDate.parse(scope.day)
+            val start=today.minusDays(30).toString()
+            val end=today.minusDays(1).toString()
+            val parsed=withContext(Dispatchers.IO) {
+                val raw=cloud.directBusinessV115Call(session,book,scope,"/finance/history-report",
+                    scope.body()+mapOf("start" to start,"end" to end))
+                DirectFinanceHistoryReport.parse(scope,start,end,raw)
+            }
+            check(cloud.session()?.let(::sharedBusinessSessionKey)==scope.sessionKey &&
+                BusinessDayClock.currentDay()==scope.day)
+            report=parsed
+        } catch(e:CancellationException){throw e}
+        catch(_:Exception){issue=true}
+        finally{loading=false}
+    }
+    HorizontalDivider()
+    Text("最近资金轧差记录",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+    if(loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if(issue) {
+        Text("最近记录暂未核实",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+        TextButton(onClick={retry++}){Text("重试")}
+    }
+    report?.let { r ->
+        val saved=r.days.asReversed().filter{it.state=="SAVED"}.take(7)
+        Text("近30天最近7条已核实日结 · 原方案状态",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+        if(saved.isEmpty()) Text("近30天没有已核实日结记录",style=MaterialTheme.typography.bodySmall)
+        saved.forEach { d ->
+            Card(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(d.date,fontWeight=FontWeight.Bold)
+                        Text("营业 "+dailyMoney(requireNotNull(d.revenue))+" · 进货 "+dailyMoney(requireNotNull(d.purchase))+
+                            " · 利润 "+dailyMoney(requireNotNull(d.profit)),style=MaterialTheme.typography.bodySmall)
+                        Text("实转 "+dailyMoney(requireNotNull(d.paid))+" / "+dailyMoney(requireNotNull(d.planned)),
+                            style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                    }
+                    TextButton(enabled=allowSelect,onClick={onSelect(d.date)}) {
+                        Text(when(d.status){1L->"已结清";2L->"部分结算";else->"未结算"}+" ›",
+                            color=when(d.status){1L->DirectSettlementGreen;2L->Color(0xFF8A6D00);else->MaterialTheme.colorScheme.error})
+                    }
+                }
+            }
+        }
+        if(!r.complete) Text("切换前或未保存的日期未列入；累计结清状态请查资金余额。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+    }
 }

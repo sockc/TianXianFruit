@@ -24,7 +24,7 @@ import java.time.temporal.ChronoUnit
 /** Read-only server snapshot. The native balance screen and its writers are
  * deliberately not mounted in DIRECT mode. */
 @Composable
-internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit, historyOnly:Boolean=false) {
+internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, db: AppDatabase, dataVersion: Int, onChanged:()->Unit, historyOnly:Boolean=false, displayCache:DirectSettlementDisplayCache?=null) {
     val session=cloud.session()
     val identity=session?.let(::sharedBusinessSessionKey)
     if(session==null || identity==null || !book.cloudEnabled || book.cloudBookId.isBlank() || book.permission!="OWNER") {
@@ -36,10 +36,10 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
     }
     key(identity,book.id,book.cloudBookId,today,historyOnly) {
         val scope=remember { DirectBusinessV115.Scope(identity,book.cloudBookId,today,cloud.sharedBusinessResetDeviceId(session)) }
-        var start by remember { mutableStateOf(LocalDate.parse(today).minusDays(6).toString()) }
+        var start by remember { mutableStateOf(if(historyOnly)LocalDate.parse(today).withDayOfMonth(1).toString() else LocalDate.parse(today).minusDays(6).toString()) }
         var end by remember { mutableStateOf(today) }
         var custom by remember { mutableStateOf(false) }
-        var dateFilter by remember { mutableStateOf(DirectFundDateRange.Filter.LAST_7) }
+        var dateFilter by remember { mutableStateOf(if(historyOnly)DirectFundDateRange.Filter.THIS_MONTH else DirectFundDateRange.Filter.LAST_7) }
         var filterRange by remember { mutableStateOf(DirectFundDateRange.Range(start,end)) }
         var knownEffective by remember { mutableStateOf<String?>(null) }
         var knownFirstActivity by remember { mutableStateOf<String?>(null) }
@@ -48,6 +48,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
         var draftEnd by remember { mutableStateOf(end) }
         var request by remember { mutableStateOf(0) }
         var result by remember { mutableStateOf<DirectFundBalanceV115.Result?>(null) }
+        var verifiedGeneration by remember { mutableStateOf<Pair<Int,Int>?>(null) }
         var names by remember { mutableStateOf<Map<String,String>>(emptyMap()) }
         var selected by remember { mutableStateOf<String?>(null) }
         var showPlan by remember { mutableStateOf(false) }
@@ -121,6 +122,8 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                 }
                 check(BusinessDayClock.currentDay()==today && cloud.session()?.let(::sharedBusinessSessionKey)==identity) { "账本或营业日已切换" }
                 names=response.second;result=response.first
+                verifiedGeneration=request to dataVersion
+                displayCache?.saveFund(scope,start,end,response.first,response.second)
                 knownEffective=response.first.effectiveDay ?: knownEffective
                 knownFirstActivity=response.first.legacyDisplay?.firstActivity
                 val available=response.first.balances?.keys.orEmpty()+DirectFundBalanceV115.displayDays(response.first).flatMap{it.people.orEmpty()}.map{it.id}
@@ -278,7 +281,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             val currentPage=DirectFundDateRange.Range(start,end)
             if(filterRange.days>31) {
                 Text("筛选范围 ${filterRange.start} ～ ${filterRange.end}",style=MaterialTheme.typography.labelMedium)
-                Text("长周期每页最多31天。期间统计、日期明细及分享只对应当前页，累计余额截至当前页末。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                Text(if(historyOnly)"每页最多31天；结算记录小计与当前页一致。" else "长周期每页最多31天。期间统计、日期明细及分享只对应当前页，累计余额截至当前页末。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                 val prev=DirectFundDateRange.previous(filterRange,currentPage)
                 val next=DirectFundDateRange.next(filterRange,currentPage)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -319,21 +322,28 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
             }
             if(issue.isNotBlank())Text(issue,color=MaterialTheme.colorScheme.error)
             if(historyOnly) {
-                DirectCutoffHistorySection(cloud,session,book,scope,start,end,request,dataVersion,
-                    !busy && !writing && !pendingUnknown && pendingKind==null,initiallyOpen=true) { checked ->
+                DirectSettlementRecordsSection(cloud,session,book,scope,start,end,request,dataVersion,
+                    !busy && !writing && !pendingUnknown && pendingKind==null,onEffectiveDay={knownEffective=it},displayCache=displayCache) { checked ->
                     perform {
                         requireLocalReady()
                         withContext(Dispatchers.IO){controller.undoCutoff(scope,checked,BusinessDayClock.currentDay(),true)}
                     }
                 }
-                HorizontalDivider()
-                Text("已保存当日结算快照",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
-                Text("独立查询已保存的历史日结，不与累计结清记录重复加总。",style=MaterialTheme.typography.bodySmall)
-                key(scope,request,dataVersion) {
-                    DirectFinanceHistoryReportSection(cloud,session,book,scope)
+            }
+            if(!historyOnly && (result==null || verifiedGeneration!=(request to dataVersion))) {
+                displayCache?.fund(scope,start,end)?.let { cached ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Text("上次核实余额 · 仅供查看",fontWeight=FontWeight.Bold)
+                            Text("截至 ${cached.through} · 正在重新核对或读取失败，不可据此结清、分享。",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                            cached.balances.forEach { (id,value) ->
+                                DirectSettlementSummaryRow(cached.names[id] ?: "合伙人 $id",directFundBalanceText(value))
+                            }
+                        }
+                    }
                 }
             }
-            result?.let { r ->
+            result?.takeIf{verifiedGeneration==(request to dataVersion)}?.let { r ->
                 fun amount(v:Long)=java.math.BigDecimal.valueOf(v,2).stripTrailingZeros().toPlainString()
                 val latestNames=DirectFundBalanceV115.displayDays(r).flatMap{it.people.orEmpty()}.associate{it.id to it.name}
                 fun name(id:String)=latestNames[id]?:names[id]?:"合伙人 $id"
@@ -355,16 +365,16 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     if(periodBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if(periodIssue) Text("统一经营报表未核实，仅显示已有资金证据，请刷新重试。",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                        DirectFundSummaryCard("采购金额",operating?.purchase?.let(::amount) ?: "—",Modifier.weight(1f))
-                        DirectFundSummaryCard("营业额",operating?.revenue?.let(::amount) ?: "—",Modifier.weight(1f))
-                        DirectFundSummaryCard("利润",operating?.profit?.let(::amount) ?: "—",Modifier.weight(1f))
+                        DirectFundSummaryCard("采购金额",operating?.purchase?.let(::amount) ?: "—",Modifier.weight(1f),DirectFundPurple)
+                        DirectFundSummaryCard("营业额",operating?.revenue?.let(::amount) ?: "—",Modifier.weight(1f),DirectFundGreen)
+                        DirectFundSummaryCard("利润",operating?.profit?.let(::amount) ?: "—",Modifier.weight(1f),DirectFundOrange)
                     }
                     operating?.let { o ->
                         Text("已核实经营 ${o.covered}/${o.requested} 天"+(if(o.archiveDays>0)" · 归档 ${o.archiveDays} 天" else "")+
                             if(o.covered<o.requested)" · 仅核实小计" else "",
                             style=MaterialTheme.typography.labelSmall,color=if(o.covered<o.requested)MaterialTheme.colorScheme.error else Color.Gray)
                     }
-                    DirectFundSummaryCard("已执行资金结算",transfers?.amount?.let(::amount) ?: "—",Modifier.fillMaxWidth())
+                    DirectFundSummaryCard("已执行资金结算",transfers?.amount?.let(::amount) ?: "—",Modifier.fillMaxWidth(),DirectFundNeutral)
                     transfers?.let{ t ->
                         Text("实转证据 ${t.covered}/${t.requested} 天 · 按转出侧统计一次"+
                             if(t.covered<t.requested)" · 仅核实小计" else "",
@@ -377,9 +387,28 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                     val personal=remember(r,periodReport,focusId){runCatching{DirectFundPeriodV115.personal(r,periodReport,focusId)}.getOrNull()}
                     val center=remember(r){runCatching{DirectFundPeriodV115.centerPending(r)}.getOrNull()}
                     fun periodAmount(v:Long?)=v?.let(::amount) ?: "—"
+                    val currentBalance=r.balances?.get(focusId)
+                    val balanceTint=when {
+                        currentBalance==null -> DirectFundNeutral
+                        currentBalance>0L -> DirectFundGreen
+                        currentBalance<0L -> DirectFundOrange
+                        else -> DirectFundNeutral
+                    }
+                    Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=balanceTint,contentColor=DirectFundInk)) {
+                        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(name(focusId)+if(focusId==r.center)" · 资金中心" else "",
+                                style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            Text((if(focusId==r.center)"净待结 " else "")+
+                                (currentBalance?.let(::directFundBalanceText) ?: "待核实"),
+                                style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,
+                                color=when { currentBalance==null -> Color.DarkGray;currentBalance>0L -> Color(0xFF16834B)
+                                    currentBalance<0L -> Color(0xFFB3261E);else -> Color.DarkGray })
+                            Text("截至 ${r.through} · 服务端累计余额",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                            Text(name(focusId)+" · 期间资金统计",fontWeight=FontWeight.Bold)
+                            Text("期间资金统计",fontWeight=FontWeight.Bold)
                             Text("$start ～ $end",style=MaterialTheme.typography.labelSmall)
                             if(periodBusy)LinearProgressIndicator(Modifier.fillMaxWidth())
                             DirectSettlementSummaryRow("期间个人采购",periodAmount(personal?.purchase))
@@ -433,7 +462,7 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         }
                     }
                 }
-                Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
+                if(selected==null) Text("截至 ${r.through} 累计资金余额",style=MaterialTheme.typography.titleMedium)
                 Text("日期范围仅筛选明细。按服务器已接收数据计算，其他离线设备后续可能产生差额。",style=MaterialTheme.typography.bodySmall)
                 if(r.balances==null) {
                     Text("累计余额待核实${r.blockedDay?.let { "（$it）" }.orEmpty()}",color=MaterialTheme.colorScheme.error)
@@ -447,28 +476,66 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
                         fun total(v:java.math.BigInteger)=java.math.BigDecimal(v,2).stripTrailingZeros().toPlainString()
                         Text("资金中心：${r.center?.let{ name(it) } ?: "—"}",style=MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            DirectFundSummaryCard("待结人数","${others.count{it!=0L}}人",Modifier.weight(1f))
-                            DirectFundSummaryCard("中心待收",total(centerReceives),Modifier.weight(1f))
-                            DirectFundSummaryCard("中心待付",total(centerPays),Modifier.weight(1f))
+                            DirectFundSummaryCard("待结人数","${others.count{it!=0L}}人",Modifier.weight(1f),DirectFundPurple)
+                            DirectFundSummaryCard("中心待收",total(centerReceives),Modifier.weight(1f),DirectFundGreen)
+                            DirectFundSummaryCard("中心待付",total(centerPays),Modifier.weight(1f),DirectFundOrange)
                         }
                     }
-                    balances.entries.sortedWith(compareBy({it.key==r.center},{it.key.toLong()}))
-                        .filter{selected==null || it.key==selected}.forEach { (id,value)->
-                        Card(Modifier.fillMaxWidth().clickable { selected=id;expandedDays=emptySet() }) {
-                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                                    Text(name(id)+if(id==r.center)" · 资金中心" else "",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
-                                    Text(directFundBalanceText(value),fontWeight=FontWeight.Bold,color=directFundBalanceColor(value))
+                    if(selected==null) {
+                        // Restore the original overview card detail using only the
+                        // already-verified result and period report (no extra requests).
+                        val periodByPartner=remember(r,periodReport) {
+                            balances.keys.associateWith { id ->
+                                runCatching { DirectFundPeriodV115.personal(r,periodReport,id) }.getOrNull()
+                            }
+                        }
+                        val centerPending=remember(r) { runCatching{DirectFundPeriodV115.centerPending(r)}.getOrNull() }
+                        balances.entries.sortedWith(compareBy({it.key==r.center},{it.key.toLong()})).forEach { (id,value)->
+                            key(id) {
+                                val personal=periodByPartner[id]
+                                val window=r.displayHistory?.windows?.get(id)
+                                val centerHasOpen=id==r.center && balances.any{it.key!=id && it.value!=0L}
+                                Card(Modifier.fillMaxWidth().clickable { selected=id;expandedDays=emptySet() }) {
+                                    Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                            Text(name(id)+if(id==r.center)" · 资金中心" else "",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                                            Text((if(id==r.center)"净差额 " else "")+directFundBalanceText(value),
+                                                fontWeight=FontWeight.Bold,color=directFundBalanceColor(value))
+                                        }
+                                        fun shown(v:Long?)=v?.let(::amount) ?: "—"
+                                        val profitLabel=if((personal?.profit ?: 0L)<0L)"个人亏损" else "个人利润"
+                                        val previewLabel=if((personal?.defaultRuleDays ?: 0)>0)"（含预览）" else ""
+                                        Text("个人采购 "+shown(personal?.purchase)+" · 个人收款 "+shown(personal?.revenue)+
+                                            " · "+profitLabel+previewLabel+" "+shown(personal?.profit),style=MaterialTheme.typography.bodySmall)
+                                        Text("期间已执行转账 "+shown(personal?.executed),style=MaterialTheme.typography.bodySmall)
+                                        if(personal!=null && (personal.operatingDays<personal.requested || personal.transferDays<personal.requested)) {
+                                            Text("仅核实小计 · 经营 ${personal.operatingDays}/${personal.requested} 天 · 实转 ${personal.transferDays}/${personal.requested} 天",
+                                                style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                                        } else if(personal==null) Text("期间明细待核实",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        if((personal?.defaultRuleDays ?: 0)>0)
+                                            Text("${personal?.defaultRuleDays} 天按当前默认利润规则，非已保存分配",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                        if(id==r.center && centerPending!=null) {
+                                            fun total(v:java.math.BigInteger)=java.math.BigDecimal(v,2).stripTrailingZeros().toPlainString()
+                                            Text("中心待收 "+total(centerPending.receivable)+" · 待付 "+total(centerPending.payable),
+                                                style=MaterialTheme.typography.bodySmall)
+                                        }
+                                        if(window?.rangeStart!=null) {
+                                            Text("未结范围 ${window.rangeStart} ～ ${r.through} · ${window.businessDays}个营业日",
+                                                style=MaterialTheme.typography.bodySmall)
+                                        } else if(value!=0L || centerHasOpen) {
+                                            Text("未结范围待核实",style=MaterialTheme.typography.bodySmall,color=Color.Gray)
+                                        } else Text("截至 ${r.through} 余额已平",style=MaterialTheme.typography.bodySmall,color=DirectFundGreenText)
+                                        window?.lastCheckpoint?.let { Text("最近归零/核对断点 $it",style=MaterialTheme.typography.labelSmall,color=Color.Gray) }
+                                        Text("点击查看日期明细",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
+                                    }
                                 }
-                                Text("截至 ${r.through}"+if(value==0L)" 无待结差额" else " 累计待结",style=MaterialTheme.typography.bodySmall)
-                                if(selected==null) Text("点击查看日期明细",style=MaterialTheme.typography.labelSmall,color=Color.Gray)
                             }
                         }
                     }
                     Text("累计余额来自服务端快照，不是所选日期明细的加总。",style=MaterialTheme.typography.labelSmall)
                     DirectSettlementShareButtons(scope,cloud,!busy && !writing && !pendingUnknown && pendingKind==null &&
                         (selected?.let{it in balances.keys} != false),"天鲜果业_资金余额_$end") {
-                        DirectSettlementShareLines.fund(r,start,names+latestNames,selected)
+                        DirectSettlementShareLines.fund(r,start,names+latestNames,selected,periodReport)
                     }
                     if(end==today) {
                         val proposal=r.transferPlan
@@ -632,9 +699,16 @@ internal fun DirectFundBalancePanel(cloud: CloudSyncManager, book: LedgerBook, d
     }
 }
 
+private val DirectFundGreen=Color(0xFFE9F8F0)
+private val DirectFundOrange=Color(0xFFFFF3E3)
+private val DirectFundPurple=Color(0xFFF3ECFF)
+private val DirectFundNeutral=Color(0xFFF4F5F7)
+private val DirectFundInk=Color(0xFF202124)
+private val DirectFundGreenText=Color(0xFF16834B)
+
 @Composable
-private fun DirectFundSummaryCard(label:String,value:String,modifier:Modifier=Modifier) {
-    Card(modifier) {
+private fun DirectFundSummaryCard(label:String,value:String,modifier:Modifier=Modifier,tint:Color=DirectFundNeutral) {
+    Card(modifier,colors=CardDefaults.cardColors(containerColor=tint,contentColor=DirectFundInk)) {
         Column(Modifier.padding(horizontal=10.dp,vertical=8.dp)) {
             Text(label,style=MaterialTheme.typography.labelSmall)
             Text(value,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
