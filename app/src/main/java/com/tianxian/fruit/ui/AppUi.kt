@@ -8549,8 +8549,12 @@ private fun PurchaseScreen(
 
     fun startBatchComplete() {
         val pending = db.getPurchasePlan(date)?.items.orEmpty().filter { it.status == 0 }
-        val sharing = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
-            dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
+        val sharing = if (dailyShared.managedScope && !dailyShared.stale) {
+            dailyShared.sources.isNotEmpty() || dailyShared.rows.isNotEmpty()
+        } else {
+            dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
+                dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()
+        }
         if (sharing && pending.isNotEmpty() && partners.none { it.id == ownBuyerId }) {
             message = "请先在共享采购管理中选择本人采购人，再一键完成本人负责的商品"
             return

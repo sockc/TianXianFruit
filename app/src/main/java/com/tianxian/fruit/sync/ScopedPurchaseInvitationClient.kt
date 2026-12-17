@@ -18,9 +18,13 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
         val expiresAt: String,
         val inviterUserId: String = "",
         val recipientBookId: String? = null,
-        val durationDays: Int = 1
+        val durationDays: Int = 1,
+        val effective: Boolean? = null,
+        val effectiveFrom: String? = null
     ) {
         fun covers(date: String): Boolean = SharedPurchasePeriodPolicy.covers(purchaseDate, durationDays, date)
+        fun effectiveOn(date: String): Boolean = status == "ACCEPTED" && effective != false &&
+            (effectiveFrom == null || effectiveFrom <= date)
     }
 
     private fun canonicalUuid(value: String): String =
@@ -113,7 +117,9 @@ internal class ScopedPurchaseInvitationClient(private val session: CloudSession)
                     row.optString("expires_at"),
                     row.optString("inviter_user_id"),
                     row.optString("recipient_book_id").takeIf { it.isNotBlank() && it != "null" },
-                    row.optInt("duration_days", 1)
+                    row.optInt("duration_days", 1),
+                    row.opt("effective") as? Boolean,
+                    row.optString("effective_from").takeIf { runCatching { java.time.LocalDate.parse(it).toString() == it }.getOrDefault(false) }
                 )
             }.getOrNull()
         }

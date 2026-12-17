@@ -21,8 +21,13 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val buyerId: Long,
         val expiresAt: String,
         val durationDays: Int = 1,
-        val startsOn: String = ""
-    )
+        val startsOn: String = "",
+        val effective: Boolean? = null,
+        val effectiveFrom: String? = null
+    ) {
+        fun effectiveOn(date: String): Boolean = status == "ACCEPTED" && effective != false &&
+            (effectiveFrom == null || effectiveFrom <= date)
+    }
 
     data class Item(
         val syncId: String,
@@ -276,7 +281,9 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                     row.optLong("buyer_id"),
                     row.optString("expires_at"),
                     row.optInt("duration_days", 1),
-                    row.optString("starts_on", date)
+                    row.optString("starts_on", date),
+                    row.opt("effective") as? Boolean,
+                    row.optString("effective_from").takeIf { runCatching { java.time.LocalDate.parse(it).toString() == it }.getOrDefault(false) }
                 )
             }.getOrNull()
         }

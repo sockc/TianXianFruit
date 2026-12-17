@@ -221,8 +221,8 @@ internal fun SimpleSharedPurchaseCard(
         it.status == "ACCEPTED" && SharedPurchaseBindingPolicy.boundElsewhere(it.recipientBookId, currentCloudId)
     }
     val waitingCount = activeIncoming.count { it.status == "PENDING" }
-    val linkedCount = activeOutgoing.count { it.status == "ACCEPTED" } +
-        activeIncoming.count { it.status == "ACCEPTED" && it.recipientBookId != null && it.recipientBookId == currentCloudId }
+    val linkedCount = activeOutgoing.count { it.effectiveOn(date) } +
+        activeIncoming.count { it.effectiveOn(date) && it.recipientBookId != null && it.recipientBookId == currentCloudId }
     val canQuickInvite = ownerAllowed && activeOutgoing.isEmpty() && recipient.isNotBlank() &&
         partners.any { it.id == buyerId } && !working
 
@@ -255,7 +255,9 @@ internal fun SimpleSharedPurchaseCard(
                     waitingCount > 0 -> "共享采购 · ${waitingCount}条邀请"
                     reciprocalNeeded -> "共享采购 · 待双向绑定"
                     elsewhere -> "共享采购 · 已绑定其他账本"
-                    linkedCount > 0 -> "共享中 · " + (activeOutgoing.filter { it.status == "ACCEPTED" }.joinToString("、") { it.username }.ifBlank { "${linkedCount}个连接" })
+                    linkedCount > 0 -> "共享中 · " + (activeOutgoing.filter { it.effectiveOn(date) }.joinToString("、") { it.username }.ifBlank { "${linkedCount}个连接" })
+                    activeOutgoing.any { it.status == "ACCEPTED" && !it.effectiveOn(date) } ||
+                        activeIncoming.any { it.status == "ACCEPTED" && !it.effectiveOn(date) } -> "共享采购 · 已暂停或日期未授权"
                     activeIncoming.any { it.status == "ACCEPTED" } -> "共享采购 · 单向查看"
                     activeOutgoing.isNotEmpty() -> "共享采购 · 待接受"
                     else -> "共享采购"
@@ -401,7 +403,7 @@ internal fun SimpleSharedPurchaseCard(
                     Row(verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()) {
                         val state = when(inv.status) {
-                            "ACCEPTED" -> "已接受"
+                            "ACCEPTED" -> if (inv.effectiveOn(date)) "已接受" else "已暂停或日期未授权"
                             "PENDING" -> "待接受"
                             "REVOKED" -> "已撤销"
                             "REJECTED" -> "已拒绝"
@@ -471,6 +473,7 @@ internal fun SimpleSharedPurchaseCard(
                                 inv.recipientBookId == null -> "单向共享 · 仅协助采购"
                                 SharedPurchaseBindingPolicy.boundElsewhere(inv.recipientBookId, currentCloudId) ->
                                     "已绑定其他账本 · 切换至对应账本"
+                                !inv.effectiveOn(date) -> "已暂停或日期未授权"
                                 else -> "本账本双向绑定已确认"
                             }
                         } else "等待接受",
@@ -547,7 +550,7 @@ internal fun SimpleSharedPurchaseCard(
     } else managementContent()
 
     if (inlineBoard && !dailySupported) {
-        incoming.filter { it.status == "ACCEPTED" }.forEach { invitation ->
+        incoming.filter { it.effectiveOn(date) }.forEach { invitation ->
             key(invitation.sessionId) {
                 SimpleSharedPurchaseBoard(session, invitation, cloudSyncManager, onDismiss = {}, inline = true)
             }

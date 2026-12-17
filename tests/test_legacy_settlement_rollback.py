@@ -37,6 +37,12 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual("50a36782a9dc3d53e4ba289376e3cc3f54b89cf4", digest)
+        # RC6 only: recover the prior purchase batch-scope decision.
+        rc6_lines=data.splitlines(keepends=True)
+        rc6_lines[8551:8557]=b'        val sharing = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||\n            dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } || dailyShared.rows.isNotEmpty()\n'.splitlines(keepends=True)
+        data=b"".join(rc6_lines)
+        digest=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
         self.assertEqual("721d00cac1cec85c0a10a0e8c1647aca8d47cbcd", digest)
         # Reverse only the RC3 reviewed management and import/UI changes.
         rc3_lines=data.splitlines(keepends=True)

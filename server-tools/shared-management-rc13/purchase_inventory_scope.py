@@ -107,8 +107,7 @@ SELECT i.id AS invitation, s.host_book_id AS host, i.recipient_book_id_v82 AS gu
        i.inviter_user_id AS inviter, i.recipient_user_id AS recipient,
        s.purchase_date AS starts_on, i.accepted_at, i.expires_at,
        i.duration_days_v84 AS duration_days, i.revision, i.status AS state,
-       s.state AS session_state, (i.buyer_id_v79 IS NOT NULL AND
-         i.inviter_buyer_id_v82 IS NOT NULL) AS buyer_bound
+       s.state AS session_state, (i.buyer_id_v79 IS NOT NULL) AS buyer_bound
 FROM purchase_collab_invitation_v71 i
 JOIN purchase_collab_session_v71 s ON s.id=i.session_id
 JOIN books h ON h.id=s.host_book_id

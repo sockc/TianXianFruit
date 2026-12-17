@@ -44,6 +44,7 @@ internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$source
 
 internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
+    var managedScope by mutableStateOf(false)
     var pendingDeleteSupported by mutableStateOf(false)
     var pendingEditSupported by mutableStateOf(false)
     var completedCancelSupported by mutableStateOf(false)
@@ -100,7 +101,7 @@ private data class DailyLoad(
     val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
     val sources: List<SimpleSharedPurchaseClient.DailySource>,
     val pendingItems: Set<String>, val deliveryWarning: String,
-    val invitations: DailyInviteSnapshot
+    val invitations: DailyInviteSnapshot, val managedScope: Boolean
 )
 
 private fun stateForDelivery(operations: List<SimpleSharedPurchaseClient.Completion>,
@@ -221,9 +222,11 @@ internal fun rememberDailySharedPurchaseState(
                     }
                     val enabled = caps.daily
                     var sources = emptyList<SimpleSharedPurchaseClient.DailySource>()
+                    var managedScope = false
                     val rows = if (enabled) {
                         val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled }, caps.period)
                         val parsed = client.parseDay(raw, date)
+                        managedScope = org.json.JSONObject(raw).opt("management_contract") == 1
                         sources = client.parseDailySources(raw, date)
                         // Bound storage and remove expired/previous-session snapshots.
                         val edit = prefs.edit()
@@ -244,7 +247,7 @@ internal fun rememberDailySharedPurchaseState(
                                 (op.sourceBookId?.let { it == row.sourceBookId } ?: (op.sessionId == row.sessionId)) })
                     }.map { it.pendingKey() }.toSet()
                     stateForDelivery(operations, journal, session).let { delivery ->
-                        DailyLoad(enabled, rows, sources, pending, delivery, latestInvites)
+                        DailyLoad(enabled, rows, sources, pending, delivery, latestInvites, managedScope)
                     }
                 }
                 processedRefresh = requestedRefresh
@@ -256,6 +259,7 @@ internal fun rememberDailySharedPurchaseState(
                 state.completedEditSupported = lastCapability?.completedEdit == true
                 state.rows = result.rows
                 state.sources = result.sources
+                state.managedScope = result.managedScope
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""

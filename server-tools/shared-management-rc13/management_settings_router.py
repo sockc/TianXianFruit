@@ -17,7 +17,7 @@ class SettingsChange(BaseModel):
     inventory_view: StrictBool | None=None
     business_enabled: StrictBool | None=None
 
-def build_settings_router(*,session_factory,current_user,operating_day,fully_enforced):
+def build_settings_router(*,session_factory,current_user,operating_day,fully_enforced,enforce_db=None):
     router=APIRouter(prefix="/api/v1/shared-management")
     def require_contract():
         if fully_enforced() is not True:
@@ -36,6 +36,7 @@ def build_settings_router(*,session_factory,current_user,operating_day,fully_enf
         try:
             with session_factory() as db,db.begin():
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                if enforce_db is not None: enforce_db(db)
                 b,o=verified_owner(db,book_id,user.id)
                 return payload(b,read_record(db,b,o))
         except ValueError as e: fail(e)
@@ -47,6 +48,7 @@ def build_settings_router(*,session_factory,current_user,operating_day,fully_enf
                  if k in ("purchase_enabled","inventory_view","business_enabled")}
         try:
             with session_factory() as db,db.begin():
+                if enforce_db is not None: enforce_db(db)
                 record=change_record(db,body.book_id,user.id,body.expected_revision,
                     date.fromisoformat(operating_day()),changes)
                 return payload(str(body.book_id),record)

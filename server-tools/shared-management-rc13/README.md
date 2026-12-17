@@ -95,3 +95,37 @@ write and rollback, but do not substitute for real PostgreSQL.
   SHA-256 list and the image identity, and makes no DB query, environment dump,
   configuration write, or container change. Exact image mismatch stops the script.
   Use that source-only archive to finish all route coverage. No DDL or gate change.
+
+## RC6 – exact native running-image integration review (RC16)
+The uploaded RC12 native capture matches the immutable RC7 image
+`sha256:a3a491de45ade1ed369b95735c8a605e084915d1b09de971381438ed204c558c`.
+`native_source_manifest_rc16.json` anchors all 168 captured Python source files.
+Unlike RC5 archived overlays, the generator patches 12 exact running-image
+files, preserving existing route decorators and all unrelated native functions.
+Run `python native_integration_rc16.py CAPTURE_DIR NEW_REVIEW_DIR` and
+`python verify_native_integration_rc16.py CAPTURE_DIR`. The output is review-only.
+
+- Both purchase masters and exact owner-bound direct invitation now gate the
+  native daily view, pending completion/edit/deletion, completed purchase
+  actions, payer/product/auto-import scope and work hints; original transactions
+  and financial writers remain in situ. Old v79 reads/writes use the same pair
+  check; after activation old unbound v71 acceptance requires a current client.
+  Previously accepted unbound invitations require book binding. Existing expiry
+  values and original receipts are not rewritten. Newly invited periods are
+  365 operating days, ending at Shanghai 05:00.
+- Stock snapshot uses purchase-derived grants inside its existing read-only
+  repeatable-read transaction. Reverse buyer mapping is not a stock prerequisite.
+  Old independent grant management and import routes retire only in managed
+  mode; new import decision must still respect the import gate. No fallback from
+  unresolved shared scope to personal stock. Original stock reader is reused.
+- Both business masters/term/history admission use exact running-image source;
+  native source proof and reconcile read are additionally guarded; finance
+  functions are unchanged. Latest resume date conservatively fences older days.
+- New bilateral/settings/import router binding is prepared, not mounted, with
+  FULL_NATIVE_COVERAGE fixed false. Existing main.py is not changed. The capture
+  lacks app/direct_v115 and several non-router runtime modules. Direct route
+  gates and legacy reference/replay admission, exact schema, actual PostgreSQL
+  auth/transaction/locking and full-lifespan tests remain REQUIRED before mount.
+  No activation, deployment, grants, production DDL or data changes.
+- Local: 36 policy/HTTP-double tests and exact source overlay checks passed;
+  no PostgreSQL or full native startup claimed.
