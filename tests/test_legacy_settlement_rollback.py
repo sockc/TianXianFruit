@@ -36,6 +36,28 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # by removing only the two inventory mode insertion ranges. Any change
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
+        # Undo only the intentionally deleted redundant purchase navigation
+        # in-memory, then preserve every existing baseline hash assertion.
+        removed = """        // Shortcut into the same ledger plan; protect unsaved purchase drafts.
+        if (editingOrderId == null && canOpenCollaboration && !dailyShared.enabled) {
+            item {
+                TextButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onRequestLeave { onOpenCollaboration() }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    Text("👥 协同采购 · 查看待采购及成员进度")
+                }
+            }
+        }
+
+""".encode("utf-8")
+        anchor = b"        if (\n            editingOrderId == null &&\n            hasAssistBillData\n        ) {"
+        self.assertNotIn(removed, data)
+        self.assertEqual(data.count(anchor), 1)
+        data = data.replace(anchor, removed + anchor, 1)
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
         self.assertEqual("50a36782a9dc3d53e4ba289376e3cc3f54b89cf4", digest)
         # RC6 only: recover the prior purchase batch-scope decision.
