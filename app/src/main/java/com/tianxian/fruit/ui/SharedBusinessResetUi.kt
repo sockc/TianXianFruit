@@ -1711,7 +1711,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                 display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                             }})
                     }
-                    if(sent?.state in setOf("PAUSED","EXPIRED") && sent.savedEditAllowed==true)
+                    if(sent?.state in setOf("PAUSED","EXPIRED") && sent?.savedEditAllowed==true)
                         Text("共享已暂停；原修改授权仍保留，可在此关闭。暂停期间对方无法查看或修改。",
                             style=MaterialTheme.typography.labelSmall)
                 }
