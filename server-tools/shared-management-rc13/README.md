@@ -32,3 +32,15 @@ RC7 live source anchor, so do not falsely assume a complete live baseline.
 Next: reconcile archived updates, guard all native routes and historical gaps
 (including older clients and automatic import), mount only after isolated PG
 tests, then finish unified entry and shared-reference import.
+
+## RC3
+- New unmounted replacement stock API and authenticated inventory-import decision
+  use the exact RC7 quantity readers in one repeatable-read read-only transaction.
+- Native unresolved accepted memberships block import, including unbound legacy
+  relationships. Paused peers are excluded; if no effective sharing remains,
+  personal mode is permitted. No independent grants are read or written.
+- New contract only advertises with explicit full-native-enforcement proof;
+  import requires stock and import gates. Old grant and import routes retire
+  only when this replacement is mounted. No production change.
+- Local policy and HTTP test-double checks passed; not actual PostgreSQL,
+  full native gate integration or Android device testing.

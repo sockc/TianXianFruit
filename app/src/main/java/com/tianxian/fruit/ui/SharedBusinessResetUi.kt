@@ -716,7 +716,8 @@ internal class SharedBusinessPageState {
 internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit,
-    purchaseManagement:@Composable ()->Unit): SharedBusinessSection {
+    purchaseManagement:@Composable ()->Unit,initialManagementTab:Int?=null,
+    onManagementClosed:()->Unit={}): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
     val session = cloud.session() ?: run {
         retained=null
@@ -759,9 +760,9 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         var managementTab by remember { mutableIntStateOf(0) }
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var acceptedInvitation by remember { mutableStateOf<Grant?>(null) }
-        var coupledManagement by remember { mutableStateOf(false) }
+        var coupledManagement by remember { mutableStateOf(true) }
         LaunchedEffect(manage,session,bookId) {
-            if(!manage) { coupledManagement=false; return@LaunchedEffect }
+            if(!manage) { coupledManagement=true; return@LaunchedEffect }
             try {
                 withContext(Dispatchers.IO) {
                     com.tianxian.fruit.sync.SharedManagementSettingsClient(cloud,session,bookId).read()
@@ -769,7 +770,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 coupledManagement=true
                 if(managementTab==2) managementTab=1
             } catch(e:CancellationException) { throw e }
-            catch(_:Exception) { coupledManagement=false }
+            catch(e:Exception) { coupledManagement=!(e is com.tianxian.fruit.sync.CloudApiException &&
+                e.statusCode==404 && e.message=="Not Found") }
         }
 
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
@@ -1121,6 +1123,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 if(display.online && !display.stale) perform { targets = withContext(Dispatchers.IO) { client.targets() } }
             }
         }
+        LaunchedEffect(initialManagementTab) {
+            if(initialManagementTab!=null) {
+                managementTab=initialManagementTab
+                managementAccount=null
+                manage=true
+            }
+        }
         val render: @Composable () -> Unit = render@{
         val isCurrent = selectedDay == BusinessDayClock.currentDay() && (display.serverDay.isBlank() || display.serverDay == selectedDay)
         if (!isCurrent && !display.historyEnabled && !display.visibilityEnabled && !gate.active && display.issue.isBlank() && pendingEdit == null && display.visibilityIntents.isEmpty()) return@render
@@ -1377,9 +1386,13 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         }
         if (manage && referenceSelection.isEmpty()) SharedManagementPage(
             tab=managementTab,
-            onTab={ managementTab=it; managementAccount=null },
+            onTab={ managementTab=it; managementAccount=null
+                if(it==0 && display.online && !display.stale) perform {
+                    targets=withContext(Dispatchers.IO) { client.targets() }
+                }
+            },
             busy=busy || gate.active,
-            onClose={ manage=false; managementAccount=null },
+            onClose={ manage=false; managementAccount=null; onManagementClosed() },
             onRefresh=if(managementTab==0) ({
                 perform {
                     display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
@@ -1678,8 +1691,10 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:LedgerBook,
     selectedDay:String,gate:SharedBusinessInlineGate,nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess,onRequestEdit:(()->Unit)->Unit,
-    pageState:SharedBusinessPageState,purchaseManagement:@Composable ()->Unit):SharedBusinessSection =
-    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit,purchaseManagement)
+    pageState:SharedBusinessPageState,purchaseManagement:@Composable ()->Unit,
+    initialManagementTab:Int?=null,onManagementClosed:()->Unit={}):SharedBusinessSection =
+    pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit,purchaseManagement,
+        initialManagementTab,onManagementClosed)
 
 /** Full-screen secondary management page, separate from the daily business list. */
 @Composable

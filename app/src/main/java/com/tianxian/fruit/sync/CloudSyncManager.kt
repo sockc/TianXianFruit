@@ -5230,6 +5230,25 @@ class CloudSyncManager(
         }
     }
 
+    /** Only a fresh, owner-scoped decision may select a shared import. */
+    internal fun sharedManagementInventoryImportRequest(expected: CloudSession,
+        bookId: String, day: String): JSONObject {
+        val book = java.util.UUID.fromString(bookId).toString()
+        require(java.time.LocalDate.parse(day).toString() == day)
+        fun checked(): CloudSession {
+            val actual = requireSession()
+            val identity = sharedBusinessSessionKey(actual)
+            if (closed || identity == null || identity != sharedBusinessSessionKey(expected))
+                throw CloudApiException(401, "账号已切换")
+            return actual
+        }
+        val actual = checked()
+        val result = requestJson(actual.baseUrl, "GET",
+            "/api/v1/shared-management/inventory-import?book_id=$book&day=$day", null, actual.token)
+        checked()
+        return result as JSONObject
+    }
+
     private fun requireSession():
         CloudSession =
         session()

@@ -37,6 +37,38 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual("c8c7922c5bb05e167b36bcb0f64de2041b5c9853", digest)
+        # Reverse only the RC3 reviewed management and import/UI changes.
+        rc3_lines=data.splitlines(keepends=True)
+        rc3_reverse_ranges=[
+            (849, 850, b''),
+            (1163, 1171, b''),
+            (1515, 1521, b''),
+            (1547, 1548, b'                            workDate = businessWorkDate,\n'),
+            (1549, 1554, b''),
+            (7960, 7961, b''),
+            (7981, 7988, b''),
+            (7993, 7994, b'        }, onOpenManagement = { shareManagementRequest++ })\n'),
+            (8390, 8547, b''),
+            (9159, 9160, b'                                modifier = Modifier.clickable { shareManagementRequest++ }\n'),
+            (9388, 9389, b'                                    inventoryByProductUnit[id to row.unit]?.remainingQuantity\n'),
+            (9390, 9391, b''),
+            (9419, 9420, b'                                        inventoryByProductUnit[\n'),
+            (9421, 9422, b'                                        ]?.remainingQuantity\n'),
+            (9423, 9425, b''),
+            (9440, 9441, b'                                importPreviousInventory()\n'),
+            (11095, 11096, b''),
+            (11121, 11122, b'        stock = if (!completed) inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "\xe2\x80\x94" else null,\n'),
+            (11135, 11137, b''),
+            (11437, 11438, b'                        Text(inventoryQuantity?.let { cleanNumber(it) } ?: "0", fontWeight = FontWeight.SemiBold, maxLines = 1)\n'),
+            (11491, 11522, b''),
+            (11529, 11531, b''),
+            (12671, 12674, b'            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,\n                cloudSyncManager=cloudSyncManager,onChanged=onChanged)\n        })\n'),
+        ]
+        for start,end,old in reversed(rc3_reverse_ranges):
+            rc3_lines[start:end]=old.splitlines(keepends=True)
+        data=b"".join(rc3_lines)
+        digest=hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
         self.assertEqual("3497c7896a07ed3b97b64198f167e288d186edfa", digest)
         # RC2 invitation entry ranges only. Recover exact RC1 before
         # independently recovering both earlier reviewed baselines.

@@ -130,3 +130,26 @@ def read_purchase_edges(db, *, viewer, today, now):
     from sqlalchemy import text
     return [PurchaseEdge(**row) for row in db.execute(text(SQL),
         dict(viewer=uid(viewer), day=today, now=now)).mappings()]
+
+# Detect accepted native participation even when a legacy invitation has not
+# acquired a guest book or buyer binding. Such a relationship must never
+# accidentally select the personal import path.
+MEMBERSHIP_SQL = """
+SELECT i.id
+FROM purchase_collab_invitation_v71 i
+JOIN purchase_collab_session_v71 s ON s.id=i.session_id
+JOIN books h ON h.id=s.host_book_id
+JOIN users hu ON hu.id=h.owner_user_id
+JOIN users gu ON gu.id=i.recipient_user_id
+WHERE (h.id=CAST(:viewer AS uuid) OR i.recipient_book_id_v82=CAST(:viewer AS uuid)
+  OR (i.recipient_book_id_v82 IS NULL AND i.recipient_user_id=CAST(:actor AS uuid)))
+  AND i.inviter_user_id=h.owner_user_id AND NOT h.deleted AND NOT h.purged
+  AND hu.is_active AND gu.is_active
+  AND s.state='OPEN' AND i.status='ACCEPTED' AND i.expires_at>:now
+  AND s.purchase_date<=:day AND :day<=s.purchase_date+(i.duration_days_v84-1)
+"""
+
+def read_native_memberships(db, *, viewer, actor, today, now):
+    from sqlalchemy import text
+    return {uid(row[0]) for row in db.execute(text(MEMBERSHIP_SQL),
+        dict(viewer=uid(viewer),actor=uid(actor),day=today,now=now))}

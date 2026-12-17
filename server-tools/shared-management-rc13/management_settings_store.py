@@ -92,7 +92,7 @@ def change_record(db, book, actor, expected_revision, day, changes):
     return new
 
 
-def coupled_stock_grants(db, *, owner_pairs, viewer, actor, now, today):
+def coupled_stock_admission(db, *, owner_pairs, viewer, actor, now, today):
     """Use only direct native purchase relations, within an existing consistent
     read-only transaction. Resume dates additionally fence prior-day imports."""
     from purchase_inventory_scope import admitted_grants, read_purchase_edges
@@ -112,6 +112,20 @@ def coupled_stock_grants(db, *, owner_pairs, viewer, actor, now, today):
     records={b:read_record(db,b,o) for b,o in owners.items()}
     grants=admitted_grants(edges,viewer=viewer,actor=actor,owners=owners,
         settings={b:r.settings for b,r in records.items()},today=today,now=now)
+    # Determine which accepted native memberships have valid identities/bindings,
+    # independently of master switches. Unresolved legacy memberships block a
+    # shared import rather than silently returning a misleading partial total.
+    structural={b:replace(r.settings,purchase_enabled=True,inventory_view=True)
+                for b,r in records.items()}
+    recognized=set()
+    enabled=set()
+    for edge in edges:
+        if admitted_grants([edge],viewer=viewer,actor=actor,owners=owners,
+                settings=structural,today=today,now=now):
+            identified=uid(edge.invitation)
+            recognized.add(identified)
+            peer=uid(edge.guest) if uid(edge.host)==viewer else uid(edge.host)
+            if records[peer].settings.purchase_enabled: enabled.add(identified)
     result=[]
     own=records[viewer]
     for grant in grants:
@@ -119,4 +133,9 @@ def coupled_stock_grants(db, *, owner_pairs, viewer, actor, now, today):
         start=max(d for d in (date.fromisoformat(grant.starts_on),own.purchase_resumed_on,
             own.inventory_resumed_on,peer.purchase_resumed_on) if d is not None)
         if start<=today: result.append(replace(grant,starts_on=start.isoformat()))
-    return result,owners
+    return result,owners,recognized,enabled
+
+
+def coupled_stock_grants(db, **kwargs):
+    grants,owners,_,_=coupled_stock_admission(db,**kwargs)
+    return grants,owners

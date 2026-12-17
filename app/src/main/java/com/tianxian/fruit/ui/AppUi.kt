@@ -847,6 +847,7 @@ fun TianXianApp(
     }
     // Shared display state survives switching the ordinary business tabs.
     val sharedBusinessPageState=remember(currentBook.id,db,cloudSyncManager) { SharedBusinessPageState() }
+    var purchaseManagementReturn by remember(currentBook.id) { mutableStateOf(false) }
     var followedBusinessDay by remember(currentBook.id) {
         mutableStateOf(businessWorkDate)
     }
@@ -1160,6 +1161,14 @@ fun TianXianApp(
 
     val purchaseCloudSession = cloudSyncManager.session()
     val canOpenPurchase = canPurchaseEdit || purchaseCloudSession != null
+    LaunchedEffect(purchaseManagementReturn, purchaseCloudSession, page) {
+        if (purchaseManagementReturn && (page != AppPage.SESSION || purchaseCloudSession == null ||
+                com.tianxian.fruit.sync.sharedBusinessSessionKey(purchaseCloudSession) == null)) {
+            purchaseManagementReturn = false
+            if (page == AppPage.SESSION) page = AppPage.PURCHASE
+        }
+    }
+
 
     val canBusinessEdit =
         hasPermission(
@@ -1504,6 +1513,12 @@ fun TianXianApp(
                                 hasPermission(BookPermissions.PURCHASE_ACTIVITY_VIEW) ||
                                     hasPermission(BookPermissions.PURCHASE_VIEW),
                             onOpenCollaboration = { page = AppPage.PLAN },
+                            onOpenUnifiedManagement = {
+                                requestLeave {
+                                    purchaseManagementReturn = true
+                                    page = AppPage.SESSION
+                                }
+                            },
                             currentBook = liveCurrentBook,
                             cloudSyncManager = cloudSyncManager
                         ) else if (purchaseCloudSession != null) {
@@ -1530,8 +1545,13 @@ fun TianXianApp(
                             dataVersion = pageDataVersion,
                             cloudSyncManager = cloudSyncManager,
                             currentBook = liveCurrentBook,
-                            workDate = businessWorkDate,
+                            workDate = if (purchaseManagementReturn) BusinessDayClock.currentDay() else businessWorkDate,
                             sharedBusinessPageState=sharedBusinessPageState,
+                            openPurchaseManagement=purchaseManagementReturn,
+                            onPurchaseManagementClosed={
+                                purchaseManagementReturn=false
+                                page=AppPage.PURCHASE
+                            },
                             onWorkDateChange = { newDate -> requestLeave { selectWorkDate(newDate) } },
                             onChanged = { notifyDataChanged() },
                             onEditGuardChange = { dirty, label, save, discard -> registerEditGuard(dirty, label, save, discard) },
@@ -7938,6 +7958,7 @@ private fun PurchaseScreen(
     onOpenHistory: () -> Unit,
     canOpenCollaboration: Boolean,
     onOpenCollaboration: () -> Unit,
+    onOpenUnifiedManagement: () -> Unit,
     currentBook: LedgerBook,
     cloudSyncManager: CloudSyncManager
 ) {
@@ -7958,12 +7979,19 @@ private fun PurchaseScreen(
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
     var shareManagementRequest by remember(buyerKey, date, sharedSession?.token) { mutableIntStateOf(0) }
+    fun openSharingManagement() {
+        if (currentBook.permission == "OWNER" && currentBook.cloudEnabled &&
+            runCatching { java.util.UUID.fromString(currentBook.cloudBookId) }.isSuccess &&
+            sharedSession?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) } != null) {
+            onOpenUnifiedManagement()
+        } else shareManagementRequest++
+    }
     val purchaseInviteUi = rememberPurchaseInvitationUi(sharedSession, currentBook, date, cloudSyncManager,
         dailyShared, partners, ownBuyerId,
         onOwnBuyerChange = { selected ->
             ownBuyerId = selected
             sharedBuyerPrefs.edit().putLong(buyerKey, selected).apply()
-        }, onOpenManagement = { shareManagementRequest++ })
+        }, onOpenManagement = { openSharingManagement() })
 
     var remoteAction by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
@@ -8360,6 +8388,163 @@ private fun PurchaseScreen(
             } else {
                 "库存商品已全部存在于当前计划"
             }
+    }
+
+    val stockImportSessionKey = sharedSession?.let { com.tianxian.fruit.sync.sharedBusinessSessionKey(it) }
+    val stockImportEpoch = remember(currentBook.id, currentBook.cloudBookId, date, stockImportSessionKey) { Any() }
+    val stockImportScope = rememberCoroutineScope()
+    var stockImportBusy by remember(stockImportEpoch) { mutableStateOf(false) }
+    val stockImportCurrentEpoch = rememberUpdatedState(stockImportEpoch)
+    val stockImportEditor = rememberUpdatedState(editingOrderId to editingPlanItemId)
+    val stockImportLinked = currentBook.cloudEnabled && currentBook.cloudBookId.isNotBlank()
+    val stockImportActive = dailyShared.invitations.incoming.any { it.status == "ACCEPTED" } ||
+        dailyShared.invitations.outgoing.any { it.status == "ACCEPTED" } ||
+        dailyShared.sources.any { it.sourceBookId != currentBook.cloudBookId.ifBlank { currentBook.id } } ||
+        dailyShared.rows.isNotEmpty()
+    var sharedStockQuantities by remember(stockImportEpoch) {
+        mutableStateOf<Map<Pair<Long,String>, com.tianxian.fruit.sync.SharedInventoryImport.DisplayQuantity>>(emptyMap())
+    }
+    var stockImportReadAt by remember(stockImportEpoch) { mutableLongStateOf(0L) }
+    var stockDecision by remember(stockImportEpoch) {
+        mutableStateOf<com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode?>(null)
+    }
+    // This is display-only memory; expire promptly and never persist quantities
+    // to the personal inventory table. On membership changes discard the read.
+    LaunchedEffect(stockImportReadAt, dailyShared.stale, dailyShared.sources,
+        dailyShared.invitations.incoming, dailyShared.invitations.outgoing) {
+        if (dailyShared.stale) {
+            sharedStockQuantities=emptyMap()
+            stockDecision=null
+        } else if (stockImportReadAt > 0L) {
+            delay((15_000L - (android.os.SystemClock.elapsedRealtime()-stockImportReadAt)).coerceAtLeast(0L))
+            sharedStockQuantities=emptyMap()
+            stockDecision=null
+        }
+    }
+    LaunchedEffect(dailyShared.sources, dailyShared.invitations.incoming, dailyShared.invitations.outgoing) {
+        sharedStockQuantities=emptyMap()
+        stockDecision=null
+    }
+    // Never display a personal balance as the shared quantity.
+    val stockImportPersonalDisplay = !stockImportLinked ||
+        (!dailyShared.stale && !stockImportActive &&
+            stockDecision != com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.SHARED &&
+            stockDecision != com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.BLOCKED) ||
+        stockDecision == com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.PERSONAL
+    fun sharedStockText(id:Long?,unit:String,showUnit:Boolean):String? =
+        if(stockImportPersonalDisplay || id==null) null else
+            sharedStockQuantities[id to unit]?.text(if(showUnit) unit else "")
+    fun importSharedInventory(reference: com.tianxian.fruit.sync.SharedInventoryImport.Reference) {
+        val day = reference.day
+        if (day == null || reference.products.isEmpty()) {
+            message = "暂无符合授权范围的可导入共享库存"
+            return
+        }
+        val local = db.sharedInventoryImportFruits()
+        sharedStockQuantities = com.tianxian.fruit.sync.SharedInventoryImport.displayQuantities(reference,
+            local.mapValues { it.value.id })
+        val existing = rows.mapNotNull { row -> row.fruitId?.let { it to row.unit } }.toMutableSet()
+        val blank = rows.size == 1 && rows.firstOrNull()?.let { it.isBlank || isDefaultEmptyRow(it) } == true
+        if (blank) existing.clear()
+        val additions = mutableListOf<PurchaseDraftRow>()
+        var skipped = reference.skipped
+        reference.products.forEach { product ->
+            val fruit = local[product.syncId]?.takeIf { f -> fruits.any { it.id == f.id } }
+            if (fruit == null || !existing.add(fruit.id to product.unit)) {
+                skipped++
+                return@forEach
+            }
+            val rememberedPrice = db.getLatestPurchaseUnitPrice(fruit.id, product.unit, date) ?: 0.0
+            additions.add(PurchaseDraftRow(rowId = nextRowId++, fruitId = fruit.id,
+                fruitNameSnapshot = fruit.name, unit = product.unit, quantity = "1",
+                unitWeight = purchaseNumber(db.getLatestUnitWeightJin(fruit.id, product.unit, date) ?: 0.0),
+                unitPrice = purchaseNumber(rememberedPrice), totalCost = purchaseNumber(rememberedPrice),
+                buyerId = defaultBuyerId(), buyerNameSnapshot = defaultBuyerName(),
+                priceSource = PurchasePriceSource.UNIT))
+        }
+        if (additions.isEmpty()) {
+            message = "没有可匹配的新共享库存商品 · 跳过 $skipped 种"
+            return
+        }
+        if (blank) { rows.clear(); syncedFingerprints.clear() }
+        rows.addAll(additions)
+        purchaseFormExpanded = true
+        message = "已导入 $day 共享库存 ${additions.size} 种" +
+            (if (skipped > 0) " · 跳过 $skipped 种" else "") +
+            (if (!reference.complete) " · 部分库存未盘点或未映射" else "")
+    }
+    val livePersonalImport = rememberUpdatedState<() -> Unit>({ importPreviousInventory() })
+    val liveSharedImport = rememberUpdatedState<(com.tianxian.fruit.sync.SharedInventoryImport.Reference) -> Unit>(
+        { importSharedInventory(it) })
+    fun importInventoryForPurchase() {
+        if (editingOrderId != null || stockImportBusy) return
+        if (!stockImportLinked) { importPreviousInventory(); return }
+        val session = sharedSession
+        if (session == null || stockImportSessionKey == null || currentBook.permission != "OWNER") {
+            message = "请先核对云端账本共享权限"
+            return
+        }
+        val bookId = runCatching { java.util.UUID.fromString(currentBook.cloudBookId).toString() }.getOrNull()
+            ?: run { message = "云端账本身份异常"; return }
+        val editor = editingOrderId to editingPlanItemId
+        fun stillCurrent() = stockImportCurrentEpoch.value === stockImportEpoch &&
+            stockImportEditor.value == editor && cloudSyncManager.session()?.let {
+                com.tianxian.fruit.sync.sharedBusinessSessionKey(it)
+            } == stockImportSessionKey
+        stockImportBusy = true
+        sharedStockQuantities=emptyMap()
+        stockDecision=null
+        message = "正在核对库存来源…"
+        stockImportScope.launch {
+            try {
+                val decision = withContext(Dispatchers.IO) {
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient(cloudSyncManager, session, bookId)
+                        .inventoryImport(date)
+                }
+                if (!stillCurrent()) return@launch
+                stockDecision=decision.mode
+                stockImportReadAt=android.os.SystemClock.elapsedRealtime()
+                when (decision.mode) {
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.PERSONAL -> livePersonalImport.value()
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.SHARED -> {
+                        if (date == BusinessDayClock.currentDay()) liveSharedImport.value(requireNotNull(decision.reference))
+                        else message = "共享库存导入仅支持当前营业日"
+                    }
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.BLOCKED -> {
+                        message = when(decision.reason) {
+                            "INVENTORY_VIEW_DISABLED" -> "请在共享管理中开启库存查看"
+                            "CURRENT_DAY_ONLY" -> "共享库存导入仅支持当前营业日"
+                            "IMPORT_GATE_CLOSED" -> "共享库存导入尚未开放"
+                            else -> "共享库存授权待核对，未改用本人库存"
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (!stillCurrent()) return@launch
+                // An absent legacy route is not enough: check current and
+                // selected-day native invitations/sources afresh before fallback.
+                val legacyPersonal = if (e is CloudApiException && e.statusCode == 404 && e.message == "Not Found") {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            com.tianxian.fruit.sync.SharedManagementSettingsClient(cloudSyncManager,session,bookId)
+                                .legacyPersonalAllowed(date,BusinessDayClock.currentDay())
+                        }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (_: Exception) { false }
+                } else false
+                if (!stillCurrent()) return@launch
+                if (legacyPersonal) {
+                    stockDecision=com.tianxian.fruit.sync.SharedManagementSettingsClient.ImportMode.PERSONAL
+                    stockImportReadAt=android.os.SystemClock.elapsedRealtime()
+                    livePersonalImport.value()
+                }
+                else {
+                    message = "库存来源核对失败，请重试（未改用本人库存）"
+                    dailyShared.refresh()
+                }
+            } finally { stockImportBusy = false }
+        }
     }
 
     fun startBatchComplete() {
@@ -8972,7 +9157,7 @@ private fun PurchaseScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(if (sharing) "共享中" else "未共享",
-                                modifier = Modifier.clickable { shareManagementRequest++ }
+                                modifier = Modifier.clickable { openSharingManagement() }
                                     .padding(horizontal = 4.dp),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (sharing) Color(0xFF187B52) else Color.Gray,
@@ -9201,8 +9386,9 @@ private fun PurchaseScreen(
                             completed = false,
                             inventoryQuantity =
                                 row.fruitId?.let { id ->
-                                    inventoryByProductUnit[id to row.unit]?.remainingQuantity
+                                    if (stockImportPersonalDisplay) inventoryByProductUnit[id to row.unit]?.remainingQuantity else null
                                 },
+                            inventoryTextOverride=sharedStockText(row.fruitId,row.unit,true),
                             referenceUnitPrice = row.unitPrice.toDoubleOrNull(),
                             showBuyer = false,
                             onClick = {
@@ -9231,10 +9417,12 @@ private fun PurchaseScreen(
                             inventoryQuantity =
                                 row.fruitId
                                     ?.let { id ->
-                                        inventoryByProductUnit[
+                                        if (stockImportPersonalDisplay) inventoryByProductUnit[
                                             id to row.unit
-                                        ]?.remainingQuantity
+                                        ]?.remainingQuantity else null
                                     },
+                            stockUnknown = !stockImportPersonalDisplay,
+                            stockTextOverride=sharedStockText(row.fruitId,row.unit,false),
                             lookupUnitPrice = { fruitId, unit ->
                                 db.getLatestPurchaseUnitPrice(
                                     fruitId = fruitId,
@@ -9250,7 +9438,7 @@ private fun PurchaseScreen(
                                     row.rowId == importInventoryRowId,
                             onImportInventory = {
                                 focusManager.clearFocus()
-                                importPreviousInventory()
+                                importInventoryForPurchase()
                             },
                             onChange = { updated -> updateRow(row.rowId, updated) },
                         onAddFruit = {
@@ -10905,6 +11093,7 @@ private fun PurchasePlanStatusCard(
     item: PurchasePlanItemRecord,
     completed: Boolean,
     inventoryQuantity: Double? = null,
+    inventoryTextOverride: String? = null,
     referenceUnitPrice: Double? = null,
     showBuyer: Boolean = true,
     onClick: () -> Unit
@@ -10930,7 +11119,7 @@ private fun PurchasePlanStatusCard(
         amount = money(amount),
         unitPrice = money(unitPrice),
         buyer = buyer.takeIf { showBuyer },
-        stock = if (!completed) inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—" else null,
+        stock = if (!completed) inventoryTextOverride ?: inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "—" else null,
         onClick = onClick
     )
 }
@@ -10944,6 +11133,8 @@ private fun PurchaseDraftRowEditor(
     showBuyer: Boolean,
     canDelete: Boolean,
     inventoryQuantity: Double?,
+    stockUnknown: Boolean = false,
+    stockTextOverride: String? = null,
     lookupUnitPrice: (Long, String) -> Double?,
     lookupUnitWeight: (Long, String) -> Double?,
     showImportInventory: Boolean,
@@ -11244,7 +11435,7 @@ private fun PurchaseDraftRowEditor(
                         Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFFF0F3F5)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(inventoryQuantity?.let { cleanNumber(it) } ?: "0", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(stockTextOverride ?: inventoryQuantity?.let { cleanNumber(it) } ?: if (stockUnknown) "—" else "0", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 PurchaseDefaultNumberField(
@@ -11298,6 +11489,37 @@ private fun PurchaseDraftRowEditor(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun SharedPurchaseManagementPanel(db: AppDatabase, dataVersion: Int, book: LedgerBook,
+    cloud: CloudSyncManager, onChanged: () -> Unit) {
+    val session = cloud.session()
+    if (session == null) {
+        Text("请先登录云端账号")
+        return
+    }
+    val date = BusinessDayClock.currentDay()
+    val context = LocalContext.current
+    val buyerKey = "${session.baseUrl}|${session.username}|${book.id}"
+    val prefs = remember(buyerKey) { context.getSharedPreferences("shared_purchase_buyer", Context.MODE_PRIVATE) }
+    var buyer by remember(buyerKey) { mutableLongStateOf(prefs.getLong(buyerKey, 0L)) }
+    val partners = remember(db, dataVersion) { db.getPartners() }
+    val daily = rememberDailySharedPurchaseState(session, book, date) { changed ->
+        if (changed) com.tianxian.fruit.sync.SharedPurchaseImportBridge.requestRefresh(session,
+            book.cloudBookId.ifBlank { book.id })
+        cloud.scheduleAutoSync(book, purchasePriority=true)
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        if (daily.stale) Text("正在核对共享采购权限…", style=MaterialTheme.typography.bodySmall)
+        else if (!daily.invitations.enabled) Text("共享采购暂不可用", style=MaterialTheme.typography.bodySmall)
+        // The common management page owns its dialog; this card is embedded.
+        SimpleSharedPurchaseCard(session, book, date, partners, cloud,
+            inlineBoard=false, sharedState=daily, ownBuyerId=buyer,
+            onOwnBuyerChange={ selected -> buyer=selected; prefs.edit().putLong(buyerKey,selected).apply() },
+            onDailyChanged={ daily.refresh(); onChanged() })
+    }
+}
+
+@Composable
 private fun SessionScreen(
     db: AppDatabase,
     dataVersion: Int,
@@ -11305,6 +11527,8 @@ private fun SessionScreen(
     currentBook: LedgerBook,
     workDate: String,
     sharedBusinessPageState:SharedBusinessPageState,
+    openPurchaseManagement:Boolean=false,
+    onPurchaseManagementClosed:()->Unit={},
     onWorkDateChange: (String) -> Unit,
     onChanged: () -> Unit,
     onEditGuardChange: (Boolean, String, (() -> Boolean)?, (() -> Unit)?) -> Unit,
@@ -12445,9 +12669,9 @@ private fun SessionScreen(
                 action()
             }
         },pageState=sharedBusinessPageState,purchaseManagement={
-            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,
-                cloudSyncManager=cloudSyncManager,onChanged=onChanged)
-        })
+            SharedPurchaseManagementPanel(db, dataVersion, currentBook, cloudSyncManager, onChanged)
+        },initialManagementTab=if(openPurchaseManagement) 1 else null,
+        onManagementClosed={ if(openPurchaseManagement) onPurchaseManagementClosed() })
     val renderSharedBusiness = sharedBusinessSection.content
     val ownerShareState=sharedBusinessSection.ownVisibility
     val maySetInitialShare=sharedBusinessSection.initialVisibilityEnabled && ownerShareState!=null && sharedSessionKey!=null &&
