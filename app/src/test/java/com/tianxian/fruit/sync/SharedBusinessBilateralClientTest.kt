@@ -2,6 +2,7 @@ package com.tianxian.fruit.sync
 
 import org.json.JSONObject
 import org.junit.Test
+import java.time.Instant
 
 class SharedBusinessBilateralClientTest {
     private val a="00000000-0000-0000-0000-000000000001"
@@ -17,6 +18,16 @@ class SharedBusinessBilateralClientTest {
         .put("edit_enabled",true)
     private fun rejected(body:JSONObject) {
         check(runCatching { SharedBusinessBilateralClient.decode(body,a,b) }.isFailure)
+    }
+    @Test fun cachedNewTermExpiresAtServerBoundaryWithoutNetwork() {
+        val expiry="2027-12-17T07:00:00Z"
+        val before=Instant.parse("2027-12-17T06:59:59Z")
+        val end=Instant.parse(expiry)
+        check(SharedBusinessBilateralClient.effectiveGrantState("ACTIVE",expiry,before)=="ACTIVE")
+        check(SharedBusinessBilateralClient.effectiveGrantState("ACTIVE",expiry,end)=="EXPIRED")
+        check(SharedBusinessBilateralClient.effectiveGrantState("ACTIVE",null,end)=="ACTIVE")
+        check(SharedBusinessBilateralClient.effectiveGrantState("PAUSED",expiry,before)=="PAUSED")
+        check(runCatching { SharedBusinessBilateralClient.effectiveGrantState("ACTIVE","bad",end) }.isFailure)
     }
     @Test fun exactDirectionalOptions() {
         val opts=SharedBusinessBilateralClient.decode(raw(),a,b)

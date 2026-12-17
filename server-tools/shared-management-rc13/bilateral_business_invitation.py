@@ -97,14 +97,13 @@ class NativeBusinessStore:
         return p
 
     def direction(self,p):
-        row=self.db.execute(text("""SELECT g.state,g.revision,g.source_owner_id,g.recipient_owner_id,
+        term_ok=active_term_sql().replace("now()", "statement_timestamp()")
+        row=self.db.execute(text(f"""SELECT g.state,g.revision,g.source_owner_id,g.recipient_owner_id,
                 COALESCE(e.allow_edit,false) AS edit_allowed,COALESCE(e.edit_revision,0) AS edit_revision,
-                COALESCE(t.expires_at<=now(),false) AS expired
+                (g.state='ACTIVE' AND NOT ({term_ok})) AS expired
             FROM business_share_reset_rc1 g
             LEFT JOIN business_share_reset_edit_v2 e ON e.source_book_id=g.source_book_id
                 AND e.recipient_book_id=g.recipient_book_id AND e.grant_revision=g.revision
-            LEFT JOIN business_share_bilateral_term_rc14 t ON t.source_book_id=g.source_book_id
-                AND t.recipient_book_id=g.recipient_book_id AND t.grant_revision=g.revision
             WHERE g.source_book_id=CAST(:s AS uuid) AND g.recipient_book_id=CAST(:r AS uuid)"""),p).mappings().first()
         if row is None: return Direction()
         if uid(row["source_owner_id"])!=p["so"] or uid(row["recipient_owner_id"])!=p["ro"]:

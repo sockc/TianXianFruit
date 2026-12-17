@@ -2,6 +2,7 @@ package com.tianxian.fruit.sync
 
 import org.json.JSONObject
 import java.util.UUID
+import java.time.Instant
 
 /** Server owns the two direction revisions and transaction; no client-side reciprocal POST. */
 internal class SharedBusinessBilateralClient(private val cloud:CloudSyncManager,
@@ -13,6 +14,11 @@ internal class SharedBusinessBilateralClient(private val cloud:CloudSyncManager,
     data class Options(val source:String,val recipient:String,val forward:Direction,val reverse:Direction,
         val offer:Offer?,val editEnabled:Boolean,val reverseOutcome:String?=null)
     companion object {
+        /** Cached new-term grants expire locally too. Legacy grants lack an expiry. */
+        fun effectiveGrantState(state:String,expiresAt:String?,now:Instant=Instant.now()):String {
+            val expiry=expiresAt?.let { Instant.parse(it) }
+            return if(state=="ACTIVE" && expiry!=null && !now.isBefore(expiry)) "EXPIRED" else state
+        }
         private fun uuid(value:String)=UUID.fromString(value).toString()
         private fun bool(raw:JSONObject,name:String):Boolean =
             raw.get(name).let { require(it is Boolean); it as Boolean }

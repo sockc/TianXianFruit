@@ -64,3 +64,34 @@ and full-route/lifespan acceptance. The injected fully_enforced callback must
 remain false until this is done. No production DDL or gate change in RC4.
 Local policy/HTTP fixture tests include failure after the second-direction
 write and rollback, but do not substitute for real PostgreSQL.
+
+## RC5 – archived native admission wiring (RC15)
+- `native_business_patch.py` accepts only the exact SHA-256 of the three Library V107
+  native router files. The generated overlay preserves the native route table and
+  existing finance functions; it is *review only*, contains no main/router mount or
+  activation command, and explicitly reports `fully_enforced=false`.
+- Current and historical snapshots, historical day checks, native edit admission
+  and edit-result lookup enforce both owner identities, both business masters, the
+  current direction's term, and the per-date fence. Expired prior terms also clip
+  their own historical acceptance intervals after re-invitation. Reads use the same
+  SQL statement as the data; edit/replay checks execute under native ordered locks.
+- Legacy ACCEPT for RC14 offers is rejected; a pre-RC14 pending invitation may be
+  accepted single-direction under the master checks, binding a 365-day term after
+  the exact V107 trigger in the same transaction. Legacy INVITE requires a new
+  client after activation. DECLINE/REVOKE/LEAVE retain their native paths.
+- The new activation latch prevents flag-off fallback or a reset latch with
+  management rows. It is initially false, and no activation operation is supplied.
+  Only after complete native coverage may the new API use an active latch.
+- PAUSED/EXPIRED projections retain relationship revision but remove edit/history
+  permissions; active new-term grants include an exact UTC expiry for offline
+  display enforcement by the new Android client. Existing no-term grants are unchanged.
+- Resume-date fence is intentionally conservative: after resuming, dates before
+  the latest relevant resume day are hidden (including potentially previously
+  authorized dates). Precisely preserving dates before every pause requires a
+  separately verified pause-period model. Old offline clients cannot retroactively
+  enforce a new clock field until they reconnect.
+- The archived patch is not proof of the live image. `capture-native-source.sh`
+  reads the exact RC12 running image's Python route/source files, includes a
+  SHA-256 list and the image identity, and makes no DB query, environment dump,
+  configuration write, or container change. Exact image mismatch stops the script.
+  Use that source-only archive to finish all route coverage. No DDL or gate change.

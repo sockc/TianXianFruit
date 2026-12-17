@@ -309,8 +309,8 @@ class SharedEditTest(unittest.TestCase):
         shell=UI.split("private fun SharedManagementPage(",1)[1].split("private fun SharedManagementCount(",1)[0]
         self.assertIn('enabled=display.online && !display.stale && !busy',management)
         self.assertIn('mappingState,display.online && !display.stale && !busy && !gate.active',management)
-        self.assertIn('it.source==bookId && it.state in setOf("INVITED","ACTIVE","EXPIRED")',management)
-        self.assertIn('it.recipient==bookId && it.state in setOf("INVITED","ACTIVE","EXPIRED")',management)
+        self.assertIn('it.source==bookId && it.state in setOf("INVITED","ACTIVE","PAUSED","EXPIRED")',management)
+        self.assertIn('it.recipient==bookId && it.state in setOf("INVITED","ACTIVE","PAUSED","EXPIRED")',management)
         self.assertIn('referenceSelection.isEmpty()',UI)
         self.assertIn('usePlatformDefaultWidth=false',shell)
         self.assertIn('dismissOnClickOutside=false',shell)

@@ -2,7 +2,8 @@
 # Read-only source capture, no production DB calls, no environment/credential dumps.
 set -euo pipefail
 app_dir="${1:-/home/ubuntu/TianXian-Server_V1.0.1-Lucky}"
-out="${2:-$PWD/tianxian-rc13-native-source.tar.gz}"
+out="$(realpath -m "${2:-$PWD/tianxian-rc15-native-source.tar.gz}")"
+test ! -e "$out"
 cd "$app_dir"
 cid="$(docker compose ps -q backend)"
 test -n "$cid"
@@ -20,14 +21,14 @@ import hashlib, io, pathlib, sys, tarfile
 root=pathlib.Path("/app/app")
 files={root/"main.py"}
 routers=root/"routers"
-for glob in ("purchase*.py", "*business*.py", "*inventory*.py", "sync*.py"):
-    files.update(routers.glob(glob))
+files.update(routers.rglob("*.py"))
 # Include stock modules if mounted in a separate package. No .env or data files.
-for folder in ("shared_inventory", "shared_inventory_rc3", "services"):
+for folder in ("shared_inventory", "shared_inventory_rc3", "shared_inventory_rc6", "services"):
     path=root/folder
     if path.is_dir():
-        files.update(p for p in path.rglob("*.py")
-            if folder != "services" or any(x in p.name for x in ("purchase","business","inventory")))
+        files.update(path.rglob("*.py"))
+for name in ("permissions.py","models.py","schemas.py"):
+    if (root/name).is_file(): files.add(root/name)
 if not (root/"main.py").is_file() or not any("purchase_collab_v82" in p.name for p in files):
     raise RuntimeError("Native source layout mismatch")
 manifest=[]
@@ -46,5 +47,7 @@ PY
 test "$(docker inspect -f '{{.Image}}' "$cid")" = "$expected"
 test "$(docker compose ps -q backend)" = "$cid"
 tar -tzf "$tmp" >/dev/null
-mv "$tmp" "$out"
+test ! -e "$out"
+mv -n "$tmp" "$out"
+test ! -e "$tmp"
 printf 'Source only: %s\n' "$out"

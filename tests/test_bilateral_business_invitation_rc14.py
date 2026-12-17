@@ -25,6 +25,17 @@ class BilateralTest(unittest.TestCase):
         self.assertIn('change(bookId,sent.recipient,sent.revision,"REVOKE")',ui)
         self.assertIn('change(g.source,g.recipient,g.revision,"LEAVE")',ui)
         self.assertIn("display.snapshots.filter { it.source==selectedAccount }",ui)
+    def test_paused_relationship_preserved_but_never_admitted(self):
+        ui=(JAVA/"ui/SharedBusinessResetUi.kt").read_text()
+        self.assertIn('setOf("INVITED","ACTIVE","PAUSED","EXPIRED")',ui)
+        self.assertIn('"PAUSED" -> "已暂停"',ui)
+        self.assertIn('"ACTIVE","PAUSED" -> "停止共享"',ui)
+        self.assertIn('val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }',ui)
+        self.assertIn('if(sent?.state=="ACTIVE" && (display.editEnabled || !display.online))',ui)
+        self.assertIn('Bilateral.effectiveGrantState(o.getString("state"),expiresAt)',ui)
+        self.assertIn('if(isActive) Visibility.periods(o) else emptyList()',ui)
+        self.assertIn("建立双向营业共享；两边的修改权限独立管理",ui)
+        self.assertIn("本次仅接收",ui)
     def test_new_transport_one_shot_and_exact_revisions(self):
         t=(JAVA/"sync/CloudSyncManager.kt").read_text().split("internal fun sharedBusinessBilateralRequest",1)[1].split("internal fun sharedManagementRequest",1)[0]
         self.assertIn("requestJsonOnce(actual.baseUrl",t)

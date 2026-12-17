@@ -89,11 +89,18 @@ private fun Display.referenceStatus(item:Reference.Item):Reference.Status? =
     if(!online || stale) null else referenceReport?.rows?.get(item.key)?.takeIf { it.item==item }
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
-private fun grant(o: JSONObject): Grant = Grant(Policy.uuid(o.getString("source_book_id")),
-    Policy.uuid(o.getString("recipient_book_id")), o.optString("source_account_name", o.getString("source_name")),
-    o.optString("recipient_account_name", o.getString("recipient_name")), o.getString("state"),
-    o.getLong("revision").also { require(it > 0) },
-    o.optBoolean("edit_allowed", false), o.optLong("edit_revision", 0L), Visibility.periods(o))
+private fun grant(o: JSONObject): Grant {
+    val expiresAt=if(o.has("expires_at") && !o.isNull("expires_at")) o.getString("expires_at") else null
+    val state=Bilateral.effectiveGrantState(o.getString("state"),expiresAt)
+    val isActive=state=="ACTIVE"
+    return Grant(Policy.uuid(o.getString("source_book_id")),
+        Policy.uuid(o.getString("recipient_book_id")), o.optString("source_account_name", o.getString("source_name")),
+        o.optString("recipient_account_name", o.getString("recipient_name")), state,
+        o.getLong("revision").also { require(it > 0) },
+        isActive && o.optBoolean("edit_allowed", false),
+        if(isActive) o.optLong("edit_revision", 0L) else 0L,
+        if(isActive) Visibility.periods(o) else emptyList())
+}
 private data class GrantCache(val grants:List<Grant>,val serverDay:String,val history:Boolean)
 private fun checkedGrantCache(raw:JSONObject,book:String):GrantCache {
     val grants=raw.getJSONArray("grants").objects().map(::grant)
@@ -1026,7 +1033,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         fun requestInvitation(target:Target) {
             if(busy || gate.active || !display.online || display.stale) return
             val prior=display.grants.firstOrNull { it.source==bookId && it.recipient==target.id }
-            if(prior?.state in setOf("INVITED","ACTIVE")) return
+            if(prior?.state in setOf("INVITED","ACTIVE","PAUSED","EXPIRED")) return
             perform {
                 val options=try {
                     withContext(Dispatchers.IO) { bilateral.options(bookId,target.id) }
@@ -1487,8 +1494,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             includeInventory=!coupledManagement
         ) {
                 val selectedAccount=managementAccount
-                val incoming=display.grants.filter { it.recipient==bookId && it.state in setOf("INVITED","ACTIVE","EXPIRED") }
-                val outgoing=display.grants.filter { it.source==bookId && it.state in setOf("INVITED","ACTIVE","EXPIRED") }
+                val incoming=display.grants.filter { it.recipient==bookId && it.state in setOf("INVITED","ACTIVE","PAUSED","EXPIRED") }
+                val outgoing=display.grants.filter { it.source==bookId && it.state in setOf("INVITED","ACTIVE","PAUSED","EXPIRED") }
                 val pendingCount=incoming.count { it.state=="INVITED" }
                 if(selectedAccount!=null) {
                     val incomingPeer=incoming.firstOrNull { it.source==selectedAccount }
@@ -1642,7 +1649,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     Text("接收对方的营业",fontWeight=FontWeight.SemiBold)
                     if(g==null) Text("未接收",style=MaterialTheme.typography.bodySmall)
                     else Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text(if(g.state=="INVITED") "等待接受" else if(g.state=="EXPIRED") "已到期" else if(g.editAllowed) "可修改" else "仅查看",
+                        Text(if(g.state=="INVITED") "等待接受" else if(g.state=="EXPIRED") "已到期" else if(g.state=="PAUSED") "已暂停" else if(g.editAllowed) "可修改" else "仅查看",
                             Modifier.weight(1f))
                         if(g.state=="INVITED") {
                             TextButton(enabled=display.online && !display.stale && !busy && !gate.active,
@@ -1672,11 +1679,12 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                             "ACTIVE" -> "已共享"
                             "INVITED" -> "等待对方接受"
                             "EXPIRED" -> "已到期"
+                            "PAUSED" -> "已暂停"
                             else -> "未共享"
                         },Modifier.weight(1f))
                         if(sent!=null) TextButton(enabled=display.online && !display.stale && !busy,
                             onClick={change(bookId,sent.recipient,sent.revision,"REVOKE")}) {
-                            Text(when(sent.state) { "ACTIVE" -> "停止共享"; "EXPIRED" -> "解除到期授权"; else -> "取消邀请" })
+                            Text(when(sent.state) { "ACTIVE","PAUSED" -> "停止共享"; "EXPIRED" -> "解除到期授权"; else -> "取消邀请" })
                         } else if(target!=null) TextButton(enabled=display.online && !display.stale && !busy &&
                             g?.state!="INVITED",onClick={requestInvitation(target)}) { Text("邀请") }
                     }
@@ -1721,7 +1729,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     title={Text("营业共享已接受")},
                     text={
                         Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                            Text("已接受 ${accepted.sourceName} 的营业共享。接收授权不会自动向对方共享我的营业。",
+                            Text(if(reverse!=null) "已与 ${accepted.sourceName} 建立双向营业共享；两边的修改权限独立管理。"
+                                else "已接受 ${accepted.sourceName} 的营业共享，本次仅接收。",
                                 style=MaterialTheme.typography.bodySmall)
                             if(!stillActive) Text("共享关系已变化，请刷新核对。",color=MaterialTheme.colorScheme.error)
                             SharedManagementControls(cloud,session,book,business=true,enabled=canChange,
@@ -1748,7 +1757,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                                         display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                                     }
                                 })
-                            } else Text("向对方共享营业及修改权限需单独授权。",
+                            } else if(reverse==null) Text("你仍可在共享管理中向对方共享营业。",
                                 style=MaterialTheme.typography.labelSmall)
                             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
                         }
@@ -1840,6 +1849,7 @@ private fun businessRelationshipLabel(incoming:Grant?,outgoing:Grant?):String = 
     outgoing?.state=="INVITED" -> "等待接受"
     incoming?.state=="ACTIVE" -> "接收共享"
     outgoing?.state=="ACTIVE" -> "向对方共享"
+    incoming?.state=="PAUSED" || outgoing?.state=="PAUSED" -> "共享暂停"
     incoming?.state=="EXPIRED" || outgoing?.state=="EXPIRED" -> "授权到期"
     else -> "未共享"
 }
