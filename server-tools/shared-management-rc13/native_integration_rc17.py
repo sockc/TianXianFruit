@@ -10,6 +10,21 @@ import os
 import native_integration_rc16 as native
 import native_direct_guard_rc17 as direct
 
+RETIRED_REFERENCE_GATES={
+    "TIANXIAN_SHARED_BUSINESS_MAPPING_V108","TIANXIAN_SHARED_BUSINESS_COPY_V108",
+    "TIANXIAN_SHARED_BUSINESS_DISPATCH_V108","TIANXIAN_SHARED_BUSINESS_MANUAL_V109",
+    "TIANXIAN_SHARED_BUSINESS_CANCEL_V112","TIANXIAN_SHARED_BUSINESS_ADJACENT_OUTGOING_V110",
+    "TIANXIAN_UNIFIED_BUSINESS_READ_V96_ENABLED","TIANXIAN_UNIFIED_BUSINESS_PLAN_V96_ENABLED",
+    "TIANXIAN_UNIFIED_BUSINESS_LIVE_SYNC_V101",
+} | {"TIANXIAN_UNIFIED_BUSINESS_ISOLATED_"+x+"_V96" for x in (
+    "AUTO","BATCH","COMMIT","MERGE","PROMOTE","PURE","REFRESH","SYNC","RETRACT")}
+
+def require_retired_reference_gates(environ):
+    # Keep legacy rollback configuration; do not silently disable flags.
+    for name in sorted(RETIRED_REFERENCE_GATES):
+        if environ.get(name) not in (None,"","0"):
+            raise ValueError("RETIRED_REFERENCE_GATE_NOT_CLOSED:"+name)
+
 def verify_runtime(root, *, environ=None):
     """Read only expected files and exact direct package set from actual image.
     Other non-captured runtime modules are intentionally outside this proof.
@@ -20,9 +35,11 @@ def verify_runtime(root, *, environ=None):
         if not path.is_file() or path.is_symlink() or native.sha(path.read_bytes())!=expected:
             raise ValueError("NATIVE_SOURCE_SHA_MISMATCH:"+name)
     direct.verify_source(root)
-    if environ is not None:direct.require_closed_gates(environ)
+    if environ is not None:
+        direct.require_closed_gates(environ)
+        require_retired_reference_gates(environ)
     return dict(verified_native_files=len(native.MANIFEST),verified_direct_files=len(direct.MANIFEST),
-                direct_gates_closed=environ is not None,full_native_coverage=False)
+                direct_gates_closed=environ is not None,retired_reference_gates_closed=environ is not None,full_native_coverage=False)
 
 def build(capture,direct_source,output):
     """Each independent source input is verified before any output is created."""

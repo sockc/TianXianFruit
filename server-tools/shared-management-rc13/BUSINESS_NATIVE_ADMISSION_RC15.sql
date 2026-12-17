@@ -2,7 +2,9 @@
 -- No finance or existing native grant row is updated.
 CREATE TABLE public.business_share_native_activation_rc15 (
     singleton boolean PRIMARY KEY CHECK(singleton),
-    activated boolean NOT NULL DEFAULT false
+    activated boolean NOT NULL DEFAULT false,
+    activated_at timestamptz,
+    CHECK (activated = (activated_at IS NOT NULL))
 );
 INSERT INTO public.business_share_native_activation_rc15(singleton,activated)
 VALUES (true,false);

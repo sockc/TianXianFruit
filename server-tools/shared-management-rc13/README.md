@@ -164,3 +164,35 @@ still review-only, no main mount, no new DDL execution, no gate activation.
 set `RC17_RECONSTRUCTED_SOURCE` to the recovered root to run them. Actual live
 source equality, complete native legacy-reference coverage and real PG/
 lifespan/concurrency acceptance remain outstanding.
+
+## RC18 transaction boundaries (server-only review)
+- Add a durable activation timestamp to the not-yet-applied RC15 latch DDL.
+  After activation EVERY new ACTIVE grant (including implicit reverse
+  directions with no offer) must have its matching current term. Pre-activation
+  native grants retain old behavior. The historical-period SQL and advisory
+  grant projections also reject a post-activation period missing its term.
+  The activation timestamp must be set together with activated=true in a
+  future separately guarded activation transaction; no activation is supplied.
+- Native bilateral invite/accept validate the native trigger's transaction day
+  after obtaining locks and before completion; the offer uses statement time,
+  and is re-read after both direction/term/edit writes. Expiry or day crossover
+  rolls back everything. Legacy single-direction acceptance also requires
+  the same operating day at term verification.
+- Settings resume dates are sampled after the ordered native owner lock;
+  a day rollover inside the mutation raises 409 and the outer transaction
+  rolls back. Original CAS and existing personal data paths are unchanged.
+- At managed activation, old V108 mapping and dispatch capability fail closed.
+  Their consumers (manual/status/cancel, legacy referenced own-edit and
+  adjacent propagation) cannot start the retired copy/calculation workflow.
+  Ordinary native own-edit classification remains available. This intentionally
+  does NOT restore deprecated reference/copy settlement behavior. Explicit
+  revoke/leave/decline of business sharing remain available.
+- The runtime preflight requires the prior rollback's V96/V108/V109/V112
+  reference gates and direct V115 gates closed; it refuses rather than writes
+  config. This is a preflight, not complete V96 native route coverage.
+- The same 168 captured + 40 reconstructed direct hashes produce 15 reviewed
+  native patches (14 captured plus one direct wrapper); all other native
+  functions, routes, main, finance algorithms are unchanged. 48 local policy,
+  HTTP-double and AST tests passed. Actual PostgreSQL, live direct source
+  equivalence, all alternate legacy routes and full lifespan remain unproven.
+  No production release, schema changes, grant writes or main mount.

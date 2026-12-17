@@ -28,7 +28,7 @@ def build_settings_router(*,session_factory,current_user,operating_day,fully_enf
             "purchase_enabled":s.purchase_enabled,"inventory_view":s.inventory_view,
             "business_enabled":s.business_enabled,"inventory_coupled":True}
     def fail(e):
-        raise HTTPException(409 if str(e)=="STALE_SETTINGS" else 404,"共享管理设置不可用或已变化") from e
+        raise HTTPException(409 if str(e) in ("STALE_SETTINGS","DAY_SCOPE_CHANGED") else 404,"共享管理设置不可用或已变化") from e
     @router.get("/settings")
     def read(book_id:UUID,response:Response,user=Depends(current_user)):
         require_contract()
@@ -50,7 +50,7 @@ def build_settings_router(*,session_factory,current_user,operating_day,fully_enf
             with session_factory() as db,db.begin():
                 if enforce_db is not None: enforce_db(db)
                 record=change_record(db,body.book_id,user.id,body.expected_revision,
-                    date.fromisoformat(operating_day()),changes)
+                    lambda:date.fromisoformat(operating_day()),changes)
                 return payload(str(body.book_id),record)
         except ValueError as e: fail(e)
     return router

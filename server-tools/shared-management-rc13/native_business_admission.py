@@ -32,6 +32,8 @@ def mode(db):
                 raise HTTPException(503, _DENIED)
         return False
     if activated is True and enabled:
+        timestamp_ok=db.execute(text("SELECT activated_at IS NOT NULL AND activated_at<=statement_timestamp() FROM "+LATCH+" WHERE singleton")).scalar()
+        if timestamp_ok is not True: raise HTTPException(503,_DENIED)
         history = db.execute(text("SELECT activated FROM business_share_activation_v107 WHERE singleton")).scalar()
         if history is True and os.environ.get("TIANXIAN_SHARED_BUSINESS_HISTORY_V107") == "1":
             return True
@@ -80,6 +82,10 @@ def restrict_history_period(period):
             AND ht.grant_revision=hp.accept_revision
             AND ht.expires_at<=statement_timestamp()
             AND {DAY}>=((ht.expires_at AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date)
+        AND (hp.accepted_at < (SELECT activated_at FROM business_share_native_activation_rc15 WHERE singleton AND activated)
+          OR EXISTS (SELECT 1 FROM business_share_bilateral_term_rc14 ht
+              WHERE ht.source_book_id=hp.source_book_id AND ht.recipient_book_id=hp.recipient_book_id
+                AND ht.grant_revision=hp.accept_revision))
         AND NOT EXISTS (SELECT 1 FROM business_share_bilateral_offer_rc14 ho
           WHERE ho.source_book_id=hp.source_book_id AND ho.recipient_book_id=hp.recipient_book_id
             AND ho.invite_revision=hp.accept_revision-1
@@ -123,7 +129,8 @@ def term_for_legacy_accept(db,p,revision):
         WHERE source_book_id=CAST(:s AS uuid) AND recipient_book_id=CAST(:r AS uuid)
           AND source_owner_id=CAST(:so AS uuid) AND recipient_owner_id=CAST(:ro AS uuid)
           AND accept_revision=:rev AND accepted_at=now() AND end_day IS NULL
-          AND start_day=((now() AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date"""),params).first()
+          AND start_day=((now() AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date
+          AND start_day=((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date"""),params).first()
     if period is None: raise HTTPException(409,"营业历史授权待核对，未提交")
     db.execute(text("""INSERT INTO business_share_bilateral_term_rc14
         (source_book_id,recipient_book_id,grant_revision,accepted_at,expires_at)
@@ -166,6 +173,7 @@ def decorate_grants(db, result):
               AND ht.recipient_book_id=hp.recipient_book_id AND ht.grant_revision=hp.accept_revision
             WHERE g.source_book_id=CAST(:s AS uuid) AND g.recipient_book_id=CAST(:r AS uuid)
               AND g.revision=:rev AND g.state='ACTIVE'
+              AND (hp.accepted_at < (SELECT activated_at FROM business_share_native_activation_rc15 WHERE singleton AND activated) OR ht.grant_revision IS NOT NULL)
               AND NOT (ht.grant_revision IS NULL AND EXISTS(
                  SELECT 1 FROM business_share_bilateral_offer_rc14 ho
                  WHERE ho.source_book_id=hp.source_book_id AND ho.recipient_book_id=hp.recipient_book_id

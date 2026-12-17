@@ -44,9 +44,10 @@ class Gate(TestCase):
     def test_no_enable_without_latch_and_history(self):
         self.check(True,[None],code=503)
         self.check(True,["latch",False],code=503)
-        self.check(True,["latch",True,True],True)
+        self.check(True,["latch",True,True,True],True)
         self.check(True,["latch",True,False],code=503)
-        self.check(True,["latch",True,True],code=503,history="0")
+        self.check(True,["latch",True,True,True],code=503,history="0")
+        self.check(True,["latch",True,True,False],code=503)
 
 class SQL(TestCase):
     # Exact anchor shapes of archived V107, not an alternative SQL dialect.

@@ -96,6 +96,14 @@ class NativeBusinessStore:
             raise Conflict("BUSINESS_SHARING_PAUSED")
         return p
 
+    def assert_transaction_day(self):
+        # Native V107 history trigger uses transaction now(); never create a
+        # grant on the previous operating day after waiting for book locks.
+        same=self.db.execute(text("""SELECT
+            ((now() AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date
+            =((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '5 hours')::date""")).scalar()
+        if same is not True: raise Conflict("OPERATING_DAY_CHANGED")
+
     def direction(self,p):
         term_ok=active_term_sql().replace("now()", "statement_timestamp()")
         row=self.db.execute(text(f"""SELECT g.state,g.revision,g.source_owner_id,g.recipient_owner_id,
@@ -113,7 +121,7 @@ class NativeBusinessStore:
     def offer(self,p,forward):
         if forward.state!="INVITED": return None
         row=self.db.execute(text("""SELECT source_owner_id,recipient_owner_id,sender_allow_edit,
-                valid_until<=now() AS expired FROM business_share_bilateral_offer_rc14
+                valid_until<=statement_timestamp() AS expired FROM business_share_bilateral_offer_rc14
             WHERE source_book_id=CAST(:s AS uuid) AND recipient_book_id=CAST(:r AS uuid)
                 AND invite_revision=:revision"""),dict(**p,revision=forward.revision)).mappings().first()
         if row is None: return None
@@ -171,6 +179,7 @@ class NativeBusinessStore:
         return forward,reverse,self.offer(p,forward)
 
     def invite(self,p,expected_revision,expected_reverse_revision,allow_edit):
+        self.assert_transaction_day()
         forward,reverse,_=self.options(p)
         if forward.revision!=expected_revision or reverse.revision!=expected_reverse_revision:
             raise Conflict("STALE_REVISION")
@@ -181,9 +190,11 @@ class NativeBusinessStore:
         new=Direction("INVITED",forward.revision+1)
         self.put_direction(p,forward,new)
         self.store_offer(p,new,allow_edit)
+        self.assert_transaction_day()
         return new,reverse,Offer(allow_edit)
 
     def accept(self,p,expected_revision,expected_reverse_revision,share_back,allow_edit):
+        self.assert_transaction_day()
         forward,reverse,offer=self.options(p)
         plan=plan_accept(forward,reverse,offer,expected_revision=expected_revision,
             expected_reverse_revision=expected_reverse_revision,share_back=share_back,
@@ -192,6 +203,11 @@ class NativeBusinessStore:
         if plan.receiver_edit: self.assert_edit_owner(self.db,p["ro"],p["r"])
         self.activate(p,forward,plan.forward)
         if plan.create_reverse: self.activate(reverse_pair(p),reverse,plan.reverse)
+        self.assert_transaction_day()
+        # Offer may have expired during a long-running transaction. Roll back
+        # the native grant, terms and both edit-consent rows together.
+        confirmed_offer=self.offer(p,forward)
+        if confirmed_offer is None or confirmed_offer!=offer or confirmed_offer.expired: raise Conflict("INVITATION_UNAVAILABLE")
         return plan
 
 # NATIVE INTEGRATION CONTRACT: use exact native grant aliases/revision, for every
@@ -205,6 +221,10 @@ def active_term_sql(alias="g"):
         AND (NOT EXISTS (SELECT 1 FROM business_share_bilateral_offer_rc14 bo
           WHERE bo.source_book_id=g.source_book_id AND bo.recipient_book_id=g.recipient_book_id
             AND bo.invite_revision=g.revision-1)
+          OR EXISTS (SELECT 1 FROM business_share_bilateral_term_rc14 bt
+          WHERE bt.source_book_id=g.source_book_id AND bt.recipient_book_id=g.recipient_book_id
+            AND bt.grant_revision=g.revision AND bt.expires_at>now()))
+        AND (g.updated_at < (SELECT activated_at FROM business_share_native_activation_rc15 WHERE singleton AND activated)
           OR EXISTS (SELECT 1 FROM business_share_bilateral_term_rc14 bt
           WHERE bt.source_book_id=g.source_book_id AND bt.recipient_book_id=g.recipient_book_id
             AND bt.grant_revision=g.revision AND bt.expires_at>now()))"""
@@ -281,6 +301,7 @@ def build_bilateral_router(*,session_factory,current_user,fully_enforced,pair,lo
             "EXPIRED_REVERSE_REVOKE_FIRST":"反向授权已到期，请先解除原授权",
             "INVALID_INVITATION_STATE":"已有邀请或共享关系，请刷新",
             "NATIVE_HISTORY_TRIGGER_MISSING":"营业历史授权待核对，未提交",
+            "OPERATING_DAY_CHANGED":"营业日已变化，请刷新后重试",
         }
         raise HTTPException(409 if isinstance(e,Conflict) else 404,
             messages.get(str(e),"营业共享状态待核对") if isinstance(e,Conflict) else "营业共享不可用") from e

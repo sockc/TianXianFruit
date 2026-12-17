@@ -188,7 +188,24 @@ def stock_router(s):
         "                    return coupled_snapshot(db,book_id,user.id,day,configured_owners,read_snapshot,lambda:datetime.now(timezone.utc))\n")
     return before+import_anchor+imp+snapshot_anchor+snap
 
+def retire_mapping(s):
+    # Legacy copy/mapping gate is also the prerequisite of dispatch,
+    # manual/status/cancel, referenced own edits and adjacent propagation.
+    s=once(s,"from sqlalchemy import text", "from ..shared_management_rc13 import native_business_admission as admission\nfrom sqlalchemy import text")
+    s=once(s,"    if os.environ.get(FLAG)!='1':return False\n",
+        "    if os.environ.get(FLAG)!='1':return False\n    if admission.mode(db):return False\n")
+    s=once(s,"    history.guard_gate(db)\n    if not capability(db):",
+        "    history.guard_gate(db)\n    if admission.mode(db):first.fail(404,'旧营业映射已停用')\n    if not capability(db):")
+    return s
+
+def retire_dispatch(s):
+    s=add(s,BI)
+    return once(s,"    if first.scope().get(str(recipient))!=str(user.id):return False\n",
+        "    if admission.mode(db):return False\n    if first.scope().get(str(recipient))!=str(user.id):return False\n")
+
 PATCHES={
+    "business_share_mapping_v108.py":retire_mapping,
+    "business_share_dispatch_v108.py":retire_dispatch,
     "business_share_reset_rc1.py":business_first,
     "business_share_history_v107.py":business_history,
     "business_share_reset_edit_v2.py":rc15_edit,

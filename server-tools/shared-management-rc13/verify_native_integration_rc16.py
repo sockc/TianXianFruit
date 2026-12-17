@@ -7,6 +7,8 @@ from native_integration_rc16 import build
 
 # Exact review scope: no unrelated native function may change.
 ALLOWED={
+ "business_share_mapping_v108.py":{"capability","scoped"},
+ "business_share_dispatch_v108.py":{"capability"},
  "business_share_reset_rc1.py":{"change","grants","today"},
  "business_share_history_v107.py":{"authorized_day","history_snapshot"},
  "business_share_reset_edit_v2.py":{"grant","result"},
@@ -48,7 +50,7 @@ def verify(source):
         assert "app/main.py" not in report["changed"]
         assert (target/"app/shared_management_rc13/native_management_binding.py").is_file()
         assert "FULL_NATIVE_COVERAGE = False" in (target/"app/shared_management_rc13/native_management_binding.py").read_text()
-        print("PASS exact 168 captured source files, 12 patches, route table and native function allow-list")
+        print("PASS exact 168 captured source files, 14 patches, route table and native function allow-list")
         print("PASS purchase admission precedes replay, inventory remains read-only, main and native finance functions unchanged")
         print("REVIEW ONLY: no native mount, DB migration, runtime activation or PostgreSQL acceptance")
 if __name__=="__main__":

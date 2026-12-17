@@ -60,9 +60,10 @@ def transition(old, expected_revision, day, changes):
         day if not old.settings.business_enabled and settings.business_enabled else old.business_resumed_on)
 
 
-def change_record(db, book, actor, expected_revision, day, changes):
+def change_record(db, book, actor, expected_revision, day_provider, changes):
     from sqlalchemy import text
     book, actor = verified_owner(db, book, actor, lock=True)
+    day = day_provider()  # sample only after acquiring the native owner lock
     old = read_record(db, book, actor)
     new = transition(old, expected_revision, day, changes)
     if new == old:
@@ -89,6 +90,7 @@ def change_record(db, book, actor, expected_revision, day, changes):
     """),values).first()
     if row is None or row[0] != new.settings.revision:
         raise ValueError("STALE_SETTINGS")
+    if day_provider()!=day: raise ValueError("DAY_SCOPE_CHANGED")
     return new
 
 

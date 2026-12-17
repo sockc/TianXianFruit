@@ -87,6 +87,7 @@ class DB:
     def execute(self,*_): return None
 
 class MemoryStore(NativeBusinessStore):
+    def assert_transaction_day(self): pass
     def scope(self,source,recipient,actor,action,*,lock):
         p=self.pair(source,recipient); actor=str(actor)
         if actor not in (p["so"],p["ro"]) or (action=="invite" and actor!=p["so"]) or (action=="accept" and actor!=p["ro"]):
@@ -166,6 +167,20 @@ class HTTPTest(TestCase):
         self.assertEqual(self.post("/bilateral-accept",rev=1,reverse=5,share_back=True,allow_edit=False).status_code,200)
         self.assertEqual(self.db.directions[(B,A)],Direction("ACTIVE",5,True,4))
         self.assertEqual(self.db.terms,{(A,B,2)})
+    def test_operating_day_crossing_rolls_back_both_directions(self):
+        self.assertEqual(self.post("/bilateral-invite",allow_edit=False).status_code,200)
+        self.actor=BO
+        with patch.object(MemoryStore,"assert_transaction_day",side_effect=[None,Conflict("OPERATING_DAY_CHANGED")]):
+            self.assertEqual(self.post("/bilateral-accept",rev=1,share_back=True,allow_edit=False).status_code,409)
+        self.assertEqual(self.db.directions,{(A,B):Direction("INVITED",1)})
+        self.assertFalse(self.db.terms)
+    def test_offer_expiry_after_second_direction_rolls_back(self):
+        self.assertEqual(self.post("/bilateral-invite",allow_edit=False).status_code,200)
+        self.actor=BO
+        with patch.object(MemoryStore,"offer",side_effect=[Offer(False),Offer(False,True)]):
+            self.assertEqual(self.post("/bilateral-accept",rev=1,share_back=True,allow_edit=False).status_code,409)
+        self.assertEqual(self.db.directions,{(A,B):Direction("INVITED",1)})
+        self.assertFalse(self.db.terms)
     def test_legacy_pending_cannot_self_upgrade(self):
         self.db.directions[(A,B)]=Direction("INVITED",7)
         self.actor=BO
