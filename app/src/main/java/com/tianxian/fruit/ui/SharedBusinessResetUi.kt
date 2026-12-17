@@ -61,7 +61,8 @@ import java.security.MessageDigest
 
 private data class Grant(val source: String, val recipient: String, val sourceName: String,
     val recipientName: String, val state: String, val revision: Long,
-    val editAllowed: Boolean, val editRevision: Long, val periods:List<Visibility.Period>)
+    val editAllowed: Boolean, val editRevision: Long, val periods:List<Visibility.Period>,
+    val savedEditAllowed:Boolean?=null,val savedEditRevision:Long?=null)
 private data class Target(val id: String, val label: String)
 private data class BusinessInvitationPrompt(val source:String,val recipient:String,val peerName:String,
     val sending:Boolean,val expectedRevision:Long,val options:Bilateral.Options?) {
@@ -93,13 +94,21 @@ private fun grant(o: JSONObject): Grant {
     val expiresAt=if(o.has("expires_at") && !o.isNull("expires_at")) o.getString("expires_at") else null
     val state=Bilateral.effectiveGrantState(o.getString("state"),expiresAt)
     val isActive=state=="ACTIVE"
+    val saved=if(!isActive && o.has("saved_edit_allowed") && o.has("saved_edit_revision")) {
+        val allowed=o.get("saved_edit_allowed")
+        val revision=o.get("saved_edit_revision")
+        require(allowed is Boolean && revision is Number && revision.toLong()>=0L &&
+            revision.toDouble()==revision.toLong().toDouble())
+        allowed to revision.toLong()
+    } else null
+    require(isActive || (o.has("saved_edit_allowed")==o.has("saved_edit_revision")))
     return Grant(Policy.uuid(o.getString("source_book_id")),
         Policy.uuid(o.getString("recipient_book_id")), o.optString("source_account_name", o.getString("source_name")),
         o.optString("recipient_account_name", o.getString("recipient_name")), state,
         o.getLong("revision").also { require(it > 0) },
         isActive && o.optBoolean("edit_allowed", false),
         if(isActive) o.optLong("edit_revision", 0L) else 0L,
-        if(isActive) Visibility.periods(o) else emptyList())
+        if(isActive) Visibility.periods(o) else emptyList(),saved?.first,saved?.second)
 }
 private data class GrantCache(val grants:List<Grant>,val serverDay:String,val history:Boolean)
 private fun checkedGrantCache(raw:JSONObject,book:String):GrantCache {
@@ -625,10 +634,13 @@ private class ResetClient(private val cloud: CloudSyncManager, private val sessi
             .put("enabled",enabled).put("expected_revision",row.revision))
     }
     fun consent(g: Grant, allow: Boolean) = synchronized(cache.lock) {
-        require(g.source == book && g.state == "ACTIVE")
+        require(g.source == book && (g.state == "ACTIVE" ||
+            (!allow && g.state in setOf("PAUSED","EXPIRED") && g.savedEditAllowed==true &&
+                (g.savedEditRevision ?: 0L)>0L)))
         cloud.sharedBusinessResetRequest(session, "POST", "/edit-consent", JSONObject()
             .put("source", g.source).put("recipient", g.recipient).put("expected_revision", g.revision)
-            .put("expected_edit_revision", g.editRevision).put("allow_edit", allow))
+            .put("expected_edit_revision", if(g.state=="ACTIVE") g.editRevision else g.savedEditRevision)
+            .put("allow_edit", allow))
     }
     private fun scopeRequest(g:Grant,day:String):JSONObject {
         require(g.recipient == book && g.editAllowed && g.editRevision > 0)
@@ -1688,14 +1700,20 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         } else if(target!=null) TextButton(enabled=display.online && !display.stale && !busy &&
                             g?.state!="INVITED",onClick={requestInvitation(target)}) { Text("邀请") }
                     }
-                    if(sent?.state=="ACTIVE" && (display.editEnabled || !display.online)) Row(verticalAlignment=Alignment.CenterVertically) {
+                    if(sent!=null && sent.state in setOf("ACTIVE","PAUSED","EXPIRED") &&
+                        (display.editEnabled || !display.online)) Row(verticalAlignment=Alignment.CenterVertically) {
                         Text("允许对方修改我的营业",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                        Switch(checked=sent.editAllowed,enabled=display.online && !display.stale && !busy,
+                        val saved=if(sent.state=="ACTIVE") sent.editAllowed else sent.savedEditAllowed==true
+                        Switch(checked=saved,enabled=display.online && !display.stale && !busy &&
+                            (sent.state=="ACTIVE" || (saved && (sent.savedEditRevision ?: 0L)>0L)),
                             onCheckedChange={allow->perform {
                                 withContext(Dispatchers.IO) { client.consent(sent,allow) }
                                 display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
                             }})
                     }
+                    if(sent?.state in setOf("PAUSED","EXPIRED") && sent.savedEditAllowed==true)
+                        Text("共享已暂停；原修改授权仍保留，可在此关闭。暂停期间对方无法查看或修改。",
+                            style=MaterialTheme.typography.labelSmall)
                 }
                 Text("仅显示授权期间已开启共享的记录；双方可独立停止自己的授权。",
                     style=MaterialTheme.typography.labelSmall)
@@ -2045,3 +2063,4 @@ private fun SharedBusinessRecordCard(sale: Sale, editing: Boolean,
         }
     }
 }
+
