@@ -129,3 +129,38 @@ Run `python native_integration_rc16.py CAPTURE_DIR NEW_REVIEW_DIR` and
   No activation, deployment, grants, production DDL or data changes.
 - Local: 36 policy/HTTP-double tests and exact source overlay checks passed;
   no PostgreSQL or full native startup claimed.
+
+## RC17 direct-module recovery and closed legacy boundary (server-only)
+The user's supplemental upload failed; no new RC16 supplement was available
+in the saved files. Reconstructed 40 direct_v115 sources from the saved
+V115 CLOSED-RELEASE-PREP embedded exact accepted source, HISTORY-COMPAT-CLOSED-
+DEPLOY, RC5E DISPLAY RELEASE FIX1, and RC1B CLOSED RELEASE in order. The original
+accepted ZIP SHA, all archive manifests, and all three update preimage chains
+matched. V115 LEGACY SETTLEMENT ROLLBACK RC1 is configuration-only for this
+module; it does not replace direct source files. Reproduction:
+`python reconstruct_archived_direct_rc17.py ARCHIVES_DIR NEW_SOURCE_DIR`.
+Do not treat the reconstructed bytes or archived rollback intent as a live
+image proof. The 40-file expected manifest is pinned; on an actual image
+`python native_integration_rc17.py /app --check-runtime` compares 168 captured
+native source hashes, 40 reconstructed direct source hashes, exact direct
+Python file set, and sanitised closed direct flags. The enclosing runner must
+also independently pin the RC12 immutable image and runtime environment.
+No file upload or full supplementary export is needed to run that preflight.
+
+All 26 recovered direct HTTP routes pass through the existing run() wrapper.
+Only /mode has the old non-financial read-only exemption. RC17 changes just
+that wrapper: original direct gate still checks first; after management's
+durable native latch is activated, accidental reopening of obsolete direct
+operations yields 404 or latch failure, never a direct financial read/write.
+The ordinary legacy settlement table, finance functions and /mode read are
+unchanged. The runtime preflight also insists all nine known direct flags and
+any unknown direct flag remain off. There is no direct worker call in captured
+main or native routers. Keep direct mode disabled as in the approved rollback.
+
+`python native_integration_rc17.py RC16_CAPTURE RECONSTRUCTED_SOURCE NEW_REVIEW_DIR`
+builds the 13 exact-source review patches (12 captured, 1 archived). This is
+still review-only, no main mount, no new DDL execution, no gate activation.
+43 local policy/HTTP-double/AST tests pass including direct wrapper tests:
+set `RC17_RECONSTRUCTED_SOURCE` to the recovered root to run them. Actual live
+source equality, complete native legacy-reference coverage and real PG/
+lifespan/concurrency acceptance remain outstanding.
