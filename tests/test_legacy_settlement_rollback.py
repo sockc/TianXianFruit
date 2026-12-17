@@ -37,6 +37,21 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        self.assertEqual("3497c7896a07ed3b97b64198f167e288d186edfa", digest)
+        # RC2 invitation entry ranges only. Recover exact RC1 before
+        # independently recovering both earlier reviewed baselines.
+        rc2_lines = data.splitlines(keepends=True)
+        rc2_reverse_ranges = [
+            (7960, 7967, b''),
+            (8902, 8906, b''),
+            (9787, 9788, b''),
+            (12519, 12520, b''),
+            (12534, 12538, b''),
+        ]
+        for start,end,old in reversed(rc2_reverse_ranges):
+            rc2_lines[start:end] = old.splitlines(keepends=True)
+        data = b"".join(rc2_lines)
+        digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
         self.assertEqual("58117b5bfbc8cd07460814d9eaa66419597b7a72", digest)
         # V1.4.37 stage 1: reverse only the reviewed purchase-UI ranges
         # before checking both previously reviewed stable hashes.

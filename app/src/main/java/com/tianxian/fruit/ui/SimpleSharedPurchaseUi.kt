@@ -292,6 +292,8 @@ internal fun SimpleSharedPurchaseCard(
                 }
             }
             if (ownerAllowed) {
+                SharedManagementControls(cloudSyncManager, session, currentBook, business=false,
+                    enabled=!working && !settingBusy, onChanged={ serial++; onDailyChanged() })
                 if (importSettingsSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -480,19 +482,8 @@ internal fun SimpleSharedPurchaseCard(
                                     try {
                                         withContext(Dispatchers.IO) {
                                             if (dailySupported) {
-                                                val owned = cloudSyncManager.listCloudBooks().filter {
-                                                    it.role == "OWNER" && it.ownerUsername.equals(session.username, ignoreCase = true)
-                                                }
-                                                val active = cloudSyncManager.session()
-                                                check(active?.username == session.username && active.baseUrl == session.baseUrl && active.token == session.token) { "登录账号已变化，请重新接受" }
-                                                val currentId = currentBook.cloudBookId.ifBlank { currentBook.id }
-                                                val binding = SharedPurchaseBindingPolicy.resolve(currentId, owned.map { it.id }.toSet(), mayShareOwn)
-                                                if (binding.requiresLedger) {
-                                                    if (mayShareOwn && owned.isEmpty()) cloudSyncManager.scheduleAutoSync(currentBook, purchasePriority = true)
-                                                    throw IllegalStateException("请先同步或切换到要共享的本人云端账本，再接受邀请；不会默认为单向共享")
-                                                }
-                                                api.acceptDay(inv, binding.bookId,
-                                                    reverseBuyer.takeIf { selected -> binding.bookId != null && partners.any { it.id == selected } })
+                                                acceptNativePurchaseInvitation(session, currentBook, cloudSyncManager,
+                                                    api, inv, partners, reverseBuyer, mayShareOwn)
                                             } else invites.respond(inv, true)
                                         }
                                         message = if (dailySupported) "已核对服务器邀请绑定结果" else "已接受邀请"

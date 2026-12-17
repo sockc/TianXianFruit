@@ -7958,6 +7958,13 @@ private fun PurchaseScreen(
     }
     var ownBuyerId by remember(buyerKey) { mutableLongStateOf(sharedBuyerPrefs.getLong(buyerKey, 0L)) }
     var shareManagementRequest by remember(buyerKey, date, sharedSession?.token) { mutableIntStateOf(0) }
+    val purchaseInviteUi = rememberPurchaseInvitationUi(sharedSession, currentBook, date, cloudSyncManager,
+        dailyShared, partners, ownBuyerId,
+        onOwnBuyerChange = { selected ->
+            ownBuyerId = selected
+            sharedBuyerPrefs.edit().putLong(buyerKey, selected).apply()
+        }, onOpenManagement = { shareManagementRequest++ })
+
     var remoteAction by remember(buyerKey, date, sharedSession?.token) {
         mutableStateOf<com.tianxian.fruit.sync.SimpleSharedPurchaseClient.DailyRow?>(null)
     }
@@ -8893,6 +8900,10 @@ private fun PurchaseScreen(
             )
         }
 
+        if (editingOrderId == null && purchaseInviteUi.hasNotices) item(key = "purchase_invitation_notice") {
+            purchaseInviteUi.notices()
+        }
+
         if (editingOrderId != null) {
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7D9))) {
@@ -9774,6 +9785,7 @@ private fun PurchaseScreen(
         )
     }
 
+    purchaseInviteUi.dialogs()
     if (editingOrderId == null && sharedSession != null && dailyShared.invitations.daily) {
         SimpleSharedPurchaseCard(sharedSession, currentBook, date, partners,
             cloudSyncManager, inlineBoard = true, onDailyChanged = { dailyShared.refresh() },
@@ -12505,6 +12517,7 @@ private fun SessionScreen(
         )
     }
 
+    sharedBusinessSection.invitationDialogs()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
@@ -12519,6 +12532,10 @@ private fun SessionScreen(
                 dataVersion = dataVersion,
                 showPurchaseBusinessHistory = true
             )
+        }
+
+        sharedBusinessSection.invitationNotices?.let { notices ->
+            item(key = "business_invitation_notice") { notices() }
         }
 
         if (hasImportedBusinessPayments) {

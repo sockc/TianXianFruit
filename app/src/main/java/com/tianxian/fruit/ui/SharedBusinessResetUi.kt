@@ -689,7 +689,9 @@ internal data class SharedBusinessSection(val hasRecords: Boolean, val content: 
     val visibilityOnline:Boolean=false,
     val onOpenManagement:(()->Unit)?=null,
     val managementEnabled:Boolean=false,
-    val outgoingEditPermission:Boolean?=null)
+    val outgoingEditPermission:Boolean?=null,
+    val invitationNotices:(@Composable ()->Unit)?=null,
+    val invitationDialogs:@Composable ()->Unit={})
 
 /** Owned by TianXianApp, not a tab composition or a process-global singleton.
  * Only one exact account/book/day is retained. No write journal is stored here. */
@@ -756,6 +758,20 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         var manage by remember { mutableStateOf(false) }
         var managementTab by remember { mutableIntStateOf(0) }
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
+        var acceptedInvitation by remember { mutableStateOf<Grant?>(null) }
+        var coupledManagement by remember { mutableStateOf(false) }
+        LaunchedEffect(manage,session,bookId) {
+            if(!manage) { coupledManagement=false; return@LaunchedEffect }
+            try {
+                withContext(Dispatchers.IO) {
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient(cloud,session,bookId).read()
+                }
+                coupledManagement=true
+                if(managementTab==2) managementTab=1
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { coupledManagement=false }
+        }
+
         var referenceSelection by remember { mutableStateOf<List<Reference.Item>>(emptyList()) }
         var referenceSelectionFromEditor by remember { mutableStateOf(false) }
         var cancelSelection by remember(identity,selectedDay) { mutableStateOf<Pair<Reference.Item,Reference.Receipt>?>(null) }
@@ -994,6 +1010,22 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             withContext(Dispatchers.IO) { client.change(source, recipient, revision, action) }
             display = withContext(Dispatchers.IO) { client.refresh(selectedDay) }
         }
+
+        fun decideInvitation(g:Grant, accept:Boolean) {
+            if(busy || gate.active || !display.online || display.stale ||
+                g.recipient!=bookId || g.state!="INVITED" || g !in display.grants) return
+            perform {
+                withContext(Dispatchers.IO) {
+                    client.change(g.source,g.recipient,g.revision,if(accept) "ACCEPT" else "DECLINE")
+                }
+                display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                val confirmed=display.grants.firstOrNull { it.source==g.source && it.recipient==bookId }
+                require(display.online && !display.stale &&
+                    (if(accept) confirmed!=null && confirmed.state=="ACTIVE" && confirmed.revision>g.revision
+                    else confirmed==null || confirmed.state!="INVITED")) { "邀请结果待核对" }
+                if(accept) acceptedInvitation=confirmed
+            }
+        }
         fun saveEdit(request: JSONObject) = perform {
             withContext(Dispatchers.IO) { journal.save(request) }
             pendingEdit = request
@@ -1123,8 +1155,6 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                         } }) { Text("结束失败操作") }
                     }
                 }
-                val pending = display.grants.count { it.recipient == bookId && it.state == "INVITED" }
-                if (pending > 0) Text("有 $pending 个待接受邀请", style = MaterialTheme.typography.labelSmall)
                 var editorRendered = false
                 if (isCurrent || display.historyEnabled) display.snapshots.forEach { s ->
                     val total = s.rows.fold(BigDecimal.ZERO) { a, r -> a + r.amount }
@@ -1360,7 +1390,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 }
             }) else null,
             purchaseManagement=purchaseManagement,
-            inventoryManagement={ SharedInventoryManagementContent(cloud,book) }
+            inventoryManagement={ SharedInventoryManagementContent(cloud,book) },
+            includeInventory=!coupledManagement
         ) {
                 val selectedAccount=managementAccount
                 val incoming=display.grants.filter { it.recipient==bookId && it.state in setOf("INVITED","ACTIVE") }
@@ -1480,6 +1511,10 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
                 HorizontalDivider()
+                if(selectedAccount==null) SharedManagementControls(cloud,session,book,business=true,
+                    enabled=!busy && !gate.active,onChanged={
+                        perform { display=withContext(Dispatchers.IO) { client.refresh(selectedDay) } }
+                    })
                 if(selectedAccount==null && display.visibilityEnabled) {
                     val own=display.ownVisibility
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -1502,8 +1537,10 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     else Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(g.sourceName, modifier = Modifier.weight(1f))
                         if (g.state == "INVITED") {
-                            TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"ACCEPT") }) { Text("接受") }
-                            TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"DECLINE") }) { Text("拒绝") }
+                            TextButton(enabled = display.online && !display.stale && !busy && !gate.active, onClick = {
+                                manage=false; managementAccount=null; decideInvitation(g,true)
+                            }) { Text("接受") }
+                            TextButton(enabled = display.online && !display.stale && !busy && !gate.active, onClick = { decideInvitation(g,false) }) { Text("拒绝") }
                         } else {
                             Text(if (g.editAllowed) "可修改" else "仅查看", style = MaterialTheme.typography.labelSmall)
                             TextButton(enabled = display.online && !display.stale && !busy, onClick = { change(g.source,g.recipient,g.revision,"LEAVE") }) { Text("退出") }
@@ -1554,6 +1591,65 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 }
                 Text(if(display.historyEnabled) "仅同步授权期间已开启共享的记录；单向授权，不自动反向共享。" else "仅同步当天；单向授权，不自动反向共享。", style = MaterialTheme.typography.labelSmall)
         }
+        val pendingInvitations=display.grants.filter { it.recipient==bookId && it.state=="INVITED" }
+        val noticeContent: @Composable ()->Unit = {
+                SharedInvitationNotices(
+                    pendingInvitations.map { SharedInvitationNotice(it.source,it.sourceName,it.revision) },
+                    "营业",display.online && !display.stale && !busy && !gate.active,business=true,
+                    onAccept={ notice -> pendingInvitations.firstOrNull { it.source==notice.id && it.revision==notice.revision }
+                        ?.let { decideInvitation(it,true) } },
+                    onReject={ notice -> pendingInvitations.firstOrNull { it.source==notice.id && it.revision==notice.revision }
+                        ?.let { decideInvitation(it,false) } })
+        }
+        val invitationDialog: @Composable ()->Unit = {
+            acceptedInvitation?.let { accepted ->
+                val stillActive=display.grants.any { it.source==accepted.source && it.recipient==bookId && it.state=="ACTIVE" }
+                val own=display.ownVisibility
+                val pendingDefault=display.visibilityIntents.firstOrNull { it.record==null }
+                val reverse=display.grants.firstOrNull { it.source==bookId && it.recipient==accepted.source && it.state=="ACTIVE" }
+                val canChange=stillActive && display.online && !display.stale && !busy && !gate.active
+                AlertDialog(onDismissRequest={if(!busy) acceptedInvitation=null},
+                    title={Text("营业共享已接受")},
+                    text={
+                        Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text("已接受 ${accepted.sourceName} 的营业共享。接收授权不会自动向对方共享我的营业。",
+                                style=MaterialTheme.typography.bodySmall)
+                            if(!stillActive) Text("共享关系已变化，请刷新核对。",color=MaterialTheme.colorScheme.error)
+                            SharedManagementControls(cloud,session,book,business=true,enabled=canChange,
+                                onChanged={ perform { display=withContext(Dispatchers.IO) { client.refresh(selectedDay) } } })
+
+                            if(display.visibilityEnabled && own!=null) {
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("默认共享新营业记录")
+                                        Text("沿用原生规则，新营业日生效",style=MaterialTheme.typography.labelSmall)
+                                    }
+                                    Switch(checked=pendingDefault?.enabled ?: own.defaultEnabled,
+                                        enabled=canChange && pendingDefault==null && display.visibilityQueueError.isBlank(),
+                                        onCheckedChange={ enabled ->
+                                            enqueueVisibility(VisibilityIntent(bookId,own.serverDay,null,enabled,own.defaultRevision))
+                                        })
+                                }
+                            }
+                            if(reverse!=null && display.editEnabled) Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text("允许对方修改我的营业",Modifier.weight(1f))
+                                Switch(checked=reverse.editAllowed,enabled=canChange,onCheckedChange={ allow ->
+                                    perform {
+                                        withContext(Dispatchers.IO) { client.consent(reverse,allow) }
+                                        display=withContext(Dispatchers.IO) { client.refresh(selectedDay) }
+                                    }
+                                })
+                            } else Text("向对方共享营业及修改权限需单独授权。",
+                                style=MaterialTheme.typography.labelSmall)
+                            if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    confirmButton={TextButton(enabled=!busy,onClick={
+                        acceptedInvitation=null; openManagement()
+                    }) { Text("共享管理") }},
+                    dismissButton={TextButton(enabled=!busy,onClick={acceptedInvitation=null}) { Text("完成") }})
+            }
+        }
         val hasRecords = (display.historyEnabled || (selectedDay == BusinessDayClock.currentDay() &&
             (display.serverDay.isBlank() || display.serverDay == selectedDay))) &&
             display.snapshots.any { it.rows.isNotEmpty() }
@@ -1571,7 +1667,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
             managementEnabled=(display.online || display.visibilityEnabled || display.grants.isNotEmpty()) && !busy && !gate.active,
             outgoingEditPermission=display.grants.filter { it.source==bookId && it.state=="ACTIVE" &&
                 (if(display.historyEnabled) it.periods.any { p -> p.includes(selectedDay) }
-                else selectedDay==display.serverDay) }.takeIf { it.isNotEmpty() }?.any { it.editAllowed })
+                else selectedDay==display.serverDay) }.takeIf { it.isNotEmpty() }?.any { it.editAllowed },
+            invitationNotices=noticeContent.takeIf { pendingInvitations.isNotEmpty() },invitationDialogs=invitationDialog)
     }
 }
 
@@ -1588,7 +1685,7 @@ internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:Led
 @Composable
 private fun SharedManagementPage(tab:Int,onTab:(Int)->Unit,busy:Boolean,onClose:()->Unit,
     onRefresh:(()->Unit)?,purchaseManagement:@Composable ()->Unit,
-    inventoryManagement:@Composable ()->Unit,businessManagement:@Composable ()->Unit) {
+    inventoryManagement:@Composable ()->Unit,includeInventory:Boolean=true,businessManagement:@Composable ()->Unit) {
     Dialog(onDismissRequest={if(!busy)onClose()},properties=DialogProperties(
         usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=!busy)) {
         Surface(Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.background) {
@@ -1600,13 +1697,14 @@ private fun SharedManagementPage(tab:Int,onTab:(Int)->Unit,busy:Boolean,onClose:
                         fontWeight=FontWeight.Bold)
                     if(onRefresh!=null) TextButton(onClick=onRefresh,enabled=!busy) { Text("刷新") }
                 }
-                TabRow(selectedTabIndex=tab) {
-                    listOf("营业共享","采购共享","库存共享").forEachIndexed { index,label ->
-                        Tab(selected=tab==index,onClick={if(!busy)onTab(index)},enabled=!busy,
+                val visibleTab=if(!includeInventory && tab==2) 1 else tab
+                TabRow(selectedTabIndex=visibleTab) {
+                    (if(includeInventory) listOf("营业共享","采购共享","库存共享") else listOf("营业共享","采购共享")).forEachIndexed { index,label ->
+                        Tab(selected=visibleTab==index,onClick={if(!busy)onTab(index)},enabled=!busy,
                             text={Text(label,maxLines=1)})
                     }
                 }
-                when(tab) {
+                when(visibleTab) {
                     0 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) { businessManagement() }
                     1 -> Box(Modifier.weight(1f).fillMaxWidth()) { purchaseManagement() }

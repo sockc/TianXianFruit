@@ -5203,6 +5203,33 @@ class CloudSyncManager(
         return result as JSONObject
     }
 
+    /** Owner-level RC13 switches. Never replay a write after a lost response. */
+    internal fun sharedManagementRequest(expected: CloudSession, method: String,
+        bookId: String, body: JSONObject? = null): JSONObject {
+        val book = java.util.UUID.fromString(bookId).toString()
+        fun checked(): CloudSession {
+            val actual = requireSession()
+            val identity = sharedBusinessSessionKey(actual)
+            if (closed || identity == null || identity != sharedBusinessSessionKey(expected))
+                throw CloudApiException(401, "账号已切换")
+            return actual
+        }
+        require((method == "GET" && body == null) ||
+            (method == "POST" && body != null && body.getString("book_id") == book))
+        val actual = checked()
+        if (method == "POST") sharedInventoryReadCache.invalidate()
+        try {
+            val path = "/api/v1/shared-management/settings" + if (method == "GET") "?book_id=$book" else ""
+            val result = if (method == "POST")
+                requestJsonOnce(actual.baseUrl, method, path, body, actual.token)
+            else requestJson(actual.baseUrl, method, path, body, actual.token)
+            checked()
+            return result as JSONObject
+        } finally {
+            if (method == "POST") sharedInventoryReadCache.invalidate()
+        }
+    }
+
     private fun requireSession():
         CloudSession =
         session()

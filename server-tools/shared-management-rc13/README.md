@@ -1,7 +1,7 @@
-# RC13 – purchase-coupled inventory (development stage 1)
+# RC13 – purchase-coupled inventory (development stage 2)
 The live RC12 deployment remains untouched. This candidate derives inventory
 read permission from direct accepted and book-bound native purchase invitations.
-It has no independent inventory-grant writes and makes no POST requests. It
+It has no independent inventory-grant writes. It
 enforces both purchase masters, viewer's default-on stock-view setting,
 server-owned book/account identities, current operating date (05:00 Shanghai),
 expiry, and the latest accepted-date fence. No transitive grants.
@@ -16,6 +16,19 @@ owner whose absence from a valid settings table is confirmed. Existing
 invitation expiry and purchase/accounting history must not be altered.
 Existing independent inventory grants have no effect on coupled authorization.
 
-Next: native source inventory and gate audit, durable owner settings and HTTP
-integration in one consistent DB transaction, old-client protection, synthetic
-PG tests, then the common two-tab management UI and shared-reference import.
+RC2 adds an additive, owner-bound durable settings table, CAS settings store,
+resume-day fences, a stock scope adapter reading native purchase invitations,
+and an authenticated but deliberately unmounted settings router. It only
+advertises a contract when the caller proves complete native enforcement.
+No migration or production data change has occurred.
+
+Source provenance: the Library V93 production candidate includes the native
+purchase_collab_v82.py (sha256 0a814c2488e83159c560afde846ce978f7107fe543b27ee871d23e8d55e176bb).
+The V92 import transaction candidate matches the RC7 source preflight hash
+135f9c4f74ff758599cb0bcdf8dca7e891f5393939001e4afc147399c899a69b.
+V107/V112 and V115 historical/release packages contain native business overlays.
+The V93 completed-route candidate/production-transform hash differs from the
+RC7 live source anchor, so do not falsely assume a complete live baseline.
+Next: reconcile archived updates, guard all native routes and historical gaps
+(including older clients and automatic import), mount only after isolated PG
+tests, then finish unified entry and shared-reference import.
