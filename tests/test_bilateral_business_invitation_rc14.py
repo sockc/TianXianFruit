@@ -32,7 +32,7 @@ class BilateralTest(unittest.TestCase):
         self.assertIn('"ACTIVE","PAUSED" -> "停止共享"',ui)
         self.assertIn('val active = grants.filter { it.recipient == book && it.state == "ACTIVE" }',ui)
         self.assertIn('sent.state in setOf("ACTIVE","PAUSED","EXPIRED")',ui)
-        self.assertIn('sent.savedEditAllowed==true)',ui)
+        self.assertIn('sent?.savedEditAllowed==true)',ui)
         self.assertIn('(!allow && g.state in setOf("PAUSED","EXPIRED")',ui)
         self.assertIn('Bilateral.effectiveGrantState(o.getString("state"),expiresAt)',ui)
         self.assertIn('if(isActive) Visibility.periods(o) else emptyList()',ui)
