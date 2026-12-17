@@ -9221,21 +9221,6 @@ private fun PurchaseScreen(
             }
         }
 
-        // Shortcut into the same ledger plan; protect unsaved purchase drafts.
-        if (editingOrderId == null && canOpenCollaboration && !dailyShared.enabled) {
-            item {
-                TextButton(
-                    onClick = {
-                        focusManager.clearFocus()
-                        onRequestLeave { onOpenCollaboration() }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(38.dp)
-                ) {
-                    Text("👥 协同采购 · 查看待采购及成员进度")
-                }
-            }
-        }
-
         if (
             editingOrderId == null &&
             hasAssistBillData
