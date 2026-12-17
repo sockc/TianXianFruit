@@ -505,13 +505,10 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             java.math.BigDecimal(result.getString("total_cost")).compareTo(total)==0) { "共享采购修改回执待核对" }
     }
 
-    data class ImportPreference(val enabled: Boolean, val revision: Long, val automaticAvailable: Boolean)
-    private fun parseImportPreference(raw: String, bookId: String): ImportPreference {
-        val json = JSONObject(raw)
-        require(id(json.getString("book_id")) == id(bookId))
-        return ImportPreference(json.getBoolean("enabled"), json.getLong("revision"),
-            json.optBoolean("automatic_import_available"))
-    }
+    data class ImportPreference(val enabled: Boolean, val revision: Long, val automaticAvailable: Boolean,
+        val purchaseEnabled: Boolean? = null, val effectiveEnabled: Boolean? = null)
+    private fun parseImportPreference(raw: String, bookId: String): ImportPreference =
+        SharedPurchaseManagementContract.preference(JSONObject(raw),bookId)
     fun importPreference(bookId: String): ImportPreference =
         parseImportPreference(wire.request("GET", "/api/v1/purchase-collab/simple/import-setting/${id(bookId)}"), bookId)
     fun setImportPreference(bookId: String, enabled: Boolean, revision: Long): ImportPreference =
@@ -522,7 +519,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
         val targetName: String?, val valid: Boolean, val revision: Long)
     data class PayerTarget(val syncId: String, val name: String)
     data class PayerMappings(val sourceBookId: String, val sourceBookName: String,
-        val payers: List<PayerMapping>, val targets: List<PayerTarget>, val unresolved: Int)
+        val payers: List<PayerMapping>, val targets: List<PayerTarget>, val unresolved: Int,
+        val management: SharedPurchaseManagementContract.Controls? = null)
 
     private fun parsePayerMappings(raw: String, book: String, source: String, date: String): PayerMappings {
         val json = JSONObject(raw)
@@ -540,7 +538,8 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             }, (0 until t.length()).map { i ->
                 val row = t.getJSONObject(i)
                 PayerTarget(row.getString("sync_id"), row.getString("name"))
-            }, json.getInt("unresolved_order_count"))
+            }, json.getInt("unresolved_order_count"),
+            if (json.has("management")) SharedPurchaseManagementContract.controls(json.getJSONObject("management"),book) else null)
     }
 
     fun payerMappings(invitation: String, book: String, source: String, date: String): PayerMappings {
@@ -557,6 +556,19 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
                 .put("source_partner_sync_id", mapping.sourceId)
                 .put("target_partner_sync_id", target ?: JSONObject.NULL)
                 .put("expected_revision", mapping.revision)), book, source, date)
+
+    fun setOwnBuyer(invitation: String, book: String, source: String, date: String,
+        prior: SharedPurchaseManagementContract.Controls, buyer: Long): PayerMappings {
+        require(buyer > 0 && java.time.LocalDate.parse(date).toString() == date)
+        val result = parsePayerMappings(wire.request("POST",
+            "/api/v1/purchase-collab/simple/buyer-assignment/${id(invitation)}",
+            JSONObject().put("book_id",id(book)).put("purchase_date",date)
+                .put("expected_grant_revision",prior.grantRevision).put("buyer_id",buyer)),book,source,date)
+        val saved = result.management ?: error("采购人设置结果待核对")
+        require(saved.own?.id == buyer && saved.source == prior.source)
+        require(saved.grantRevision == prior.grantRevision + if(prior.own?.id == buyer) 0L else 1L)
+        return result
+    }
 
     data class ProductMapping(val sourceId: String, val sourceName: String, val unit: String,
         val targetId: String?, val targetName: String?, val valid: Boolean, val revision: Long)
@@ -705,3 +717,4 @@ internal class SimpleSharedPurchaseClient(private val session: CloudSession) {
             result.optString("status") in setOf("IMPORTED", "ALREADY_IMPORTED", "CORRECTED", "RETRACTED", "ALREADY_RETRACTED")
     }
 }
+

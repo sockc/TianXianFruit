@@ -89,6 +89,7 @@ internal fun SimpleSharedPurchaseCard(
     var importEnabled by remember(preferenceKey) { mutableStateOf(prefs.getBoolean("$preferenceKey:import", false)) }
     var importPreference by remember(preferenceKey, session.token) { mutableStateOf<SimpleSharedPurchaseClient.ImportPreference?>(null) }
     var settingBusy by remember(preferenceKey, session.token) { mutableStateOf(false) }
+    var preferenceRefresh by remember(preferenceKey, session.token) { mutableIntStateOf(0) }
     var settingError by remember(preferenceKey, session.token) { mutableStateOf("") }
     var childMutations by remember(preferenceKey,session.token) { mutableStateOf<Set<String>>(emptySet()) }
     val latestManagementBusy by rememberUpdatedState(onManagementBusyChange)
@@ -99,7 +100,7 @@ internal fun SimpleSharedPurchaseCard(
         childMutations=if(active) childMutations+key else childMutations-key
     }
     val settingBook = currentBook.cloudBookId.ifBlank { currentBook.id }
-    LaunchedEffect(preferenceKey, session.token, ownerAllowed, importSettingsSupported, managementOpen) {
+    LaunchedEffect(preferenceKey, session.token, ownerAllowed, importSettingsSupported, managementOpen, preferenceRefresh) {
         if (!ownerAllowed || !importSettingsSupported || (inlineBoard && !managementOpen)) return@LaunchedEffect
         settingBusy = true
         settingError = ""
@@ -128,7 +129,7 @@ internal fun SimpleSharedPurchaseCard(
                 importPreference = result
                 importEnabled = result.enabled
                 prefs.edit().putBoolean("$preferenceKey:import", result.enabled).apply()
-                if (result.enabled) wakeImport()
+                if (result.enabled && result.effectiveEnabled != false) wakeImport()
                 settingError = ""
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
@@ -304,15 +305,17 @@ internal fun SimpleSharedPurchaseCard(
             }
             if (ownerAllowed) {
                 SharedManagementControls(cloudSyncManager, session, currentBook, business=false,
-                    enabled=!working && !settingBusy, onChanged={ serial++; onDailyChanged() },
+                    enabled=!working && !settingBusy, onChanged={ preferenceRefresh++; serial++; onDailyChanged() },
                     onMutationBusy={ childMutation("settings",it) })
                 if (importSettingsSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("对方采购计入本账本", style = MaterialTheme.typography.bodyMedium)
-                            Text(if (importPreference?.automaticAvailable == true)
-                                "选择将记住，关闭不删除已入账采购"
-                                else "选择将记住；自动入账功能尚未启用",
+                            Text(when {
+                                importPreference?.purchaseEnabled == false -> "共享采购已暂停，入账选择已保留"
+                                importPreference?.automaticAvailable == true -> "关闭不删除已入账采购"
+                                else -> "选择将记住；自动入账功能尚未启用"
+                            },
                                 style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         }
                         Switch(checked = importEnabled, onCheckedChange = ::setImportEnabled,
@@ -331,7 +334,7 @@ internal fun SimpleSharedPurchaseCard(
                             key(preferenceKey, session.token, date, source.sourceBookId, source.invitationId) {
                                 var previewVersion by remember { mutableIntStateOf(0) }
                                 val sourceRows = sharedState.rows.filter { it.sourceBookId == source.sourceBookId }
-                                SharedPayerMappingSection(api, settingBook, date, source, sourceRows,
+                                SharedPayerMappingSection(api, settingBook, date, source, sourceRows, partners,
                                     onSaved = { previewVersion++; wakeImport() },
                                     onMutationBusy={ childMutation("payer:${source.invitationId}",it) })
                                 if (importEnabled && snapshot.productMappingSupported && !snapshot.autoProductResolution)
@@ -787,13 +790,14 @@ private fun SimpleSharedPurchaseRow(
 @Composable
 private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: String,
     date: String, source: SimpleSharedPurchaseClient.DailySource,
-    sourceRows: List<SimpleSharedPurchaseClient.DailyRow>, onSaved: () -> Unit,
+    sourceRows: List<SimpleSharedPurchaseClient.DailyRow>, partners: List<PartnerOption>, onSaved: () -> Unit,
     onMutationBusy:(Boolean)->Unit={}) {
     var data by remember { mutableStateOf<SimpleSharedPurchaseClient.PayerMappings?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var serial by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf<String?>(null) }
+    var buyerMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(serial, sourceRows.map { Triple(it.item.status,it.item.buyerName,it.item.syncId) }) {
         busy = true
@@ -821,6 +825,28 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
             finally { busy = false; onMutationBusy(false) }
         }
     }
+    fun saveBuyer(current: SimpleSharedPurchaseClient.PayerMappings, buyer: Long) {
+        val prior = current.management ?: return
+        if (busy || partners.none { it.id == buyer }) return
+        buyerMenu = false
+        busy = true
+        onMutationBusy(true)
+        scope.launch {
+            try {
+                data = withContext(Dispatchers.IO) {
+                    api.setOwnBuyer(source.invitationId,book,source.sourceBookId,date,prior,buyer)
+                }
+                error = ""
+                onSaved()
+            } catch(e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {
+                data = null
+                error = "采购人对应结果待核对，正在刷新"
+                serial++
+                onSaved()
+            } finally { busy = false; onMutationBusy(false) }
+        }
+    }
     HorizontalDivider()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("付款人对应 · ${source.sourceBookName}", modifier = Modifier.weight(1f),
@@ -833,6 +859,22 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
     if (error.isNotBlank()) Text(error, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.error)
     data?.let { current ->
+        current.management?.let { controls ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("本人账本对应采购人",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                Box {
+                    TextButton(enabled=!busy && partners.isNotEmpty(),onClick={buyerMenu=true}) {
+                        Text(controls.own?.name ?: "未设置")
+                    }
+                    DropdownMenu(expanded=buyerMenu,onDismissRequest={buyerMenu=false}) {
+                        partners.forEach { partner ->
+                            DropdownMenuItem(text={Text(partner.name)},onClick={saveBuyer(current,partner.id)})
+                        }
+                    }
+                }
+            }
+        }
+
         if (current.payers.isEmpty()) Text("暂无已授权且身份可核对的采购人；旧版服务器可能仅支持完成后映射。",
             style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         if (current.unresolved > 0) Text("${current.unresolved}笔来源付款人尚未核对，请对方修正原采购单。",
@@ -976,3 +1018,4 @@ private fun SharedImportPreviewSection(api: SimpleSharedPurchaseClient, book: St
             color = if (status == "ALREADY_IMPORTED") Color(0xFF16834A) else Color.Gray)
     }
 }
+
