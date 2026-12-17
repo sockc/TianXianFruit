@@ -5203,6 +5203,27 @@ class CloudSyncManager(
         return result as JSONObject
     }
 
+    /** RC14 invitations have their own non-replaying mutation transport. */
+    internal fun sharedBusinessBilateralRequest(expected: CloudSession, method: String,
+        endpoint: String, body: JSONObject? = null): JSONObject {
+        fun checked(): CloudSession {
+            val actual = requireSession()
+            val identity = sharedBusinessSessionKey(actual)
+            if (closed || identity == null || identity != sharedBusinessSessionKey(expected))
+                throw CloudApiException(401, "账号已切换")
+            return actual
+        }
+        require((method == "GET" && endpoint.substringBefore('?') == "/bilateral-options" && body == null) ||
+            (method == "POST" && endpoint in setOf("/bilateral-invite", "/bilateral-accept") && body != null))
+        val actual = checked()
+        val path = "/api/v1/shared-business-reset" + endpoint
+        val result = if (method == "POST")
+            requestJsonOnce(actual.baseUrl, method, path, body, actual.token)
+        else requestJson(actual.baseUrl, method, path, null, actual.token)
+        checked()
+        return result as JSONObject
+    }
+
     /** Owner-level RC13 switches. Never replay a write after a lost response. */
     internal fun sharedManagementRequest(expected: CloudSession, method: String,
         bookId: String, body: JSONObject? = null): JSONObject {

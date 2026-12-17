@@ -28,7 +28,7 @@ class InvitationNoticeTest(unittest.TestCase):
     def test_business_native_readback_and_permission_direction(self):
         s=(UI/"SharedBusinessResetUi.kt").read_text()
         self.assertIn('g.recipient!=bookId || g.state!="INVITED"',s)
-        self.assertIn("confirmed.revision>g.revision",s)
+        self.assertIn("confirmed.revision==prompt.expectedRevision+1",s)
         self.assertIn('it.source==bookId && it.recipient==accepted.source && it.state=="ACTIVE"',s)
         self.assertIn("client.consent(reverse,allow)",s)
         self.assertIn("includeInventory=!coupledManagement",s)

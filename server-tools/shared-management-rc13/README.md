@@ -44,3 +44,23 @@ tests, then finish unified entry and shared-reference import.
   only when this replacement is mounted. No production change.
 - Local policy and HTTP test-double checks passed; not actual PostgreSQL,
   full native gate integration or Android device testing.
+
+## RC4 – one invitation, explicit bilateral business grant
+New additive offer/term schema and unmounted bilateral API derive grants from
+existing native book-owner locks, revision CAS, and V107 history trigger.
+Sender edit consent is pending until accept. Receiver defaults to reciprocal
+sharing in the new client, but may explicitly accept only. Existing ACTIVE
+reverse grants keep their exact state, revision, history and edit permission.
+New ACTIVE directions are written together with their term and optional
+native edit consent in one transaction; no business or finance record writes.
+New terms are 365 days from acceptance; existing grants have no new expiry.
+
+Activation remains prohibited until exact current native application source,
+schema and trigger are proven. Wire the legacy ACCEPT guard under the native
+pair lock; add expiry/term and master-setting enforcement to all native
+read/edit/history/reference/replay paths, including old clients; reconcile
+expired grant presentation and renewal; then run real isolated PostgreSQL
+and full-route/lifespan acceptance. The injected fully_enforced callback must
+remain false until this is done. No production DDL or gate change in RC4.
+Local policy/HTTP fixture tests include failure after the second-direction
+write and rollback, but do not substitute for real PostgreSQL.
