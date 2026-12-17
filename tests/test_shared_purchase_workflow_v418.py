@@ -8,7 +8,7 @@ class SharedPurchaseWorkflowV418(unittest.TestCase):
         self.assertIn("parseDailySources",c)
         self.assertIn("val sources = sharedState.sources",u)
         self.assertIn("onSaved = { previewVersion++; wakeImport() }",u)
-        self.assertIn("if (result.enabled) wakeImport()",u)
+        self.assertIn("if (result.enabled && result.effectiveEnabled != false) wakeImport()",u)
     def test_scan_hint_not_authority(self):
         s=(ROOT/"sync/SharedPurchaseImportBridge.kt").read_text()
         self.assertIn("val forced = refreshHints.remove(capKey)",s)
