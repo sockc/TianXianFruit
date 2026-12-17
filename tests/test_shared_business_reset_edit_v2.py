@@ -206,7 +206,7 @@ class SharedEditTest(unittest.TestCase):
         self.assertIn('client.consent(g,allow)',management)
         self.assertIn('client.saveMapping(g,mappingState,row,target)',management)
         self.assertIn('purchaseManagement={',page)
-        self.assertIn('SharedPurchaseManagementPanel(db, dataVersion, currentBook, cloudSyncManager, onChanged)',page)
+        self.assertIn('SharedPurchaseManagementPanel(db, dataVersion, currentBook, cloudSyncManager, onChanged,onBusy)',page)
         self.assertIn('Dialogs are composed at the page root',UI)
         self.assertIn('Text("一键计入全部',management)
         self.assertIn('onClick={openReferences(listOf(item))}',management)

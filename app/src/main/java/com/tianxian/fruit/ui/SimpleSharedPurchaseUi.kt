@@ -51,7 +51,8 @@ internal fun SimpleSharedPurchaseCard(
     onOwnBuyerChange: ((Long) -> Unit)? = null,
     managementRequest: Int = 0,
     compactManagementOnly: Boolean = false,
-    onManagementClosed: () -> Unit = {}
+    onManagementClosed: () -> Unit = {},
+    onManagementBusyChange: (Boolean) -> Unit = {}
 ) {
     val api = remember(session.baseUrl, session.username, session.token) {
         SimpleSharedPurchaseClient(session)
@@ -89,6 +90,14 @@ internal fun SimpleSharedPurchaseCard(
     var importPreference by remember(preferenceKey, session.token) { mutableStateOf<SimpleSharedPurchaseClient.ImportPreference?>(null) }
     var settingBusy by remember(preferenceKey, session.token) { mutableStateOf(false) }
     var settingError by remember(preferenceKey, session.token) { mutableStateOf("") }
+    var childMutations by remember(preferenceKey,session.token) { mutableStateOf<Set<String>>(emptySet()) }
+    val latestManagementBusy by rememberUpdatedState(onManagementBusyChange)
+    val managementBusy = working || settingBusy || childMutations.isNotEmpty()
+    SideEffect { latestManagementBusy(managementBusy) }
+    DisposableEffect(preferenceKey,session.token) { onDispose { latestManagementBusy(false) } }
+    fun childMutation(key:String, active:Boolean) {
+        childMutations=if(active) childMutations+key else childMutations-key
+    }
     val settingBook = currentBook.cloudBookId.ifBlank { currentBook.id }
     LaunchedEffect(preferenceKey, session.token, ownerAllowed, importSettingsSupported, managementOpen) {
         if (!ownerAllowed || !importSettingsSupported || (inlineBoard && !managementOpen)) return@LaunchedEffect
@@ -293,7 +302,8 @@ internal fun SimpleSharedPurchaseCard(
             }
             if (ownerAllowed) {
                 SharedManagementControls(cloudSyncManager, session, currentBook, business=false,
-                    enabled=!working && !settingBusy, onChanged={ serial++; onDailyChanged() })
+                    enabled=!working && !settingBusy, onChanged={ serial++; onDailyChanged() },
+                    onMutationBusy={ childMutation("settings",it) })
                 if (importSettingsSupported) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -320,9 +330,11 @@ internal fun SimpleSharedPurchaseCard(
                                 var previewVersion by remember { mutableIntStateOf(0) }
                                 val sourceRows = sharedState.rows.filter { it.sourceBookId == source.sourceBookId }
                                 SharedPayerMappingSection(api, settingBook, date, source, sourceRows,
-                                    onSaved = { previewVersion++; wakeImport() })
+                                    onSaved = { previewVersion++; wakeImport() },
+                                    onMutationBusy={ childMutation("payer:${source.invitationId}",it) })
                                 if (importEnabled && snapshot.productMappingSupported && !snapshot.autoProductResolution)
-                                    SharedProductMappingSection(api, settingBook, date, source, onSaved = { previewVersion++; wakeImport() })
+                                    SharedProductMappingSection(api, settingBook, date, source, onSaved = { previewVersion++; wakeImport() },
+                                        onMutationBusy={ childMutation("product:${source.invitationId}",it) })
                                 if (importEnabled && snapshot.importPreviewSupported && sourceRows.any { it.item.status == "COMPLETED" })
                                     SharedImportPreviewSection(api, settingBook, date, source, previewVersion)
                             }
@@ -516,14 +528,14 @@ internal fun SimpleSharedPurchaseCard(
 
     }
     if (inlineBoard && dailySupported) {
-        Dialog(onDismissRequest = { if (!working && !settingBusy) { managementOpen = false; onManagementClosed() } },
+        Dialog(onDismissRequest = { if (!managementBusy) { managementOpen = false; onManagementClosed() } },
             properties = DialogProperties(usePlatformDefaultWidth = false,
-                dismissOnClickOutside = false, dismissOnBackPress = !working && !settingBusy)) {
+                dismissOnClickOutside = false, dismissOnBackPress = !managementBusy)) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { managementOpen = false; onManagementClosed() }, enabled = !working && !settingBusy) { Text("‹ 返回") }
+                        TextButton(onClick = { managementOpen = false; onManagementClosed() }, enabled = !managementBusy) { Text("‹ 返回") }
                         Text("共享管理", style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold)
                     }
@@ -772,7 +784,8 @@ private fun SimpleSharedPurchaseRow(
 @Composable
 private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: String,
     date: String, source: SimpleSharedPurchaseClient.DailySource,
-    sourceRows: List<SimpleSharedPurchaseClient.DailyRow>, onSaved: () -> Unit) {
+    sourceRows: List<SimpleSharedPurchaseClient.DailyRow>, onSaved: () -> Unit,
+    onMutationBusy:(Boolean)->Unit={}) {
     var data by remember { mutableStateOf<SimpleSharedPurchaseClient.PayerMappings?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -792,6 +805,7 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
         if (busy) return
         menu = null
         busy = true
+        onMutationBusy(true)
         scope.launch {
             try {
                 data = withContext(Dispatchers.IO) {
@@ -801,7 +815,7 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
                 onSaved()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { data = null; error = e.message ?: "对应关系待核对，请刷新" }
-            finally { busy = false }
+            finally { busy = false; onMutationBusy(false) }
         }
     }
     HorizontalDivider()
@@ -841,7 +855,8 @@ private fun SharedPayerMappingSection(api: SimpleSharedPurchaseClient, book: Str
 
 @Composable
 private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: String,
-    date: String, source: SimpleSharedPurchaseClient.DailySource, onSaved: () -> Unit) {
+    date: String, source: SimpleSharedPurchaseClient.DailySource, onSaved: () -> Unit,
+    onMutationBusy:(Boolean)->Unit={}) {
     var data by remember { mutableStateOf<SimpleSharedPurchaseClient.ProductMappings?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -861,6 +876,7 @@ private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: S
         if (busy) return
         menu = null
         busy = true
+        onMutationBusy(true)
         scope.launch {
             try {
                 data = withContext(Dispatchers.IO) {
@@ -870,7 +886,7 @@ private fun SharedProductMappingSection(api: SimpleSharedPurchaseClient, book: S
                 onSaved()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { data = null; error = e.message ?: "商品对应关系待核对" }
-            finally { busy = false }
+            finally { busy = false; onMutationBusy(false) }
         }
     }
     HorizontalDivider()

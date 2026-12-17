@@ -716,7 +716,7 @@ internal class SharedBusinessPageState {
 internal fun section(cloud: CloudSyncManager, book: LedgerBook,
     selectedDay: String, gate: SharedBusinessInlineGate, nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess, onRequestEdit: (() -> Unit) -> Unit,
-    purchaseManagement:@Composable ()->Unit,initialManagementTab:Int?=null,
+    purchaseManagement:@Composable ((Boolean)->Unit)->Unit,initialManagementTab:Int?=null,
     onManagementClosed:()->Unit={}): SharedBusinessSection {
     // Historical snapshots require the new explicit visibility protocol. Legacy stays today-only.
     val session = cloud.session() ?: run {
@@ -757,6 +757,8 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
         }
         var display by pageState.displayState
         var manage by remember { mutableStateOf(false) }
+        var purchaseManagementBusy by remember { mutableStateOf(false) }
+        var businessManagementBusy by remember { mutableStateOf(false) }
         var managementTab by remember { mutableIntStateOf(0) }
         var managementAccount by remember { mutableStateOf<Pair<String,String>?>(null) }
         var acceptedInvitation by remember { mutableStateOf<Grant?>(null) }
@@ -1391,7 +1393,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     targets=withContext(Dispatchers.IO) { client.targets() }
                 }
             },
-            busy=busy || gate.active,
+            busy=busy || gate.active || purchaseManagementBusy || businessManagementBusy,
             onClose={ manage=false; managementAccount=null; onManagementClosed() },
             onRefresh=if(managementTab==0) ({
                 perform {
@@ -1402,7 +1404,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                     }
                 }
             }) else null,
-            purchaseManagement=purchaseManagement,
+            purchaseManagement={ purchaseManagement { purchaseManagementBusy=it } },
             inventoryManagement={ SharedInventoryManagementContent(cloud,book) },
             includeInventory=!coupledManagement
         ) {
@@ -1527,7 +1529,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
                 if(selectedAccount==null) SharedManagementControls(cloud,session,book,business=true,
                     enabled=!busy && !gate.active,onChanged={
                         perform { display=withContext(Dispatchers.IO) { client.refresh(selectedDay) } }
-                    })
+                    },onMutationBusy={ businessManagementBusy=it })
                 if(selectedAccount==null && display.visibilityEnabled) {
                     val own=display.ownVisibility
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -1691,7 +1693,7 @@ internal fun section(cloud: CloudSyncManager, book: LedgerBook,
 internal fun rememberSharedBusinessResetSection(cloud: CloudSyncManager,book:LedgerBook,
     selectedDay:String,gate:SharedBusinessInlineGate,nativeVersion:Int,
     nativeAccess:(CloudSession)->Reference.NativeAccess,onRequestEdit:(()->Unit)->Unit,
-    pageState:SharedBusinessPageState,purchaseManagement:@Composable ()->Unit,
+    pageState:SharedBusinessPageState,purchaseManagement:@Composable ((Boolean)->Unit)->Unit,
     initialManagementTab:Int?=null,onManagementClosed:()->Unit={}):SharedBusinessSection =
     pageState.section(cloud,book,selectedDay,gate,nativeVersion,nativeAccess,onRequestEdit,purchaseManagement,
         initialManagementTab,onManagementClosed)

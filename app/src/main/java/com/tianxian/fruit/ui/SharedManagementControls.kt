@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SharedManagementControls(cloud: CloudSyncManager, session: CloudSession,
     book: LedgerBook, business: Boolean, enabled: Boolean = true,
-    onChanged: () -> Unit = {}, onContract: (Boolean) -> Unit = {}) {
+    onChanged: () -> Unit = {}, onContract: (Boolean) -> Unit = {},
+    onMutationBusy:(Boolean)->Unit={}) {
     if (book.permission != "OWNER" || book.cloudBookId.isBlank() || !book.cloudEnabled) return
     val client = remember(session, book.cloudBookId) {
         SettingsClient(cloud, session, book.cloudBookId)
@@ -32,6 +33,7 @@ internal fun SharedManagementControls(cloud: CloudSyncManager, session: CloudSes
     var retry by remember(client) { mutableIntStateOf(0) }
     val contractCallback by rememberUpdatedState(onContract)
     val changedCallback by rememberUpdatedState(onChanged)
+    val mutationCallback by rememberUpdatedState(onMutationBusy)
     LaunchedEffect(client, retry) {
         busy = true
         error = ""
@@ -50,6 +52,7 @@ internal fun SharedManagementControls(cloud: CloudSyncManager, session: CloudSes
         val prior = settings ?: return
         if(!enabled || busy || cloud.session() != session) return
         busy = true
+        mutationCallback(true)
         error = ""
         scope.launch {
             try {
@@ -61,7 +64,7 @@ internal fun SharedManagementControls(cloud: CloudSyncManager, session: CloudSes
                 settings = null
                 error = "权限设置结果待核对"
                 changedCallback()
-            } finally { busy = false }
+            } finally { busy = false; mutationCallback(false) }
         }
     }
     settings?.let { current ->

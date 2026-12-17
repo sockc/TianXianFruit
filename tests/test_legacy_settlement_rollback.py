@@ -37,7 +37,7 @@ class LegacySettlementRollbackTest(unittest.TestCase):
         # elsewhere (including settlement or the purchase import path) fails.
         data = (JAVA / "ui/AppUi.kt").read_bytes()
         digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
-        self.assertEqual("c8c7922c5bb05e167b36bcb0f64de2041b5c9853", digest)
+        self.assertEqual("721d00cac1cec85c0a10a0e8c1647aca8d47cbcd", digest)
         # Reverse only the RC3 reviewed management and import/UI changes.
         rc3_lines=data.splitlines(keepends=True)
         rc3_reverse_ranges=[
@@ -61,9 +61,9 @@ class LegacySettlementRollbackTest(unittest.TestCase):
             (11121, 11122, b'        stock = if (!completed) inventoryQuantity?.let { "${fmt(it)}${item.unit}" } ?: "\xe2\x80\x94" else null,\n'),
             (11135, 11137, b''),
             (11437, 11438, b'                        Text(inventoryQuantity?.let { cleanNumber(it) } ?: "0", fontWeight = FontWeight.SemiBold, maxLines = 1)\n'),
-            (11491, 11522, b''),
+            (11489, 11520, b''),
             (11529, 11531, b''),
-            (12671, 12674, b'            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,\n                cloudSyncManager=cloudSyncManager,onChanged=onChanged)\n        })\n'),
+            (12670, 12674, b'        },pageState=sharedBusinessPageState,purchaseManagement={\n            CollaborativePurchaseContent(db=db,dataVersion=dataVersion,currentBook=currentBook,\n                cloudSyncManager=cloudSyncManager,onChanged=onChanged)\n        })\n'),
         ]
         for start,end,old in reversed(rc3_reverse_ranges):
             rc3_lines[start:end]=old.splitlines(keepends=True)

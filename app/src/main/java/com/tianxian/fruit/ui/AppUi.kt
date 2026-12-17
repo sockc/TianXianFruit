@@ -11487,10 +11487,9 @@ private fun PurchaseDraftRowEditor(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SharedPurchaseManagementPanel(db: AppDatabase, dataVersion: Int, book: LedgerBook,
-    cloud: CloudSyncManager, onChanged: () -> Unit) {
+    cloud: CloudSyncManager, onChanged: () -> Unit, onBusy:(Boolean)->Unit) {
     val session = cloud.session()
     if (session == null) {
         Text("请先登录云端账号")
@@ -11515,10 +11514,11 @@ private fun SharedPurchaseManagementPanel(db: AppDatabase, dataVersion: Int, boo
         SimpleSharedPurchaseCard(session, book, date, partners, cloud,
             inlineBoard=false, sharedState=daily, ownBuyerId=buyer,
             onOwnBuyerChange={ selected -> buyer=selected; prefs.edit().putLong(buyerKey,selected).apply() },
-            onDailyChanged={ daily.refresh(); onChanged() })
+            onDailyChanged={ daily.refresh(); onChanged() }, onManagementBusyChange=onBusy)
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionScreen(
     db: AppDatabase,
@@ -12668,8 +12668,8 @@ private fun SessionScreen(
                 discardBusinessEdits()
                 action()
             }
-        },pageState=sharedBusinessPageState,purchaseManagement={
-            SharedPurchaseManagementPanel(db, dataVersion, currentBook, cloudSyncManager, onChanged)
+        },pageState=sharedBusinessPageState,purchaseManagement={ onBusy ->
+            SharedPurchaseManagementPanel(db, dataVersion, currentBook, cloudSyncManager, onChanged,onBusy)
         },initialManagementTab=if(openPurchaseManagement) 1 else null,
         onManagementClosed={ if(openPurchaseManagement) onPurchaseManagementClosed() })
     val renderSharedBusiness = sharedBusinessSection.content
