@@ -71,6 +71,20 @@ internal fun SharedInventoryLiveContent(cloud: CloudSyncManager, book: LedgerBoo
         var rows by remember { mutableStateOf(emptyList<SharedStockViewRow>()) }
         var status by remember { mutableStateOf("正在读取共享库存…") }
         var manage by remember { mutableStateOf(false) }
+        // Only the legacy server may expose separate inventory grant management.
+        var legacyManagement by remember { mutableStateOf(false) }
+        LaunchedEffect(cloud, identity, bookId) {
+            legacyManagement = try {
+                withContext(Dispatchers.IO) {
+                    com.tianxian.fruit.sync.SharedManagementSettingsClient(cloud, session, bookId).read()
+                }
+                false
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                e is CloudApiException && e.statusCode == 404 && e.message == "Not Found"
+            }
+            if(!legacyManagement) manage=false
+        }
         LaunchedEffect(cloud, readScope, lifecycle, manage) {
             fun scopeMatches() = cloud.session()?.let { sharedBusinessSessionKey(it) } == identity &&
                 day == BusinessDayClock.currentDay()
@@ -177,7 +191,7 @@ internal fun SharedInventoryLiveContent(cloud: CloudSyncManager, book: LedgerBoo
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (legacyManagement) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { manage = true }) { Text("共享管理") }
         }

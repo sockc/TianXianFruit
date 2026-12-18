@@ -44,6 +44,7 @@ internal fun SimpleSharedPurchaseClient.DailyRow.pendingKey(): String = "$source
 
 internal class DailySharedPurchaseState(val purchaseDate: String, val viewerBookId: String?) {
     var enabled by mutableStateOf(false)
+    var managedScope by mutableStateOf(false)
     var pendingDeleteSupported by mutableStateOf(false)
     var pendingEditSupported by mutableStateOf(false)
     var completedCancelSupported by mutableStateOf(false)
@@ -92,14 +93,15 @@ internal data class DailyInviteSnapshot(
     val payerMappingSupported: Boolean = false,
     val productMappingSupported: Boolean = false,
     val importPreviewSupported: Boolean = false,
-    val autoProductResolution: Boolean = false
+    val autoProductResolution: Boolean = false,
+    val pendingInvitations: List<ScopedPurchaseInvitationClient.Invitation> = emptyList()
 )
 
 private data class DailyLoad(
     val enabled: Boolean, val rows: List<SimpleSharedPurchaseClient.DailyRow>,
     val sources: List<SimpleSharedPurchaseClient.DailySource>,
     val pendingItems: Set<String>, val deliveryWarning: String,
-    val invitations: DailyInviteSnapshot
+    val invitations: DailyInviteSnapshot, val managedScope: Boolean
 )
 
 private fun stateForDelivery(operations: List<SimpleSharedPurchaseClient.Completion>,
@@ -206,17 +208,25 @@ internal fun rememberDailySharedPurchaseState(
                     } else if (explicit || lastInviteCheck == 0L || now - lastInviteCheck >= 30_000L) {
                         val owner = book.permission == "OWNER" && book.cloudEnabled &&
                             inviteClient.isOwnerInviteSupported(bookId)
+                        val allInvitations = inviteClient.listInvitations()
                         latestInvites = DailyInviteSnapshot(true, caps.daily, owner,
-                            inviteClient.listInvitations().filter {
+                            allInvitations.filter {
                                 it.covers(date) && it.status in setOf("PENDING", "ACCEPTED")
-                            }, if (owner) client.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview, caps.autoProductResolution)
+                            }, if (owner) client.sent(bookId, date, caps.period) else emptyList(), caps.period, caps.importSettings, caps.payerMappings, caps.productMappings, caps.importPreview, caps.autoProductResolution,
+                            pendingInvitations = allInvitations.filter {
+                                it.status == "PENDING" && (it.recipientBookId == null || it.recipientBookId == bookId) &&
+                                    runCatching { java.time.OffsetDateTime.parse(it.expiresAt).toInstant().toEpochMilli() }
+                                        .getOrDefault(0L) > System.currentTimeMillis()
+                            })
                         lastInviteCheck = now
                     }
                     val enabled = caps.daily
                     var sources = emptyList<SimpleSharedPurchaseClient.DailySource>()
+                    var managedScope = false
                     val rows = if (enabled) {
                         val raw = client.dayRaw(date, book.cloudBookId.ifBlank { book.id }.takeIf { book.cloudEnabled }, caps.period)
                         val parsed = client.parseDay(raw, date)
+                        managedScope = org.json.JSONObject(raw).opt("management_contract") == 1
                         sources = client.parseDailySources(raw, date)
                         // Bound storage and remove expired/previous-session snapshots.
                         val edit = prefs.edit()
@@ -237,7 +247,7 @@ internal fun rememberDailySharedPurchaseState(
                                 (op.sourceBookId?.let { it == row.sourceBookId } ?: (op.sessionId == row.sessionId)) })
                     }.map { it.pendingKey() }.toSet()
                     stateForDelivery(operations, journal, session).let { delivery ->
-                        DailyLoad(enabled, rows, sources, pending, delivery, latestInvites)
+                        DailyLoad(enabled, rows, sources, pending, delivery, latestInvites, managedScope)
                     }
                 }
                 processedRefresh = requestedRefresh
@@ -249,6 +259,7 @@ internal fun rememberDailySharedPurchaseState(
                 state.completedEditSupported = lastCapability?.completedEdit == true
                 state.rows = result.rows
                 state.sources = result.sources
+                state.managedScope = result.managedScope
                 state.pendingItems = result.pendingItems
                 state.deliveryWarning = result.deliveryWarning
                 state.warning = ""
