@@ -1,3 +1,6 @@
+## RC33 生产状态（2026-12-18）
+服务端已由用户在 VPS 完成正式激活：RC32 不可变镜像 `sha256:4edc9a69f1a23f4a449f198048cf4414d5a266fd88a150fdfbed6308fd62cd4e`，RC33 两个运行开关和持久激活标记已开启，旧库结构与旧结算保留。所有正常账本所有者均可参与，仍须明确邀请及同意；共享库存由采购关系派生，导入门开启。旧独立库存授权不再使用，旧共享营业复制、直接结算路径保持关闭。激活后不得重置标记或回滚旧镜像；仅允许 RC33 专用向前恢复。以下 RC13–RC24 源码与审查记录属于开发历史，不是线上镜像的可重建发布包，不可直接部署。
+
 # RC13 – purchase-coupled inventory (development stage 2)
 The live RC12 deployment remains untouched. This candidate derives inventory
 read permission from direct accepted and book-bound native purchase invitations.
